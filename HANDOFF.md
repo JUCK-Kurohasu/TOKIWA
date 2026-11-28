@@ -9,6 +9,32 @@
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
 
+## ADR-0007 / ADR-0008 の実装（2026-11-28、同じ PR JUCK-Kurohasu/TOKIWA#181）
+
+- **ユーザー判断**: ADR-0007・0008 とも **採用**、既定値はそのまま、#22 は現状維持（空なら警告のみ）。
+- **やったこと（段ごとにコミット。いずれも Refs）**:
+  1. ADR-0008 Gate バケット（#142）: 範囲の rate_limit は範囲全体で 1 予算、単一アドレスの制限・`max_requests_per_client`・tarpit 枠は IPv6 を /64 で数える。
+     **動作変更**: 人間が書いた CIDR の rate_limit は「範囲内の各アドレスに N」ではなく「範囲全体で N」。
+  2. ADR-0007 C（#20 #21 #31）: `tokiwa.payload_shapes`（Gate とサーバー共通の粗い分類器）、Gate のラベル `gate.hidden_signals`（種類@場所のみ）、
+     検知器 `web.masked_payload`（medium。`gate` スコープの無いトークンのラベルは無視）。測定: 良性 fixture 51 件で 0 件（常設テスト）、
+     `build()` p50 95→102 µs・p99 433→513 µs、1 MiB 本文の走査 7〜16 ms。
+  3. ADR-0008 A（#18 #49）: セッションキーを UA 文字列 → UA 種別へ。新しい holdout プロファイル `ua_rotating_agent`・`nat_scripted_users`。
+     3 シード: ua_rotating_agent の AI 判定 16/24 → 24/24、nat_scripted_users 0/30 → 0/30、他は不変、event recall 0.85 → 0.94。
+     **アップグレード時に稼働中セッションの ID が一度だけ変わる**。
+  4. ADR-0007 B（#20）: `secret_param` の値は C の分類器が攻撃の形と判定したときだけ伏字にしない。良性コーパスで平文化 0 件。
+     残留リスク: 攻撃の形をした本物の秘密（`x' or 'a` 等）は平文で残る。
+  5. ADR-0008 C v1（#73 #24）: enricher `tokiwa.enrich.campaign`（接頭辞 /24・/64 + 宛先ホスト + クライアント種別、アイドル窓内）で
+     `campaign_id`（サーバーが必ず付け直す）。Web アラートはキャンペーン + ルート単位で重複排除、相関キー `campaign:`、
+     証拠に同キャンペーン 4 アドレス以上でプレフィックス 1 件の提案。**範囲の対処は経路を問わず自動承認しない**（動作変更）。
+     測定: /24 内 20 アドレスの SQLi → アラート 20 → 1。シミュレータ（/15 に散る回転）ではアラート 406→398 程度、検知・FPR 不変。
+- **残り / 未実施**: ADR-0007 D（#139 待ち）、ADR-0008 D（TLS / HTTP/2 指紋、#28）。キャンペーン v1 は単純なキーで、/24 をまたぐ回転
+  （住宅プロキシ・クラウドの広い範囲）は束ねない。束ね誤り率は実ネットワークで未確認。UA 多様性を特徴量に足す案（ADR-0008 A の
+  #49 相殺策）は、評価で #49 の悪化が出なかったため入れていない。
+- **評価の再現**: スクラッチの `run.sh` と同じ手順 — `tokiwa sim generate -p "ua_rotating_agent=8,nat_scripted_users=10,ai_agent=6,slow_rotating_agent=6,benign_browser=10,scanner=3,human_attacker=3,api_only_agent=4" --seed {1,2,3}`
+  → `tokiwa eval run -d ...`、`metrics.ai_attribution.per_profile` を集計。
+- **チェック**: backend 2140 passed（SQLite）、DB を触る 423 件は PostgreSQL 16 でも passed（`test_schema_upgrade.py` は SQLite 専用）、
+  ruff・format 緑、mypy 既知 4 件のみ、frontend typecheck・lint 緑、`check_wiki.py` OK。
+
 ## 監査修正 第 5 弾（2026-11-28）— 依存関係で選んだ「単独で閉じられる」7 件 + 横断テーマの ADR
 
 - **選び方**: open 114 件を依存関係で整理し（横断テーマ「マスキングと検知の順序」「アクター単位」に従属するものは後回し）、
