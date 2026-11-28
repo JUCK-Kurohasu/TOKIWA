@@ -21,9 +21,14 @@ async def _event(make_gate: GateFactory, fake_server: FakeServer, **request: obj
     return event
 
 
-async def test_payload_behind_secret_key_is_labelled(make_gate: GateFactory, fake_server: FakeServer) -> None:
-    event = await _event(make_gate, fake_server, method="GET", url="/search?q=token:' OR 1=1--")
-    assert "[REDACTED" in event["http"]["query"]  # still masked: the value is not shipped
+async def test_payload_cut_by_the_field_limit_is_labelled(
+    make_gate: GateFactory, fake_server: FakeServer
+) -> None:
+    """#21: a query padded past llm.redaction.max_field_chars (2048) hides what follows the cut."""
+    event = await _event(
+        make_gate, fake_server, method="GET", url="/search?pad=" + "a" * 2100 + "&q=1' OR 1=1--"
+    )
+    assert "1=1" not in event["http"]["query"]
     assert payload_shapes.parse_label(event["labels"][LABEL]) == [("sqli", "query")]
     assert "gate:hidden_signals" in event["tags"]
 
@@ -134,3 +139,30 @@ def test_benign_fixtures_raise_no_hidden_signal(settings) -> None:  # type: igno
         if LABEL in ev.labels
     }  # type: ignore[arg-type]
     assert flagged == {}
+
+
+def test_secret_param_keeps_attack_payloads_visible(settings) -> None:  # type: ignore[no-untyped-def]
+    """ADR-0007 B: 'token:' in front of a payload no longer hides it; real secrets stay masked."""
+    from tokiwa.llm.redact import redact_headers, redact_text
+
+    cfg = settings.llm.redaction
+    assert redact_text("q=token:'%20OR%201=1--", cfg) == "q=token:'%20OR%201=1--"
+    assert redact_text("token=abc<script>alert(1)</script>", cfg) == "token=abc<script>alert(1)</script>"
+    # Real secrets, including ones with quotes / percent-encoded quotes, stay masked.
+    for secret in (
+        "password=hunter2",
+        "password=a%27b",
+        "token=deadbeefcafebabe0123",
+        "api_key=sk_live_51Habc",
+    ):
+        assert "[REDACTED:secret]" in (redact_text(secret, cfg) or ""), secret
+    # Header-name masking is not affected: a payload in a Cookie stays masked (C reports its class).
+    assert redact_headers({"cookie": "sid=1' UNION SELECT 1--"}, cfg)["cookie"] == "[REDACTED:cookie]"
+
+
+async def test_payload_behind_token_now_reaches_the_signature_detectors(
+    make_gate: GateFactory, fake_server: FakeServer
+) -> None:
+    event = await _event(make_gate, fake_server, method="GET", url="/search?q=token:' OR 1=1--")
+    assert "1=1--" in event["http"]["query"]  # visible: web.sqli sees it at full severity
+    assert LABEL not in event["labels"]  # so nothing is reported as hidden
