@@ -36,7 +36,10 @@ class MaskedPayloadDetector(Detector):
         "the signature detectors could not see it (ADR-0007)."
     )
     category = AlertCategory.EXPLOIT_ATTEMPT
-    mitre = ("T1190", "T1027")  # exploit public-facing application; obfuscation (hiding behind masking / padding)
+    mitre = (
+        "T1190",
+        "T1027",
+    )  # exploit public-facing application; obfuscation (hiding behind masking / padding)
     kinds = frozenset({EventKind.HTTP})
     default_severity = Severity.MEDIUM
 

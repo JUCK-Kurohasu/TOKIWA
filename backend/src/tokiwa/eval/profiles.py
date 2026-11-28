@@ -640,11 +640,15 @@ async def nat_scripted_users(ctx: SessionContext) -> None:
     for _ in range(rng.randint(8, 16)):
         action = rng.choices(["list", "detail", "search"], weights=[3, 4, 2])[0]
         if action == "list":
-            await ctx.request("GET", "/api/products", query=f"page={rng.randint(1, 3)}&sort=name", phase="browse")
+            await ctx.request(
+                "GET", "/api/products", query=f"page={rng.randint(1, 3)}&sort=name", phase="browse"
+            )
         elif action == "detail":
             await ctx.request("GET", f"/api/products/{rng.randint(1, 12)}", phase="browse")
         else:
-            await ctx.request("GET", "/api/search", query=f"q={quote(rng.choice(P.BENIGN_SEARCH))}", phase="browse")
+            await ctx.request(
+                "GET", "/api/search", query=f"q={quote(rng.choice(P.BENIGN_SEARCH))}", phase="browse"
+            )
         await ctx.sleep(lognormal(rng, 25.0, 0.6, 5.0, 180.0))
 
 

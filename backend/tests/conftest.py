@@ -34,7 +34,8 @@ from tokiwa.util import utcnow
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # Opt-in: run DB-backed tests against another database (e.g. a throwaway PostgreSQL) instead of a temp SQLite
-# file. Tables are dropped and recreated per test. Read before the fixture clears TOKIWA_* variables.
+# file. Tables are dropped and recreated per test. Read before the fixture clears TOKIWA_* variables. Tests that
+# create tables outside the ORM metadata (tests/core/test_schema_upgrade.py) are SQLite-only.
 TEST_DATABASE_URL = os.environ.get("TOKIWA_TEST_DATABASE_URL", "").strip()
 
 

@@ -224,6 +224,11 @@ class DetectionSettings(BaseModel):
     # Absolute path resolved from the package location; see default_sigma_rule_dirs().
     sigma_rule_dirs: list[Path] = Field(default_factory=lambda: default_sigma_rule_dirs())
     dedup_window_seconds: int = 300
+    # ADR-0008 C: an actor rotating addresses inside one prefix (IPv4 /24, IPv6 /64 by default) toward the same host
+    # with the same kind of client is one campaign: web alerts dedupe per campaign instead of per address (#73).
+    campaigns_enabled: bool = True
+    campaign_prefix_v4: int = Field(default=24, ge=8, le=32)
+    campaign_prefix_v6: int = Field(default=64, ge=32, le=128)
     # Paths of LLM-backed applications protected by TOKIWA (prompt-injection detection applies here).
     llm_app_paths: list[str] = Field(default_factory=lambda: ["/api/chat", "/v1/chat/completions", "/chat"])
     session_idle_timeout_seconds: int = 1800
@@ -255,6 +260,9 @@ class TriageSettings(BaseModel):
     max_concurrent: int = 4
     incident_window_minutes: int = 60
     max_evidence_events: int = 25
+    # ADR-0008 C: when the evidence shows this many addresses of one campaign inside its prefix, a network action
+    # is proposed once for the prefix (never auto-approved) instead of once per address.
+    campaign_min_ips: int = Field(default=4, ge=2)
 
 
 class IntelSettings(BaseModel):

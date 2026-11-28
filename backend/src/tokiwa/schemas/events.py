@@ -284,6 +284,10 @@ class Event(BaseModel):
     # Assigned by the sessionizer enricher (actor session = same source + client fingerprint + idle window).
     session_id: str | None = None
     asset_id: str | None = None
+    # Assigned by the campaign enricher (ADR-0008 C): same network prefix + destination host + client kind within
+    # the idle window. Groups an actor that rotates addresses inside its prefix; used for alert dedupe,
+    # correlation and proposal aggregation, never for AI scoring.
+    campaign_id: str | None = None
     tags: list[str] = Field(default_factory=list)
     labels: dict[str, str] = Field(default_factory=dict)
     # Original record (truncated) for forensics. Never sent to the LLM as-is.

@@ -285,6 +285,15 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
                 details={"reason": "shared_address", "shared_cidr": shared},
             )
             return created
+        if v.action_type in NETWORK_ACTIONS and _is_range(v.target):
+            # ADR-0008 C: a prefix (e.g. a campaign's /24 or /64) can contain uninvolved users; a human decides.
+            await record_audit(
+                POLICY_ACTOR,
+                "response.auto_approve_withheld",
+                target=created.id,
+                details={"reason": "range_target", "target": v.target},
+            )
+            return created
         weak = await _weak_deception_basis(v.alert_id, v.incident_id)
         if weak:
             # Audit #133: a passive / browser-induced canary trip can be caused by a third party (an <img> on
@@ -366,6 +375,11 @@ async def _weak_deception_basis(alert_id: str | None, incident_id: str | None) -
                 if not all(i in induced for i in ids):
                     return []
     return [r[0] for r in rows]
+
+
+def _is_range(target: str) -> bool:
+    """True for a target covering more than one address (validated targets are a bare IP or a CIDR)."""
+    return "/" in target
 
 
 def _initial_result(

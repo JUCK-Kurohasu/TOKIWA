@@ -358,7 +358,9 @@ class SessionContext:
         # Per-request User-Agent rotation (Nuclei's -random-agent, audit #18): when set, every request picks a UA
         # from this pool with its own generator, so the profile's script draws the same numbers as without it.
         self.ua_pool: Sequence[str] = ()
-        self._ua_rng = random.Random(self._port)  # seeded from an existing draw: other profiles stay bit-identical
+        self._ua_rng = random.Random(
+            self._port
+        )  # seeded from an existing draw: other profiles stay bit-identical
 
     @property
     def base_url(self) -> str:

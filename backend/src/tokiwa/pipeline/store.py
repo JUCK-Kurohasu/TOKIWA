@@ -36,6 +36,7 @@ def event_to_row(e: Event) -> EventRow:
         user_agent=h.user_agent if h else None,
         session_id=e.session_id,
         asset_id=e.asset_id,
+        campaign_id=e.campaign_id,
         tags=e.tags,
         data=e.model_dump(mode="json", exclude_none=True),
     )
@@ -46,6 +47,7 @@ def row_to_event(row: EventRow) -> Event:
     # Columns may have been updated after insert (e.g. session_id back-filled)
     ev.session_id = row.session_id
     ev.asset_id = row.asset_id
+    ev.campaign_id = row.campaign_id
     return ev
 
 

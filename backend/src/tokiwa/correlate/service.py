@@ -61,7 +61,7 @@ _EVIDENCE_IDS_PER_ALERT = 20  # evidence events inspected per alert (session ids
 _MAX_LISTENERS = 200
 _REQUEST_KINDS = frozenset({EventKind.HTTP, EventKind.CONNECTION, EventKind.IDS_ALERT})
 # Lower = stronger evidence that two alerts belong to the same activity.
-_KEY_PRIORITY = {"session": 0, "ip": 1, "hostport": 2, "cve": 3}
+_KEY_PRIORITY = {"session": 0, "ip": 1, "campaign": 2, "hostport": 3, "cve": 4}
 
 
 class _LoopLock:
@@ -275,6 +275,9 @@ def _correlation_keys(row: AlertRow, session_ids: set[str]) -> dict[str, str]:
     for sid in session_ids:
         keys[f"session:{sid}"] = "session"
     entities = row.entities or {}
+    campaign = entities.get("campaign")  # server-assigned (tokiwa.enrich.campaign), ADR-0008 C
+    if isinstance(campaign, str) and campaign:
+        keys[f"campaign:{campaign}"] = "campaign"
     host, port = entities.get("host"), entities.get("port")
     if host and port:
         keys[f"hostport:{str(host).lower()}:{port}"] = "hostport"

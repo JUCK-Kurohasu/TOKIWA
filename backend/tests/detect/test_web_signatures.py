@@ -272,5 +272,7 @@ async def test_ingest_pipeline_creates_deduplicated_web_alerts(
         rows = (await session.execute(select(AlertRow).where(AlertRow.rule_id.like("web.%")))).scalars().all()
     # 3 SQLi variants on one route from one source -> one alert (count 3); the benign search -> nothing
     assert [(r.rule_id, r.count) for r in rows] == [("web.sqli", 3)]
-    assert rows[0].fingerprint == "web.sqli|203.0.113.10|/items"
+    # ADR-0008 C: keyed by the campaign (one source here), not the address
+    assert rows[0].fingerprint.startswith("web.sqli|campaign:") and rows[0].fingerprint.endswith("|/items")
+    assert rows[0].entities["campaign"] in rows[0].fingerprint
     assert rows[0].detector == "web.sqli"

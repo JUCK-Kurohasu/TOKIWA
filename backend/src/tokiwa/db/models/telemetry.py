@@ -34,6 +34,8 @@ class EventRow(Base):
     user_agent: Mapped[str | None] = mapped_column(Text, default=None)
     session_id: Mapped[str | None] = mapped_column(String(64), default=None, index=True)
     asset_id: Mapped[str | None] = mapped_column(String(64), default=None)
+    # ADR-0008 C: actors grouped across addresses (tokiwa.enrich.campaign). Nullable: added to existing DBs.
+    campaign_id: Mapped[str | None] = mapped_column(String(64), default=None, index=True)
     tags: Mapped[list[str]] = mapped_column(JSON, default=list)
     data: Mapped[dict[str, Any]] = mapped_column(JSON)
 
