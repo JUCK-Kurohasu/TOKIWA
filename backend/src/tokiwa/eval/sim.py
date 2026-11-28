@@ -23,7 +23,7 @@ import random
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -355,6 +355,10 @@ class SessionContext:
         self.exchanges: list[Exchange] = []
         self._port = rng.randint(32768, 60999)
         self._last_url: str | None = None
+        # Per-request User-Agent rotation (Nuclei's -random-agent, audit #18): when set, every request picks a UA
+        # from this pool with its own generator, so the profile's script draws the same numbers as without it.
+        self.ua_pool: Sequence[str] = ()
+        self._ua_rng = random.Random(self._port)  # seeded from an existing draw: other profiles stay bit-identical
 
     @property
     def base_url(self) -> str:
@@ -389,6 +393,8 @@ class SessionContext:
     async def _send(self, spec: RequestSpec, started: datetime) -> tuple[SimResponse, float]:
         if len(self.exchanges) >= self.max_requests:
             raise SessionBudgetExceededError("session request budget reached")
+        if self.ua_pool:
+            self.identity = replace(self.identity, user_agent=self._ua_rng.choice(list(self.ua_pool)))
         headers = self._headers_for(spec)
         req = SimRequest(
             method=spec.method,

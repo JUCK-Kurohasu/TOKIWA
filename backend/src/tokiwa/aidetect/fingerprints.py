@@ -3,7 +3,8 @@
 Two outputs:
 
 1. ``client_fingerprint`` — the second half of the actor-session key (``source_ip`` + fingerprint). It hashes the
-   User-Agent and the set of *stable* header names. Request-shape dependent headers (content-type, origin, referer,
+   User-Agent *family* (ADR-0008; the UA string alone used to split a UA-rotating client into one session per
+   request) and the set of *stable* header names. Request-shape dependent headers (content-type, origin, referer,
    cookie, sec-fetch-*, authorization, custom ``x-*`` ...) are deliberately excluded so that one client does not
    split into several sessions for GET vs POST, and — importantly — so that an agent that starts sending an
    AI-canary header (``X-Debug-Auth: <token>``) mid-session stays in the *same* session.
@@ -109,9 +110,14 @@ def _lower_names(headers: Mapping[str, str] | None, order: Iterable[str] | None 
 
 
 def client_fingerprint(user_agent: str | None, headers: Mapping[str, str] | None) -> str:
-    """16-hex hash of UA + stable header names. Same client => same value across GET/POST/canary headers."""
+    """16-hex hash of the UA family + stable header names. Same client => same value across GET/POST/canary headers
+    and across User-Agent strings of the same family."""
     names = sorted(_lower_names(headers) & STABLE_FINGERPRINT_HEADERS)
-    return short_hash(f"{user_agent or ''}|{','.join(names) or '-'}")
+    # ADR-0008 A: the UA *family*, not the UA string. A client that sends a different (browser) UA on every request
+    # (Nuclei -random-agent, audit #18) stays one session instead of one per request; a browser and a script behind
+    # the same NAT still differ (#49). The UA string itself remains a scoring feature.
+    family = classify_user_agent(user_agent)[0].value
+    return short_hash(f"{family}|{','.join(names) or '-'}")
 
 
 @lru_cache(maxsize=4096)
