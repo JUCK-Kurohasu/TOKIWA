@@ -114,6 +114,14 @@ Opciones operativas disponibles solo en la CLI: `--upstream-timeout` (30 s), `--
 - **Eventos descartados**: cuando la cola de envío se desborda durante una caída del servidor, se descartan primero las visitas simples
   (GET/HEAD, 2xx/3xx, sin cadena de consulta, sin etiqueta). El número descartado se informa con el siguiente lote que llega al servidor como
   evento `gate.health`, que genera la detección `sensor.events_dropped`.
+- **Formas de ataque ocultas**: si un valor que Gate enmascaró o recortó (el contenido de una Cookie / `X-Api-Key`, la parte que supera un límite,
+  el cuerpo tras el prefijo capturado) tenía forma de SQLi, XSS, inyección de comandos, etc., Gate envía solo la clase, nunca el valor, en la etiqueta
+  `gate.hidden_signals` (p. ej. `sqli@header:cookie`) con la etiqueta `gate:hidden_signals`, y se genera la detección `web.masked_payload` (medium).
+  La etiqueta se ignora en eventos enviados con un token sin el ámbito `gate`.
+- Un valor tras `token=`, `password:`, etc. solo queda sin enmascarar si tiene forma de ataque, para que los detectores lo inspeccionen (los
+  encabezados enmascarados por nombre, como Cookie y Authorization, no cambian).
+- **Unidad de los límites de tasa**: un rate_limit sobre un rango (`/24`, etc.) es un único presupuesto para todo el rango (rotar dentro no aporta nada).
+  Los límites de una sola dirección, `max_requests_per_client` y los cupos del tarpit cuentan los clientes IPv6 por /64.
 - **fail-static**: si no puede obtener la política, mantiene la última (para no abrir la vía de "tumbar el servidor para que se levanten los bloqueos"). Aun así, el Gate respeta el vencimiento (TTL) de cada bloqueo: las entradas vencidas se levantan.
 - Comprobación de estado: `GET /__tokiwa/health` → `{"status":"ok"}`. Desde IP locales/privadas devuelve también estadísticas de envío, entre otros datos.
 - No soportado: WebSocket (devuelve 501), upstream HTTP/2, gRPC. Gate está pensado para funcionar como un único proceso.

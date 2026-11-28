@@ -111,6 +111,12 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
   在 Docker 中 `/data` 需要卷（`deploy/compose.yaml` 中的 `gate-state`）。
 - **事件丢弃**：服务器停止期间发送队列溢出时，优先丢弃普通页面浏览（GET/HEAD、2xx/3xx、无查询字符串、无标签）。
   丢弃的数量会随下一批送达服务器的数据以 `gate.health` 事件报告，并产生检测 `sensor.events_dropped`。
+- **被隐藏的攻击形态**：如果 Gate 遮蔽或截断的值（Cookie、`X-Api-Key` 的内容、超出长度上限的部分、采集范围之后的请求体）具有 SQLi、XSS、
+  命令注入等形态，Gate 不发送值本身，只通过标签 `gate.hidden_signals`（例如 `sqli@header:cookie`）和标签 `gate:hidden_signals` 传递类别，
+  并产生检测 `web.masked_payload`（medium）。来自没有 `gate` 作用域的令牌的标签会被忽略。
+- `token=`、`password:` 等之后的值，只有在具有攻击形态时才不遮蔽（以便检测器直接检查。按请求头名称遮蔽的 Cookie、Authorization 等不受影响）。
+- **速率限制的单位**：对范围（如 `/24`）的 rate_limit 在整个范围内共用一个额度（在范围内轮换地址不会增加额度）。单一地址的限制、
+  `max_requests_per_client` 和 tarpit 名额对 IPv6 按 /64 计数。
 - **fail-static**：无法获取策略时，保持最后一次的策略（以免出现“让服务器宕机就能解除封禁”这样的漏洞）。但 Gate 仍会遵守每条封禁自身的期限（TTL），到期即解除。
 - 健康检查：`GET /__tokiwa/health` → `{"status":"ok"}`。对来自本地 / 私有 IP 的请求，还会返回发送统计等信息。
 - 不支持：WebSocket（返回 501）、HTTP/2 上游、gRPC。Gate 以单进程运行为前提。

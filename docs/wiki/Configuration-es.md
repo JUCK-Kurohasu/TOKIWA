@@ -116,6 +116,7 @@ Consulte [Configuración de LLM y costos](LLM-es). Principales: `provider`, `ant
 | `dedup_window_seconds` | 300 | Ventana de tiempo para agrupar alertas idénticas |
 | `llm_app_paths` | `/api/chat`, `/v1/chat/completions`, `/chat` | Rutas HTTP supervisadas para detectar inyección de prompts |
 | `session_idle_timeout_seconds` | 1800 | Si no hay accesos durante este tiempo, se considera una sesión distinta |
+| `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | Agrupa el tráfico del mismo prefijo hacia el mismo host con el mismo tipo de cliente en una campaña (ADR-0008). Se usa para deduplicar alertas web, correlacionar incidentes y agregar propuestas; nunca para la puntuación de IA |
 | `ai_agent_threshold` | 0.7 | Umbral de puntuación de IA para clasificar como agente de IA |
 | `max_future_skew_seconds` | 120 | Cuánto puede adelantarse el reloj de un sensor. Los eventos con una fecha más futura reciben la hora de recepción, la etiqueta `clock_skew` y la etiqueta `ingest.original_timestamp` (la hora original); la entrada de auditoría `ingest.clock_skew` se escribe como máximo una vez por token cada 10 minutos. Las horas pasadas (eventos retrasados o reenviados) se conservan |
 | `max_live_sessions` | 4096 | Número máximo de sesiones en memoria. Cuando se llena, se expulsan primero las sesiones de una sola petición con puntuación baja y al final las que tienen evidencia de IA, canario o señuelo. Muchas expulsiones generan un WARNING en el log (una avalancha de clientes de una sola petición puede reiniciar las características de una sesión); súbalo si aparece con la carga normal |
@@ -138,6 +139,7 @@ Consulte [Configuración de LLM y costos](LLM-es). Principales: `provider`, `ant
 | `max_concurrent` | 4 | Número de triajes simultáneos |
 | `incident_window_minutes` | 60 | Ventana de tiempo para agrupar alertas en un mismo incidente |
 | `max_evidence_events` | 25 | Número máximo de eventos de evidencia que se pasan al LLM |
+| `campaign_min_ips` | 4 | Si la evidencia muestra este número de direcciones de una campaña, un bloqueo, etc. se propone una sola vez para el prefijo (nunca se aprueba automáticamente) |
 
 ### Acciones de respuesta (`response.*`)
 

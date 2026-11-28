@@ -112,6 +112,7 @@ deception:
 | `dedup_window_seconds` | 300 | 合并相同告警的时间窗口 |
 | `llm_app_paths` | `/api/chat`, `/v1/chat/completions`, `/chat` | 作为提示注入监控对象的 HTTP 路径 |
 | `session_idle_timeout_seconds` | 1800 | 在此时间内没有访问则视为另一个会话 |
+| `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | 将来自同一前缀、访问同一主机、同类客户端的流量归为一个活动（campaign，ADR-0008）。用于 Web 告警去重、安全事件关联和处置提案聚合，不用于 AI 判定 |
 | `ai_agent_threshold` | 0.7 | 判定为 AI 智能体的 AI 评分阈值 |
 | `max_future_skew_seconds` | 120 | 允许传感器时钟超前的秒数。时间戳比这更靠后的事件改用接收时间，并加上标签 `clock_skew` 和标注 `ingest.original_timestamp`（原始时间）；审计日志 `ingest.clock_skew` 每个令牌每 10 分钟最多记录一次。过去的时间戳（延迟或重发的事件）保持不变 |
 | `max_live_sessions` | 4096 | 内存中保留的会话数上限。满了以后先淘汰只有 1 个请求的低分会话，带有 AI 判定、金丝雀或诱饵证据的会话最后淘汰。淘汰过多时输出 WARNING 日志（大量只发 1 个请求的客户端可能重置会话特征）；正常负载下也出现时请调大 |
@@ -134,6 +135,7 @@ deception:
 | `max_concurrent` | 4 | 同时分诊数 |
 | `incident_window_minutes` | 60 | 将告警归并到同一安全事件的时间窗口 |
 | `max_evidence_events` | 25 | 传给 LLM 的证据事件最大数量 |
+| `campaign_min_ips` | 4 | 证据中同一活动的地址达到此数量时，封禁等处置以前缀提议一次（不会自动批准） |
 
 ### 处置（`response.*`）
 

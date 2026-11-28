@@ -112,6 +112,7 @@ deception:
 | `dedup_window_seconds` | 300 | 同じアラートをまとめる時間幅 |
 | `llm_app_paths` | `/api/chat`, `/v1/chat/completions`, `/chat` | プロンプトインジェクションの監視対象とする HTTP パス |
 | `session_idle_timeout_seconds` | 1800 | この時間アクセスがなければ別セッションとみなす |
+| `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | 同じ接頭辞・同じ宛先ホスト・同じ種類のクライアントのアクセスを 1 つのキャンペーンにまとめる（ADR-0008）。Web アラートの重複排除・インシデントの相関・対処提案の集約に使い、AI 判定には使わない |
 | `ai_agent_threshold` | 0.7 | AI エージェントと判定する AI スコアのしきい値 |
 | `max_future_skew_seconds` | 120 | センサーの時計が進んでいても許す秒数。これより未来の時刻のイベントは受信時刻に置き換え、タグ `clock_skew` とラベル `ingest.original_timestamp`（元の時刻）を付ける（監査ログ `ingest.clock_skew` はトークンごとに 10 分に 1 回）。過去の時刻（遅延・再送）はそのまま |
 | `max_live_sessions` | 4096 | メモリ上に保持するセッション数の上限。溢れたら 1 リクエストだけの低スコアのセッションから追い出し、AI 判定・カナリア・デコイの証拠があるセッションは最後に回す。追い出しが多いと WARNING ログ（1 リクエストのクライアントの大量送信でセッションの特徴量をリセットされる恐れ）。通常の負荷で出るなら上げる |
@@ -134,6 +135,7 @@ deception:
 | `max_concurrent` | 4 | 同時トリアージ数 |
 | `incident_window_minutes` | 60 | アラートを同じインシデントに束ねる時間幅 |
 | `max_evidence_events` | 25 | LLM に渡す証拠イベントの最大数 |
+| `campaign_min_ips` | 4 | 証拠に同じキャンペーンのアドレスがこの数以上あれば、遮断等を接頭辞 1 件で提案する（自動承認されない） |
 
 ### 対処（`response.*`）
 

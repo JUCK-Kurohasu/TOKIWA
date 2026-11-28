@@ -115,6 +115,7 @@ See [LLM setup & cost](LLM-en). Main items: `provider`, `anthropic_api_key` (or 
 | `dedup_window_seconds` | 300 | Time window for merging identical alerts |
 | `llm_app_paths` | `/api/chat`, `/v1/chat/completions`, `/chat` | HTTP paths monitored for prompt injection |
 | `session_idle_timeout_seconds` | 1800 | After this long without access, activity is treated as a new session |
+| `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | Group traffic from the same prefix to the same host by the same kind of client into one campaign (ADR-0008). Used for web alert dedupe, incident correlation and proposal aggregation, never for AI scoring |
 | `ai_agent_threshold` | 0.7 | AI score threshold for classifying a session as an AI agent |
 | `max_future_skew_seconds` | 120 | How far a sensor clock may run ahead. Events dated further in the future get the receive time instead, the tag `clock_skew` and the label `ingest.original_timestamp` (the original time); the audit entry `ingest.clock_skew` is written at most once per token every 10 minutes. Past timestamps (late or re-sent events) are kept |
 | `max_live_sessions` | 4096 | Maximum number of sessions kept in memory. When full, one-request low-score sessions are evicted first and sessions with AI, canary or decoy evidence last. Heavy eviction logs a WARNING (a flood of one-request clients can reset session features); raise the limit if it appears under normal load |
@@ -137,6 +138,7 @@ See [LLM setup & cost](LLM-en). Main items: `provider`, `anthropic_api_key` (or 
 | `max_concurrent` | 4 | Number of concurrent triage runs |
 | `incident_window_minutes` | 60 | Time window for grouping alerts into the same incident |
 | `max_evidence_events` | 25 | Maximum number of evidence events passed to the LLM |
+| `campaign_min_ips` | 4 | When the evidence shows this many addresses of one campaign, a block etc. is proposed once for the prefix (never auto-approved) |
 
 ### Response (`response.*`)
 

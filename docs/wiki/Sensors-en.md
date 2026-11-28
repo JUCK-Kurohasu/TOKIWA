@@ -114,6 +114,14 @@ Operational knobs that exist only on the CLI: `--upstream-timeout` (30 seconds),
 - **Dropped events**: when the send queue overflows during a server outage, plain page views (GET/HEAD, 2xx/3xx, no query string, no tag)
   go first. The number dropped is reported with the next batch that reaches the server as a `gate.health` event, which raises the
   detection `sensor.events_dropped`.
+- **Hidden attack shapes**: when a value the Gate masked or cut (a Cookie / `X-Api-Key` value, the part past a size limit, body bytes past the
+  captured prefix) had the shape of SQLi, XSS, command injection, etc., the Gate sends only the class, never the value, in the label
+  `gate.hidden_signals` (e.g. `sqli@header:cookie`) with tag `gate:hidden_signals`, and the detection `web.masked_payload` (medium) fires.
+  The label is ignored on events sent with a token without the `gate` scope.
+- A value after `token=`, `password:` etc. is left unmasked only when it has an attack shape, so the detectors can inspect it (headers masked
+  by name, such as Cookie and Authorization, are not affected).
+- **Rate-limit units**: a rate_limit on a range (`/24` etc.) is one budget for the whole range (rotating inside it gains nothing). Single-address
+  limits, `max_requests_per_client` and tarpit slots count IPv6 clients per /64.
 - **fail-static**: If the Gate cannot fetch the policy, it keeps the last policy (so that taking the server down does not become a loophole for lifting blocks). Each block's own expiry (TTL) is still honoured by the Gate: entries past it are lifted.
 - Health check: `GET /__tokiwa/health` → `{"status":"ok"}`. Requests from local / private IPs also get send statistics and more.
 - Not supported: WebSocket (returns 501), HTTP/2 upstreams, gRPC. The Gate assumes a single process.

@@ -112,6 +112,13 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   それを強制します。期限の過ぎた項目は外します。Docker では `/data` にボリュームが要ります（`deploy/compose.yaml` の `gate-state`）。
 - **イベントの破棄**: サーバー停止中に送信待ちがあふれると、まず普通のページ閲覧（GET/HEAD・2xx/3xx・クエリなし・タグなし）から捨てます。
   捨てた件数は次にサーバーへ届く送信で `gate.health` イベントとして報告し、検知 `sensor.events_dropped` が出ます。
+- **隠された攻撃の形**: Gate がマスクや長さの上限で隠した値（Cookie・`X-Api-Key` の中身、上限を超えた部分、取り込み範囲より後ろの本文）に
+  SQLi・XSS・コマンド注入などの形があれば、値は送らずに種類だけをラベル `gate.hidden_signals`（例 `sqli@header:cookie`）とタグ
+  `gate:hidden_signals` で伝え、検知 `web.masked_payload`（medium）が出ます。`gate` スコープの無いトークンから来たラベルは無視します。
+- `token=` や `password:` などの後ろの値は、攻撃の形をしている場合だけ伏字にしません（検知器がそのまま検査できるように。ヘッダ名で伏字にする
+  Cookie・Authorization などは対象外）。
+- **レート制限の単位**: 範囲（`/24` など）の rate_limit は範囲全体で 1 つの予算です（範囲内でアドレスを回しても増えない）。単一アドレスの
+  制限・`max_requests_per_client`・tarpit の枠は、IPv6 では /64 ごとに数えます。
 - **fail-static**: ポリシーが取れないときは最後のポリシーを維持します（サーバーを落として遮断を外させる、という抜け道を作らないため）。ただし各遮断の期限（TTL）は Gate 側でも守り、期限を過ぎたものは外します。
 - ヘルスチェック: `GET /__tokiwa/health` → `{"status":"ok"}`。ローカル／プライベート IP からは送信統計なども返します。
 - 未対応: WebSocket（501 を返します）、HTTP/2 の上流、gRPC。Gate は単一プロセス前提です。
