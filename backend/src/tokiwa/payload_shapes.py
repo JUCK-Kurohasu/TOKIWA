@@ -23,29 +23,34 @@ MAX_LABEL_CHARS = 512
 # Scan at most this much of one value (and of a streamed body beyond the captured prefix), to bound Gate CPU.
 MAX_SCAN_CHARS = 64 * 1024
 
+_I = re.IGNORECASE
 SHAPES: dict[str, re.Pattern[str]] = {
     "sqli": re.compile(
         r"'\s*(?:or|and)\s+[\w'\"(]|\bunion\b[\s/*]+(?:all[\s/*]+)?select\b|;\s*(?:drop|insert|update|delete|select)\b"
-        r"|\b(?:sleep|benchmark|pg_sleep)\s*\(|\bwaitfor\s+delay\b|'\s*(?:--|#|/\*)"
+        r"|\b(?:sleep|benchmark|pg_sleep)\s*\(|\bwaitfor\s+delay\b|'\s*(?:--|#|/\*)",
+        _I,
     ),
     "xss": re.compile(
-        r"<\s*(?:script|svg|iframe|img|body)\b|javascript\s*:|\bon(?:error|load|mouseover|focus)\s*="
+        r"<\s*(?:script|svg|iframe|img|body)\b|javascript\s*:|\bon(?:error|load|mouseover|focus)\s*=", _I
     ),
+    # The command must not be followed by "=": "; id=42" is ordinary Cookie syntax, not a shell command.
     "cmdi": re.compile(
-        r"(?:;|\|\|?|&&|`|\$\()\s*(?:cat|id|whoami|uname|wget|curl|nc|ncat|bash|sh|python\d?|perl|powershell)\b"
+        r"(?:;|\|\|?|&&|`|\$\()\s*(?:cat|id|whoami|uname|wget|curl|nc|ncat|bash|sh|python\d?|perl|powershell)"
+        r"(?=$|[\s;|&`)<>])",
+        _I,
     ),
-    "traversal": re.compile(r"(?:\.\./|\.\.\\){2,}|/etc/passwd\b|\bwin\.ini\b"),
-    "template": re.compile(r"\$\{\s*jndi\s*:|\$\{[^}]{0,40}\$\{|\{\{.{0,80}\}\}|<%=|#\{.{0,80}\}|\$\{\{"),
-    "deserialization": re.compile(r"ro0ab|aced0005|o:\d+:\"|aaeaaad/////|__reduce__|!!python/"),
-    "ssrf": re.compile(r"\b(?:gopher|dict|file|ldap)://|169\.254\.169\.254|metadata\.google\.internal"),
+    "traversal": re.compile(r"(?:\.\./|\.\.\\){2,}|/etc/passwd\b|\bwin\.ini\b", _I),
+    "template": re.compile(r"\$\{\s*jndi\s*:|\$\{[^}]{0,40}\$\{|\{\{.{0,80}\}\}|<%=|#\{.{0,80}\}|\$\{\{", _I),
+    # Case-sensitive markers (docs/detection/web.md section 1.1): lower-casing would match random base64 ~16x as often.
+    "deserialization": re.compile(r"rO0AB|(?i:aced0005)|O:\d+:\"|AAEAAAD/////|__reduce__|!!python/"),
+    "ssrf": re.compile(r"\b(?:gopher|dict|file|ldap)://|169\.254\.169\.254|metadata\.google\.internal", _I),
 }
 
 
 def _views(text: str) -> list[str]:
-    """Lower-cased text plus up to two rounds of URL decoding (each only when it changes something)."""
-    low = text[:MAX_SCAN_CHARS].lower()
-    views = [low]
-    cur = low
+    """The text plus up to two rounds of URL decoding (each only when it changes something). Case is kept."""
+    cur = text[:MAX_SCAN_CHARS]
+    views = [cur]
     for _ in range(2):
         if "%" not in cur and "+" not in cur:
             break

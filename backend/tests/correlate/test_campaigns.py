@@ -131,3 +131,11 @@ async def test_range_targets_are_never_auto_approved(monkeypatch: pytest.MonkeyP
         )
     )
     assert created is not None and created.status == ActionStatus.PROPOSED
+
+
+async def test_campaign_id_survives_a_restart(make_http_event, settings) -> None:  # type: ignore[no-untyped-def]
+    """Deterministic id: a new process (new enricher) puts the same actor in the same campaign, so dedupe holds."""
+    first, later = make_http_event(ip="203.0.113.5"), make_http_event(ip="203.0.113.9")
+    await CampaignEnricher().enrich([first])
+    await CampaignEnricher().enrich([later])
+    assert first.campaign_id == later.campaign_id and first.campaign_id

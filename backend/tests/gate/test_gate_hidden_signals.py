@@ -166,3 +166,44 @@ async def test_payload_behind_token_now_reaches_the_signature_detectors(
     event = await _event(make_gate, fake_server, method="GET", url="/search?q=token:' OR 1=1--")
     assert "1=1--" in event["http"]["query"]  # visible: web.sqli sees it at full severity
     assert LABEL not in event["labels"]  # so nothing is reported as hidden
+
+
+def test_random_tokens_never_classify_nor_leak(settings) -> None:  # type: ignore[no-untyped-def]
+    """Fuzz: JWT-shaped, hex, UUID and base64url secrets are never an 'attack shape', so B never unmasks them and C
+    never reports them (they are masked on every request that carries them)."""
+    import base64
+    import random
+    import uuid
+
+    from tokiwa.llm.redact import redact_text
+
+    rng = random.Random(7)
+
+    def b64u(n: int) -> str:
+        return base64.urlsafe_b64encode(rng.randbytes(n)).decode().rstrip("=")
+
+    cfg = settings.llm.redaction
+    for i in range(20_000):
+        kind = i % 4
+        token = (
+            f"eyJ{b64u(18)}.{b64u(48)}.{b64u(32)}"
+            if kind == 0
+            else rng.randbytes(16).hex()
+            if kind == 1
+            else str(uuid.UUID(int=rng.getrandbits(128)))
+            if kind == 2
+            else b64u(rng.randint(16, 64))
+        )
+        assert payload_shapes.classify(token) == set(), token
+        assert "[REDACTED:secret]" in (redact_text("token=" + token, cfg) or ""), token
+
+
+def test_realistic_cookie_headers_do_not_classify() -> None:
+    """Cookie syntax ('; id=42', '; sh=1') once matched the cmdi shape: every such request raised a false alert."""
+    for cookie in (
+        "_ga=GA1.1.123456789.1700000000; _gid=GA1.1.987; id=42; theme=dark",
+        "sid=s%3AaBcD.eFgH; sh=1; nc=2; cat=books; uname=bob; lang=ja",
+        "x=1;id=9;curl=off;bash=0",
+        "csrftoken=Zx9fK2; sessionid=8f2c1e; __Host-pref=v=1&c=2",
+    ):
+        assert payload_shapes.classify(cookie) == set(), cookie
