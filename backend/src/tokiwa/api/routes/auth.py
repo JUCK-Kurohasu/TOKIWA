@@ -28,6 +28,7 @@ from tokiwa.auth.setup_code import (
     ensure_setup_code,
 )
 from tokiwa.config import get_settings
+from tokiwa.db import install_guard
 from tokiwa.db.models.core import UserRow
 from tokiwa.db.session import session_scope
 from tokiwa.runtime import on_startup
@@ -135,6 +136,7 @@ async def setup(body: SetupRequest, request: Request, session: DbSession) -> Tok
         await session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "setup already completed") from exc
     consume_setup_code()
+    install_guard.write_marker()  # from now on an empty database is refused at startup (audit #160)
     await record_audit(
         body.username,
         "auth.setup",

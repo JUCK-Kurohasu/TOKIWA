@@ -44,6 +44,7 @@ OPERATIONAL_ENV_VARS: frozenset[str] = frozenset(
         CONFIG_ENV,
         STRICT_CONFIG_ENV,
         "TOKIWA_NO_JOBS",  # tokiwa serve --no-jobs -> api/asgi.py
+        "TOKIWA_ALLOW_EMPTY_DB",  # tokiwa.db.install_guard (audit #160)
         "TOKIWA_HEALTHCHECK_URL",  # deploy/healthcheck.py
         "TOKIWA_HEALTHCHECK_TIMEOUT",
         "TOKIWA_TOKEN_FILE",  # lab/scripts/with-token.sh
@@ -487,7 +488,12 @@ def config_file_status() -> str:
 def startup_summary(settings: Settings) -> str:
     """The one-line INFO logged by ``tokiwa serve``: config file, data_dir, database and LLM provider (masked)."""
     db = display_value("url", settings.database.url)
+    prefix = "sqlite+aiosqlite:///"
+    url = settings.database.url
+    if url.startswith(prefix) and not url[len(prefix) :].startswith(("/", ":memory:", "file:")):
+        # audit #160: a relative default depends on the working directory; say which file that is
+        db = f"{db} (= {Path(url[len(prefix) :].split('?', 1)[0]).resolve()})"
     return (
-        f"config: file={config_file_status()} env={settings.env} data_dir={Path(settings.server.data_dir)} "
+        f"config: file={config_file_status()} env={settings.env} data_dir={Path(settings.server.data_dir).resolve()} "
         f"database={db} llm.provider={settings.llm.provider}"
     )

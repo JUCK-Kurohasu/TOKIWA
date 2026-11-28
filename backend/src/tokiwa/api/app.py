@@ -21,6 +21,7 @@ from tokiwa import __version__, runtime
 from tokiwa.api.middleware import BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from tokiwa.api.pagination import offset_guard
 from tokiwa.config import Settings, get_settings
+from tokiwa.db import install_guard
 from tokiwa.db.session import create_all, dispose_engine, init_engine
 from tokiwa.plugins import import_submodules
 from tokiwa.schemas.events import EVENT_FIELD_MAX_CHARS
@@ -102,8 +103,12 @@ def create_app(*, run_jobs: bool = True, init_db: bool = True) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         if init_db:
-            init_engine()
+            engine = init_engine()
+            await install_guard.check_before_schema(
+                engine
+            )  # audit #160: never start an install on an empty DB
             await create_all()
+            await install_guard.mark_if_installed(engine)
         runtime.load_service_packages()
         await runtime.start(run_jobs=run_jobs)
         try:
