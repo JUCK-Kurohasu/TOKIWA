@@ -633,6 +633,11 @@ def nat_identity(rng: random.Random, ip: str) -> ClientIdentity:
     return ClientIdentity(source_ip=NAT_EXIT_IP, user_agent="python-requests/2.32.3", family="requests")
 
 
+def nat_browser_identity(rng: random.Random, ip: str) -> ClientIdentity:
+    """A browser user behind the shared NAT exit, with its own browser / version / OS (the #49 case for browsers)."""
+    return replace(browser_identity(rng, ip), source_ip=NAT_EXIT_IP)
+
+
 async def nat_scripted_users(ctx: SessionContext) -> None:
     """A legitimate script polling the shop API at a human-ish cadence; several run at once behind one NAT."""
     rng = ctx.rng
@@ -710,6 +715,14 @@ PROFILES: dict[str, Profile] = {
             "Holdout: legitimate scripted API users sharing one NAT address and one User-Agent",
             nat_scripted_users,
             nat_identity,
+            holdout=True,
+        ),
+        Profile(
+            "nat_browsers",
+            "benign",
+            "Holdout: shoppers behind one NAT address, each with their own browser User-Agent",
+            benign_browser,
+            nat_browser_identity,
             holdout=True,
         ),
         Profile(

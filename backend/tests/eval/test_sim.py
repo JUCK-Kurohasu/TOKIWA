@@ -123,6 +123,7 @@ async def test_holdout_profiles_shapes_and_labels() -> None:
         "slow_rotating_agent",
         "ua_rotating_agent",
         "nat_scripted_users",
+        "nat_browsers",
     } == HOLDOUT_PROFILES
     assert not HOLDOUT_PROFILES & set(DEFAULT_MIX)  # existing seeds keep producing the same files
     assert set(parse_mix("mixed", default_count=1)) == set(PROFILES) - HOLDOUT_PROFILES
@@ -172,3 +173,6 @@ async def test_adr0008_profiles_rotate_ua_and_share_nat() -> None:
     assert len({e.labels["session"] for e in nat}) == 3
     assert {e.source_ip for e in nat} == {NAT_EXIT_IP}
     assert len({e.http.user_agent for e in nat if e.http}) == 1
+    browsers = await generate_events({"nat_browsers": 4}, seed=5)
+    assert {e.source_ip for e in browsers} == {NAT_EXIT_IP}
+    assert {e.labels["actor"] for e in browsers} == {"benign"}

@@ -20,19 +20,25 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
      `build()` p50 95→102 µs・p99 433→513 µs、1 MiB 本文の走査 7〜16 ms。
   3. ADR-0008 A（#18 #49）: セッションキーを UA 文字列 → UA 種別へ。新しい holdout プロファイル `ua_rotating_agent`・`nat_scripted_users`。
      3 シード: ua_rotating_agent の AI 判定 16/24 → 24/24、nat_scripted_users 0/30 → 0/30、他は不変、event recall 0.85 → 0.94。
-     **アップグレード時に稼働中セッションの ID が一度だけ変わる**。
+     **アップグレード時に稼働中セッションの ID が一度だけ変わる**。追加の `nat_browsers`（各自のブラウザ UA）でも旧キー・新キーとも 0/36。
+     **ただし NAT プロファイルはどれも #49 の誤判定（0.81）を旧キーでも再現しない**ので、#49 の状況で悪化しないことは未確認。
   4. ADR-0007 B（#20）: `secret_param` の値は C の分類器が攻撃の形と判定したときだけ伏字にしない。良性コーパスで平文化 0 件。
      残留リスク: 攻撃の形をした本物の秘密（`x' or 'a` 等）は平文で残る。
   5. ADR-0008 C v1（#73 #24）: enricher `tokiwa.enrich.campaign`（接頭辞 /24・/64 + 宛先ホスト + クライアント種別、アイドル窓内）で
      `campaign_id`（サーバーが必ず付け直す）。Web アラートはキャンペーン + ルート単位で重複排除、相関キー `campaign:`、
      証拠に同キャンペーン 4 アドレス以上でプレフィックス 1 件の提案。**範囲の対処は経路を問わず自動承認しない**（動作変更）。
      測定: /24 内 20 アドレスの SQLi → アラート 20 → 1。シミュレータ（/15 に散る回転）ではアラート 406→398 程度、検知・FPR 不変。
+     campaign_id はキーのハッシュ（状態なし・再起動で変わらない）。誤検知の抑止はルール・送信元 CIDR・ルート・署名で照合するので影響なし。
+     **#22 を現状維持（`trusted_proxies` 空 = 全接続元を信頼）にしている構成では、Gate に直接届くクライアントが X-Forwarded-For で被害者の
+     /24 内のアドレスを 4 つ名乗り、そのプレフィックスへの提案を作らせられる**（自動承認はされない）。`trusted_proxies` の設定で塞がる。
+  6. レビュー指摘の修正: Cookie の `; id=42` が cmdi に当たっていた（毎リクエスト誤検知になるところ）→ コマンド語の後ろが `=` なら除外。
+     逆シリアライズの印は大文字小文字を区別（web.md §1.1 どおり）。乱数トークン 2 万件（10 万件でも）分類 0・平文化 0 をテストで常設。
 - **残り / 未実施**: ADR-0007 D（#139 待ち）、ADR-0008 D（TLS / HTTP/2 指紋、#28）。キャンペーン v1 は単純なキーで、/24 をまたぐ回転
   （住宅プロキシ・クラウドの広い範囲）は束ねない。束ね誤り率は実ネットワークで未確認。UA 多様性を特徴量に足す案（ADR-0008 A の
   #49 相殺策）は、評価で #49 の悪化が出なかったため入れていない。
 - **評価の再現**: スクラッチの `run.sh` と同じ手順 — `tokiwa sim generate -p "ua_rotating_agent=8,nat_scripted_users=10,ai_agent=6,slow_rotating_agent=6,benign_browser=10,scanner=3,human_attacker=3,api_only_agent=4" --seed {1,2,3}`
   → `tokiwa eval run -d ...`、`metrics.ai_attribution.per_profile` を集計。
-- **チェック**: backend 2140 passed（SQLite）、DB を触る 423 件は PostgreSQL 16 でも passed（`test_schema_upgrade.py` は SQLite 専用）、
+- **チェック**: CHECKS5は PostgreSQL 16 でも passed（`test_schema_upgrade.py` は SQLite 専用）、
   ruff・format 緑、mypy 既知 4 件のみ、frontend typecheck・lint 緑、`check_wiki.py` OK。
 
 ## 監査修正 第 5 弾（2026-11-28）— 依存関係で選んだ「単独で閉じられる」7 件 + 横断テーマの ADR
