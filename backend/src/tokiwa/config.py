@@ -456,6 +456,12 @@ class AgentSettings(BaseModel):
     send_cmdline: bool = True
     # Where log tailing starts on first open: "end" (only new lines) or "beginning" (replay the file).
     log_start_at: Literal["end", "beginning"] = "end"
+    # Audit #122: where each log was read up to, saved after events were delivered and used after a restart, so
+    # lines written while the agent was stopped are read (not skipped, not re-sent from the beginning).
+    # None = <server.data_dir>/agent-positions-<sensor_id>.json. log_start_at applies only to files with no
+    # saved position.
+    persist_positions: bool = True
+    positions_file: Path | None = None
     log_poll_seconds: float = 1.0
     # Time zone of log timestamps written without a UTC offset (audit #131), e.g. "Asia/Tokyo", "+09:00", "UTC".
     # Unset: they are read as UTC and counted (agent.health event / warning). Offsets in the log always win.

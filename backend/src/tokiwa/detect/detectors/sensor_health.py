@@ -82,16 +82,23 @@ class LogParseFailuresDetector(Detector):
             return []
         unparsed = _int(event.labels.get("health.unparsed"))
         bad_time = _int(event.labels.get("health.bad_time"))
-        if unparsed <= 0 and bad_time <= 0:
+        dropped = _int(
+            event.labels.get("health.dropped_bytes")
+        )  # copytruncate before the agent caught up (#69)
+        if unparsed <= 0 and bad_time <= 0 and dropped <= 0:
             return []
         host = _host(event)
         source = event.labels.get("health.source", "?")[:200]
         return [
             self.draft(
                 event,
-                title=f"Agent on {host} could not read {unparsed + bad_time} log record(s) from {source}",
+                title=(
+                    f"Agent on {host} lost {dropped} byte(s) of {source}"
+                    if dropped and not (unparsed or bad_time)
+                    else f"Agent on {host} could not read {unparsed + bad_time} log record(s) from {source}"
+                ),
                 description=event.message or "",
-                severity=Severity.MEDIUM if unparsed else Severity.LOW,
+                severity=Severity.MEDIUM if unparsed or dropped else Severity.LOW,
                 confidence=0.6,
                 entities={"host": host, "log_source": source},
                 tags=["sensor", "log-format"],

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from tokiwa.config import AgentSettings
 from tokiwa.schemas.events import Event, HostInfo
+from tokiwa.sensors import positions
 from tokiwa.sensors.caddy import CaddyJsonParser
 from tokiwa.sensors.host import HostSensor
 from tokiwa.sensors.logtail import FileTailer, LogSource, StartAt
@@ -118,6 +119,14 @@ class Agent:
                 events.append(health)
         return events
 
+    def _positions(self) -> dict[str, positions.Position]:
+        out: dict[str, positions.Position] = {}
+        for src in self.sources:
+            pos = src.tailer.position()
+            if pos is not None:
+                out[str(src.tailer.path)] = pos
+        return out
+
     async def run(self, stop: asyncio.Event | None = None) -> None:
         stop = stop or asyncio.Event()
         shipper = self.shipper
@@ -131,6 +140,11 @@ class Agent:
             self.cfg.server_url,
         )
         next_host = 0.0
+        pos_file = positions.positions_path(self.cfg, self.sensor_id) if self.sources else None
+        saved = positions.load(pos_file)
+        for src in self.sources:
+            if str(src.tailer.path) in saved:
+                src.tailer.resume_from(saved[str(src.tailer.path)])
         try:
             while not stop.is_set():
                 now = time.monotonic()
@@ -138,14 +152,23 @@ class Agent:
                 if do_host:
                     next_host = now + interval
                 events = await self.collect(host=do_host)
+                snapshot = self._positions()
                 if events:
                     shipper.submit(events)
                 await shipper.flush()
+                if pos_file is not None and shipper.pending == 0 and snapshot and snapshot != saved:
+                    # Everything read so far was delivered: safe to move the restart point (#122).
+                    await asyncio.to_thread(positions.save, pos_file, snapshot)
+                    saved = snapshot
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(stop.wait(), timeout=tick)
         finally:
             try:
                 await shipper.flush(force=True)
+                if pos_file is not None and shipper.pending == 0:
+                    final = self._positions()
+                    if final and final != saved:
+                        positions.save(pos_file, final)
             except Exception:
                 log.exception("final flush failed")
             await shipper.aclose()
