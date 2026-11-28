@@ -501,6 +501,11 @@ class NotifySettings(BaseModel):
     # Same target (source IP / incident / action target) is notified at most once per N minutes,
     # unless the severity went up.
     dedup_minutes: int = 10
+    # Audit #117: per channel, at most this many alert / incident notifications a minute; the rest is summed up
+    # in one digest a minute later (approval requests are never held back). 0 = no limit.
+    max_per_minute: int = Field(default=20, ge=0)
+    # Channel sends in flight at once (a burst of bus events no longer opens a connection each).
+    max_concurrent_sends: int = Field(default=4, ge=1)
     # Send approval requests for new response proposals (action.proposed).
     notify_action_proposals: bool = True
     # Audit #128 / #168: include free text written by the LLM (incident summary, proposal reason) in messages to
