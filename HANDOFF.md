@@ -38,7 +38,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   #49 相殺策）は、評価で #49 の悪化が出なかったため入れていない。
 - **評価の再現**: スクラッチの `run.sh` と同じ手順 — `tokiwa sim generate -p "ua_rotating_agent=8,nat_scripted_users=10,ai_agent=6,slow_rotating_agent=6,benign_browser=10,scanner=3,human_attacker=3,api_only_agent=4" --seed {1,2,3}`
   → `tokiwa eval run -d ...`、`metrics.ai_attribution.per_profile` を集計。
-- **チェック**: CHECKS5は PostgreSQL 16 でも passed（`test_schema_upgrade.py` は SQLite 専用）、
+- **チェック**: backend 2143 passed（SQLite）、DB を触る 424 件は PostgreSQL 16 でも passed（`test_schema_upgrade.py` は SQLite 専用）、
   ruff・format 緑、mypy 既知 4 件のみ、frontend typecheck・lint 緑、`check_wiki.py` OK。
 
 ## 監査修正 第 5 弾（2026-11-28）— 依存関係で選んだ「単独で閉じられる」7 件 + 横断テーマの ADR
