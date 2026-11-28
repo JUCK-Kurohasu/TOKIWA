@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from tokiwa import payload_shapes
 from tokiwa.config import RedactionSettings, get_settings
 
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -53,6 +54,20 @@ def _luhn_ok(digits: str) -> bool:
     return total % 10 == 0
 
 
+def _mask_secret_param(m: re.Match[str]) -> str:
+    """Mask the value after ``token=`` / ``password:`` ... unless the value is an attack payload (ADR-0007 B, #20).
+
+    The key name alone decided before, so ``token:<payload>`` hid any payload from every detector. A value that the
+    shared classifier (:mod:`tokiwa.payload_shapes`) recognises as SQLi / XSS / command injection / ... is not a
+    secret anyone uses, so it stays visible and the detectors see it. Header values masked by name (Cookie,
+    Authorization, X-Api-Key) never go through here. Residual risk: a real secret that happens to look like an
+    attack (``x' or 'a``) is stored in clear.
+    """
+    if payload_shapes.classify(m.group(0)):  # whole match: the key group may hold the payload's opening quote
+        return m.group(0)
+    return f"{m.group(1)}[REDACTED:secret]"
+
+
 def redact_text(text: str | None, settings: RedactionSettings | None = None) -> str | None:
     if text is None:
         return None
@@ -62,7 +77,7 @@ def redact_text(text: str | None, settings: RedactionSettings | None = None) -> 
     out = text
     for tag, pat in _PATTERNS:
         if tag == "secret_param":
-            out = pat.sub(lambda m: f"{m.group(1)}[REDACTED:secret]", out)
+            out = pat.sub(_mask_secret_param, out)
         elif tag == "url_credentials":
             out = pat.sub(lambda m: f"{m.group(1)}[REDACTED:cred]@", out)
         else:

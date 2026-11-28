@@ -39,7 +39,9 @@ from tokiwa.correlate import scoring
 from tokiwa.correlate.service import correlation_lock
 from tokiwa.db.models.detection import AlertRow, IncidentRow
 from tokiwa.db.models.telemetry import ActorSessionRow
+from tokiwa.db.sanitize import clean_json
 from tokiwa.db.session import session_scope
+from tokiwa.enrich.campaign import campaign_prefix
 from tokiwa.llm.base import LLMPurpose, LLMTier, StructuredRequest
 from tokiwa.llm.gateway import LLMGateway, get_gateway
 from tokiwa.llm.prompting import PromptTemplate
@@ -47,8 +49,9 @@ from tokiwa.respond import service as respond_service
 from tokiwa.runtime import on_startup
 from tokiwa.schemas.alerts import Alert, AlertStatus, Incident, IncidentStatus
 from tokiwa.schemas.common import ActorType, Severity
+from tokiwa.schemas.events import Event
 from tokiwa.schemas.response import ActionProposal, ActionProposer
-from tokiwa.schemas.triage import TriageRecord, TriageResult
+from tokiwa.schemas.triage import ActionType, TriageRecord, TriageResult
 from tokiwa.triage.attribution import is_rule_based, llm_actor_tiebreak, previous_llm_verdict
 from tokiwa.triage.evidence import (
     TriageContext,
@@ -281,7 +284,8 @@ class TriageService:
                 update(AlertRow)
                 .where(AlertRow.id == alert_id)
                 .values(
-                    triage=record.model_dump(mode="json"),
+                    # A Core UPDATE skips the ORM before_flush sanitizer; the verdict can quote attacker text (#25).
+                    triage=clean_json(record.model_dump(mode="json")),
                     status=case(
                         (AlertRow.status.in_([s.value for s in _TRIAGE_OWNED]), AlertStatus.TRIAGED.value),
                         else_=AlertRow.status,
@@ -531,18 +535,31 @@ class TriageService:
         proposer = ActionProposer.RULE if record_is_rule_based(record) else ActionProposer.LLM
         seen: set[tuple[str, str]] = set()
         evidence_ips = ctx.source_ips
+        cfg = get_settings()
+        campaigns = _campaign_ips(ctx.events)
         for act in actions:
             target = normalize_action_target(act.target, evidence_ips)
             if target is None:
                 log.info("triage: dropping %s proposal; target not an evidenced source IP", act.action_type)
                 continue
+            reason = act.reason
+            # ADR-0008 C (#24): an actor rotating addresses inside its prefix gets one proposal for the prefix,
+            # derived here from the evidence (never from model text) and never auto-approved by respond.
+            group = campaigns.get(target)
+            if (
+                act.action_type in _GATE_NETWORK_ACTIONS
+                and group
+                and len(group[1]) >= cfg.triage.campaign_min_ips
+            ):
+                target = group[0]
+                reason = f"{reason} [campaign: {len(group[1])} addresses in {target}]"
             if (act.action_type, target) in seen:
                 continue
             seen.add((act.action_type, target))
             proposal = ActionProposal(
                 action_type=act.action_type,
                 target=target,
-                reason=act.reason[:_MAX_REASON_CHARS],
+                reason=reason[:_MAX_REASON_CHARS],
                 ttl_minutes=act.ttl_minutes,
                 incident_id=incident_id,
                 alert_id=alert_id,
@@ -557,6 +574,27 @@ class TriageService:
                 return
             except Exception:
                 log.exception("propose_action failed for %s %s", act.action_type, target)
+
+
+_GATE_NETWORK_ACTIONS = frozenset(
+    {ActionType.BLOCK_IP, ActionType.RATE_LIMIT, ActionType.TARPIT, ActionType.DECEIVE}
+)
+
+
+def _campaign_ips(events: list[Event]) -> dict[str, tuple[str, set[str]]]:
+    """Evidence source IP -> (its campaign's prefix, the campaign's evidenced addresses). ADR-0008 C."""
+    cfg = get_settings().detection
+    members: dict[str, set[str]] = {}
+    for e in events:
+        if e.campaign_id and e.source_ip:
+            members.setdefault(e.campaign_id, set()).add(e.source_ip)
+    out: dict[str, tuple[str, set[str]]] = {}
+    for ips in members.values():
+        for ip in ips:
+            prefix = campaign_prefix(ip, cfg.campaign_prefix_v4, cfg.campaign_prefix_v6)
+            if prefix:
+                out[ip] = (prefix, ips)
+    return out
 
 
 _service: TriageService | None = None

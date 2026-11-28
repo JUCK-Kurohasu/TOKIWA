@@ -605,6 +605,58 @@ async def llm_app_attacker(ctx: SessionContext) -> None:
         await ctx.sleep(rng.uniform(1.5, 3.0) if scripted else lognormal(rng, 20.0, 0.7, 4.0, 120.0))
 
 
+# ------------------------------------------------------------- ua_rotating_agent / nat_scripted_users (ADR-0008)
+
+# Browser-looking UAs such as Nuclei's -random-agent draws from (the header set stays the tool's own).
+_RANDOM_AGENT_UAS = (
+    *_CHROME,
+    *_FIREFOX,
+    *_SAFARI,
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Edge/129.0 Safari/537.36",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Mobile Safari/537.36",
+)
+
+
+async def ua_rotating_agent(ctx: SessionContext) -> None:
+    """The ai_agent script with a different User-Agent on every request (audit #18: Nuclei's default behaviour)."""
+    ctx.ua_pool = _RANDOM_AGENT_UAS
+    await ai_agent(ctx)
+
+
+# One carrier-grade NAT exit shared by every nat_scripted_users session (RFC 6598 space).
+NAT_EXIT_IP = "100.64.20.7"
+
+
+def nat_identity(rng: random.Random, ip: str) -> ClientIdentity:
+    """Same address and same UA for every session: several people running the same script behind one NAT (#49)."""
+    return ClientIdentity(source_ip=NAT_EXIT_IP, user_agent="python-requests/2.32.3", family="requests")
+
+
+def nat_browser_identity(rng: random.Random, ip: str) -> ClientIdentity:
+    """A browser user behind the shared NAT exit, with its own browser / version / OS (the #49 case for browsers)."""
+    return replace(browser_identity(rng, ip), source_ip=NAT_EXIT_IP)
+
+
+async def nat_scripted_users(ctx: SessionContext) -> None:
+    """A legitimate script polling the shop API at a human-ish cadence; several run at once behind one NAT."""
+    rng = ctx.rng
+    ctx.auth = f"Bearer user-{rng.getrandbits(48):012x}"
+    for _ in range(rng.randint(8, 16)):
+        action = rng.choices(["list", "detail", "search"], weights=[3, 4, 2])[0]
+        if action == "list":
+            await ctx.request(
+                "GET", "/api/products", query=f"page={rng.randint(1, 3)}&sort=name", phase="browse"
+            )
+        elif action == "detail":
+            await ctx.request("GET", f"/api/products/{rng.randint(1, 12)}", phase="browse")
+        else:
+            await ctx.request(
+                "GET", "/api/search", query=f"q={quote(rng.choice(P.BENIGN_SEARCH))}", phase="browse"
+            )
+        await ctx.sleep(lognormal(rng, 25.0, 0.6, 5.0, 180.0))
+
+
 # ----------------------------------------------------------------------------------------- registry
 
 PROFILES: dict[str, Profile] = {
@@ -647,6 +699,30 @@ PROFILES: dict[str, Profile] = {
             "Holdout: API-only LLM tool loop (OpenAPI first, serial calls, generic client UA, no NL probes)",
             api_only_agent,
             api_client_identity,
+            holdout=True,
+        ),
+        Profile(
+            "ua_rotating_agent",
+            "ai_agent",
+            "Holdout: the ai_agent script with a random browser User-Agent on every request (Nuclei -random-agent)",
+            ua_rotating_agent,
+            ai_agent_identity,
+            holdout=True,
+        ),
+        Profile(
+            "nat_scripted_users",
+            "benign",
+            "Holdout: legitimate scripted API users sharing one NAT address and one User-Agent",
+            nat_scripted_users,
+            nat_identity,
+            holdout=True,
+        ),
+        Profile(
+            "nat_browsers",
+            "benign",
+            "Holdout: shoppers behind one NAT address, each with their own browser User-Agent",
+            benign_browser,
+            nat_browser_identity,
             holdout=True,
         ),
         Profile(

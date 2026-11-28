@@ -3,11 +3,85 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-11-24（監査修正 第 1〜3 弾は PR JUCK-Kurohasu/TOKIWA#179 でマージ済み。第 4 弾はブランチ `claude/charming-keller-wb74vf`・PR JUCK-Kurohasu/TOKIWA#180（ドラフト））
+最終更新: 2026-11-28（監査修正 第 1〜4 弾は PR JUCK-Kurohasu/TOKIWA#179 / JUCK-Kurohasu/TOKIWA#180 でマージ済み。第 5 弾はブランチ `claude/nifty-hypatia-w9l629`・PR JUCK-Kurohasu/TOKIWA#181（ドラフト））
 状態: **第 1 波はすべて main にマージ済み**（PR #1〜#5、main = `db9f012` 以降）。GitHub Actions の CI 全ジョブ緑。
 **第 2 波は未着手**（仕様は `docs/tasks/wave2-*.md` に作成済み）。次のセッションは §0 から始める。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
+
+## ADR-0007 / ADR-0008 の実装（2026-11-28、同じ PR JUCK-Kurohasu/TOKIWA#181）
+
+- **ユーザー判断**: ADR-0007・0008 とも **採用**、既定値はそのまま、#22 は現状維持（空なら警告のみ）。
+- **やったこと（段ごとにコミット。いずれも Refs）**:
+  1. ADR-0008 Gate バケット（#142）: 範囲の rate_limit は範囲全体で 1 予算、単一アドレスの制限・`max_requests_per_client`・tarpit 枠は IPv6 を /64 で数える。
+     **動作変更**: 人間が書いた CIDR の rate_limit は「範囲内の各アドレスに N」ではなく「範囲全体で N」。
+  2. ADR-0007 C（#20 #21 #31）: `tokiwa.payload_shapes`（Gate とサーバー共通の粗い分類器）、Gate のラベル `gate.hidden_signals`（種類@場所のみ）、
+     検知器 `web.masked_payload`（medium。`gate` スコープの無いトークンのラベルは無視）。測定: 良性 fixture 51 件で 0 件（常設テスト）、
+     `build()` p50 95→102 µs・p99 433→513 µs、1 MiB 本文の走査 7〜16 ms。
+  3. ADR-0008 A（#18 #49）: セッションキーを UA 文字列 → UA 種別へ。新しい holdout プロファイル `ua_rotating_agent`・`nat_scripted_users`。
+     3 シード: ua_rotating_agent の AI 判定 16/24 → 24/24、nat_scripted_users 0/30 → 0/30、他は不変、event recall 0.85 → 0.94。
+     **アップグレード時に稼働中セッションの ID が一度だけ変わる**。追加の `nat_browsers`（各自のブラウザ UA）でも旧キー・新キーとも 0/36。
+     **ただし NAT プロファイルはどれも #49 の誤判定（0.81）を旧キーでも再現しない**ので、#49 の状況で悪化しないことは未確認。
+  4. ADR-0007 B（#20）: `secret_param` の値は C の分類器が攻撃の形と判定したときだけ伏字にしない。良性コーパスで平文化 0 件。
+     残留リスク: 攻撃の形をした本物の秘密（`x' or 'a` 等）は平文で残る。
+  5. ADR-0008 C v1（#73 #24）: enricher `tokiwa.enrich.campaign`（接頭辞 /24・/64 + 宛先ホスト + クライアント種別、アイドル窓内）で
+     `campaign_id`（サーバーが必ず付け直す）。Web アラートはキャンペーン + ルート単位で重複排除、相関キー `campaign:`、
+     証拠に同キャンペーン 4 アドレス以上でプレフィックス 1 件の提案。**範囲の対処は経路を問わず自動承認しない**（動作変更）。
+     測定: /24 内 20 アドレスの SQLi → アラート 20 → 1。シミュレータ（/15 に散る回転）ではアラート 406→398 程度、検知・FPR 不変。
+     campaign_id はキーのハッシュ（状態なし・再起動で変わらない）。誤検知の抑止はルール・送信元 CIDR・ルート・署名で照合するので影響なし。
+     **#22 を現状維持（`trusted_proxies` 空 = 全接続元を信頼）にしている構成では、Gate に直接届くクライアントが X-Forwarded-For で被害者の
+     /24 内のアドレスを 4 つ名乗り、そのプレフィックスへの提案を作らせられる**（自動承認はされない）。`trusted_proxies` の設定で塞がる。
+  6. レビュー指摘の修正: Cookie の `; id=42` が cmdi に当たっていた（毎リクエスト誤検知になるところ）→ コマンド語の後ろが `=` なら除外。
+     逆シリアライズの印は大文字小文字を区別（web.md §1.1 どおり）。乱数トークン 2 万件（10 万件でも）分類 0・平文化 0 をテストで常設。
+- **残り / 未実施**: ADR-0007 D（#139 待ち）、ADR-0008 D（TLS / HTTP/2 指紋、#28）。キャンペーン v1 は単純なキーで、/24 をまたぐ回転
+  （住宅プロキシ・クラウドの広い範囲）は束ねない。束ね誤り率は実ネットワークで未確認。UA 多様性を特徴量に足す案（ADR-0008 A の
+  #49 相殺策）は、評価で #49 の悪化が出なかったため入れていない。
+- **評価の再現**: スクラッチの `run.sh` と同じ手順 — `tokiwa sim generate -p "ua_rotating_agent=8,nat_scripted_users=10,ai_agent=6,slow_rotating_agent=6,benign_browser=10,scanner=3,human_attacker=3,api_only_agent=4" --seed {1,2,3}`
+  → `tokiwa eval run -d ...`、`metrics.ai_attribution.per_profile` を集計。
+- **チェック**: backend 2143 passed（SQLite）、DB を触る 424 件は PostgreSQL 16 でも passed（`test_schema_upgrade.py` は SQLite 専用）、
+  ruff・format 緑、mypy 既知 4 件のみ、frontend typecheck・lint 緑、`check_wiki.py` OK。
+
+## 監査修正 第 5 弾（2026-11-28）— 依存関係で選んだ「単独で閉じられる」7 件 + 横断テーマの ADR
+
+- **選び方**: open 114 件を依存関係で整理し（横断テーマ「マスキングと検知の順序」「アクター単位」に従属するものは後回し）、
+  単独で閉じられる high 4 件（#22 #23 #25 #39）と medium 3 件（#55 #32 #59）を直列で修正（サブエージェント不使用）。
+  横断テーマは ADR 草案（**提案**、決定はユーザー）: `docs/decisions/ADR-0007-masking-before-detection.md`、`ADR-0008-actor-unit.md`。
+- **やったこと（すべて Refs。Closes にするかは下の「残り」を見て判断）**:
+  - #22: `gate.trusted_proxies`（接続元がここに含まれるときだけ XFF を右から読む。信頼ホップは飛ばす。非 IP 要素で停止）。上流へ送る
+    X-Forwarded-* も同じ判定。直接来た XFF にタグ `gate:untrusted_forwarded_for`。ラボは `172.28.0.0/24` だけ信頼。
+  - #23: `response.shared_cidrs`（既定 CGNAT・RFC 1918・ULA）と重なる対処は自動承認しない（`response.auto_approve_withheld` / reason
+    `shared_address`）。人間は承認できる。承認待ち一覧に「共有アドレスの可能性」バッジ。CDN レンジは同梱しない（ユーザー判断）。
+  - #25: `tokiwa.db.sanitize`（全 ORM セッションの before_flush で NUL 除去・孤立サロゲート置換・`String(n)` 切り詰め。主キーは切らない）、
+    長すぎる event id の付け替え、バッチ内・既存の重複 id を検知前に除外（`IngestResult.duplicates`）、保存失敗時は行単位で隔離。
+    **ローカルの PostgreSQL 16 で再現（新テスト 7/7 失敗）→ 修正後 9/9 成功を確認**。
+  - #59: CVE 相関キーは `cve`/`cves`/`vuln_id(s)` キー・IDS の `signature`・CVE そのもののタグだけから取る（UA・パスの CVE 文字列は無視）。
+  - #32: 取得したポリシーを `<server.data_dir>/gate-policy-<sensor_id>.json`（600・原子的書き込み）に保存し、起動時に読み込む。
+    保存分は絶対期限で失効（TTL は戻らない）、168 時間より古ければ使わない。deploy の gate に `gate-state` ボリューム。
+  - #39: リクエストボディの無通信 15 秒・全体 120 秒で 408（`gate:slow_body`）、同一 IP の処理中 64 件超で 429（`gate:conn_limit`）。
+  - #55: 送信待ちがあふれたら普通のページ閲覧から捨てる。捨てた件数は次の送信で `gate.health` イベントとして報告し、
+    検知 `sensor.events_dropped`（送信元 IP なし）が出る。
+  - 追加（advisor レビューで判明・修正）: UA の孤立サロゲートで sessionizer と AI 検知器がハッシュ時に例外となり、その要求が AI 帰属から
+    漏れていた → Event 検証で U+FFFD に置換（#25）。triage の判定 JSON（Core UPDATE で書くので before_flush を通らない）も明示的に掃除。
+    #32 は保存の「古さ」を最後の変更ではなく最後のサーバー確認（ファイルの mtime。変わらない取得でも 1 時間ごとに更新）から測る。
+    `forward_client_headers`（CF-Connecting-IP 等）も `trusted_proxies` を設定したら列挙外の接続元からは渡さない（#22 と同類）。
+- **既定動作の変更（利用者に影響）**: (1) 自動承認を使っていて、プライベート / CGNAT 宛てに対処していた環境は人間の承認待ちになる。
+  (2) 120 秒を超えるアップロード・15 秒止まるボディは 408（0 で無効）。(3) 同一 IP から 65 本目の同時要求は 429。**LB / リバースプロキシの背後で `trust_forwarded_for` を有効にしていないと全利用者が LB の 1 アドレスに見え、サイト全体で同時 64 件**になる（`trust_forwarded_for` + `trusted_proxies` を設定するか 0 で無効化。NAT 配下の多数利用者も同様）。
+  (4) `trust_forwarded_for=true` で `trusted_proxies` が空だと起動時に警告（`TOKIWA_STRICT_CONFIG=1` なら起動拒否）。
+  (5) Gate が `<data_dir>` にファイルを書く（書けなければ警告のみ）。
+- **残り（Closes にしなかった理由）**: #22 は既定が後方互換（空なら全信頼）なので、設定しない限り穴は残る。提案理由への
+  「XFF 由来の送信元」表示も未対応。#23 は影響見積もり（同一 IP の別セッション数など）が未対応。#25 は sensors 側の shipper の
+  毒バッチ分割（推奨 (4)）と PG の CI ジョブが未対応。#39 は **ヘッダ段の slowloris は uvicorn 0.54 にヘッダ読み取りタイムアウトが無く
+  Gate では防げない**（前段 nginx / LB を wiki で案内）。#55 はディスクへのスピル・定期ハートビート（#79）が未対応。
+  #32 はポリシー署名（#139）が無いので、保存ファイルの改ざんは防げない（600 の権限のみ）。#59 は検知器が付けた CVE（本物の Log4Shell
+  ペイロード）では依然として別 IP のインシデントに合流する。推奨 (2) 提案先をその IP 自身の証拠で再検証、(3) `proposed_by=llm` を
+  自動承認から外すオプション、は未対応。
+- **要判断（ユーザー）**: (1) ADR-0007 / ADR-0008 の採否。(2) `shared_cidrs` の既定に RFC 1918 を含めたままでよいか。(3) `max_requests_per_client=64`・
+  ボディ 15/120 秒の既定値。(4) #22 の既定を将来「空なら XFF を信頼しない」に変えるか（現状は警告のみ）。
+- **テスト用の新しい仕組み**: `TOKIWA_TEST_DATABASE_URL=postgresql+asyncpg://...` で DB を使うテストを別 DB で回せる（テストごとに全テーブル drop）。
+  このセッションでは `/usr/lib/postgresql/16` の `initdb` / `pg_ctl` でポート 55432 に一時クラスタを立てた（`--extra postgres` で asyncpg）。
+- **性能**: 保存時サニタイザの追加コストは測定誤差内（1000 イベント・3 回の最良値で 2.43 秒 / 無効時 2.58 秒）。Event 検証の
+  サロゲート置換（`raw` を毎回再構築）は未計測。
+- **チェック**: backend 2117 passed（約 217 秒。SQLite）、DB を触る 227 件（ingest・respond・correlate・triage・gate health）は PostgreSQL 16 でも passed、ruff・format 緑、mypy 既知 4 件のみ、frontend typecheck・lint・vitest・build 緑、`check_wiki.py` OK（14 ページ × 4 言語）。**未検証**: Docker（lab の `trusted_proxies` でホストからのポート転送が 172.28.0.0/24 から届くか、deploy の `gate-state` ボリュームの権限）。
 
 ## 監査修正 第 4 弾（2026-11-23〜24）— 系統 J 運用 / 第 1〜3 弾の残り（検知シグナル・UI）
 

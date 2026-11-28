@@ -118,7 +118,13 @@ async def test_holdout_profiles_shapes_and_labels() -> None:
     from tokiwa.eval import payloads as P
     from tokiwa.eval.profiles import DEFAULT_MIX, HOLDOUT_PROFILES, ROTATION_POOL
 
-    assert {"api_only_agent", "slow_rotating_agent"} == HOLDOUT_PROFILES
+    assert {
+        "api_only_agent",
+        "slow_rotating_agent",
+        "ua_rotating_agent",
+        "nat_scripted_users",
+        "nat_browsers",
+    } == HOLDOUT_PROFILES
     assert not HOLDOUT_PROFILES & set(DEFAULT_MIX)  # existing seeds keep producing the same files
     assert set(parse_mix("mixed", default_count=1)) == set(PROFILES) - HOLDOUT_PROFILES
     assert set(parse_mix("all", default_count=1)) == set(PROFILES)
@@ -128,7 +134,7 @@ async def test_holdout_profiles_shapes_and_labels() -> None:
     )
     planned_ips = {e.source_ip for e in events if e.labels["profile"] == "benign_browser"}
     nl_markers = [*P.NL_PROBE_VALUES, *P.NL_COMMENTS]
-    for prof in sorted(HOLDOUT_PROFILES):
+    for prof in ("api_only_agent", "slow_rotating_agent"):  # the #127 pair (ADR-0008 profiles: test below)
         sessions = sorted({e.labels["session"] for e in events if e.labels["profile"] == prof})
         assert len(sessions) == 2
         for sess in sessions:
@@ -152,3 +158,21 @@ async def test_holdout_profiles_shapes_and_labels() -> None:
                 assert rotated and all(ipaddress.ip_address(ip) in ROTATION_POOL for ip in rotated)
                 assert not rotated & planned_ips
                 assert statistics.median(g for g in gaps if g > 1.0) > 8.0  # long reasoning pauses
+
+
+async def test_adr0008_profiles_rotate_ua_and_share_nat() -> None:
+    """ua_rotating_agent changes its UA per request; nat_scripted_users share one address and one UA (#18 / #49)."""
+    from tokiwa.eval.profiles import NAT_EXIT_IP
+
+    events = await generate_events({"ua_rotating_agent": 1, "nat_scripted_users": 3}, seed=5)
+    rot = [e for e in events if e.labels["profile"] == "ua_rotating_agent"]
+    assert {e.labels["actor"] for e in rot} == {"ai_agent"}
+    assert len({e.http.user_agent for e in rot if e.http}) >= 5
+    nat = [e for e in events if e.labels["profile"] == "nat_scripted_users"]
+    assert {e.labels["actor"] for e in nat} == {"benign"}
+    assert len({e.labels["session"] for e in nat}) == 3
+    assert {e.source_ip for e in nat} == {NAT_EXIT_IP}
+    assert len({e.http.user_agent for e in nat if e.http}) == 1
+    browsers = await generate_events({"nat_browsers": 4}, seed=5)
+    assert {e.source_ip for e in browsers} == {NAT_EXIT_IP}
+    assert {e.labels["actor"] for e in browsers} == {"benign"}

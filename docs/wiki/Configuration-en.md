@@ -115,6 +115,7 @@ See [LLM setup & cost](LLM-en). Main items: `provider`, `anthropic_api_key` (or 
 | `dedup_window_seconds` | 300 | Time window for merging identical alerts |
 | `llm_app_paths` | `/api/chat`, `/v1/chat/completions`, `/chat` | HTTP paths monitored for prompt injection |
 | `session_idle_timeout_seconds` | 1800 | After this long without access, activity is treated as a new session |
+| `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | Group traffic from the same prefix to the same host by the same kind of client into one campaign (ADR-0008). Used for web alert dedupe, incident correlation and proposal aggregation, never for AI scoring |
 | `ai_agent_threshold` | 0.7 | AI score threshold for classifying a session as an AI agent |
 | `max_future_skew_seconds` | 120 | How far a sensor clock may run ahead. Events dated further in the future get the receive time instead, the tag `clock_skew` and the label `ingest.original_timestamp` (the original time); the audit entry `ingest.clock_skew` is written at most once per token every 10 minutes. Past timestamps (late or re-sent events) are kept |
 | `max_live_sessions` | 4096 | Maximum number of sessions kept in memory. When full, one-request low-score sessions are evicted first and sessions with AI, canary or decoy evidence last. Heavy eviction logs a WARNING (a flood of one-request clients can reset session features); raise the limit if it appears under normal load |
@@ -137,6 +138,7 @@ See [LLM setup & cost](LLM-en). Main items: `provider`, `anthropic_api_key` (or 
 | `max_concurrent` | 4 | Number of concurrent triage runs |
 | `incident_window_minutes` | 60 | Time window for grouping alerts into the same incident |
 | `max_evidence_events` | 25 | Maximum number of evidence events passed to the LLM |
+| `campaign_min_ips` | 4 | When the evidence shows this many addresses of one campaign, a block etc. is proposed once for the prefix (never auto-approved) |
 
 ### Response (`response.*`)
 
@@ -146,6 +148,7 @@ See [LLM setup & cost](LLM-en). Main items: `provider`, `anthropic_api_key` (or 
 | `auto_approve_cooldown_minutes` | 1440 | After a human rejects or reverts an action, the same type + target is not auto-approved for this many minutes (0 disables) |
 | `default_ttl_minutes` / `max_ttl_minutes` | 60 / 10080 | Default and maximum TTL |
 | `protected_cidrs` | `127.0.0.0/8`, `::1/128` | Ranges that are never targeted |
+| `shared_cidrs` | `100.64.0.0/10`, RFC 1918, `fc00::/7` | Ranges many users may share (carrier-grade NAT, corporate NAT, proxies). Actions on an overlapping target are never auto-approved and carry a warning (a human can still approve). CDN / cloud egress ranges are not bundled: add the provider's current published ranges if needed |
 | `protect_server_addresses` | true | Protect the server's own IPs |
 | `block_private_targets` | false | Forbid targeting private addresses (protects management networks) |
 | `default_rate_limit_rpm` / `default_tarpit_delay_ms` | 60 / 2000 | Defaults for rate limiting and tarpit |
@@ -170,6 +173,10 @@ See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-I
 | `gate.max_request_headers` | 100 | Requests with more header lines than this get 431 instead of being forwarded (0 disables) |
 | `gate.forward_client_headers` | `[]` | Headers normally removed (`X-Real-IP`, `Forwarded`, `CF-Connecting-IP`, `X-Original-URL`, ...) to pass to the upstream unchanged (only ones a trusted proxy in front sets) |
 | `gate.tarpit_max_concurrent` / `gate.tarpit_max_per_client` | 256 / 8 | Max requests held by the tarpit at once (in total / per IP). Requests beyond get 429. 0 = no cap |
+| `gate.trusted_proxies` | `[]` | Peers whose `X-Forwarded-For` is read (IPs / CIDRs of the LB / CDN in front). Empty keeps the old behaviour (every peer trusted) with a warning |
+| `gate.body_idle_timeout_seconds` / `gate.body_total_timeout_seconds` | 15 / 120 | Max idle gap / total time for a request body. Beyond it: 408. 0 = no limit |
+| `gate.max_requests_per_client` | 64 | Requests in flight per source IP. Beyond it: 429. 0 = no limit. Behind a LB, needs `trust_forwarded_for` + `trusted_proxies` (otherwise every visitor shares one address) |
+| `gate.persist_policy` / `gate.policy_cache_file` / `gate.policy_cache_max_age_hours` | true / none (`<server.data_dir>/gate-policy-<sensor_id>.json`) / 168 | Save the fetched policy and enforce it at startup when the server is unreachable |
 | `agent.server_url` | `http://127.0.0.1:8788` | TOKIWA server |
 | `agent.ingest_token` | None | API token (scope: ingest) |
 | `agent.interval_seconds` | 10 | Host sensor collection interval |

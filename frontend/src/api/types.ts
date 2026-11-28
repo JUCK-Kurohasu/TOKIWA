@@ -93,6 +93,8 @@ export interface TkEvent {
   llm_app?: Record<string, unknown> | null;
   process?: ProcessInfo | null;
   session_id?: string | null;
+  /** ADR-0008 C: actor grouped across addresses inside its prefix (server-assigned). */
+  campaign_id?: string | null;
   asset_id?: string | null;
   tags?: string[];
   labels?: Record<string, string>;

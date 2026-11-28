@@ -112,6 +112,7 @@ deception:
 | `dedup_window_seconds` | 300 | 同じアラートをまとめる時間幅 |
 | `llm_app_paths` | `/api/chat`, `/v1/chat/completions`, `/chat` | プロンプトインジェクションの監視対象とする HTTP パス |
 | `session_idle_timeout_seconds` | 1800 | この時間アクセスがなければ別セッションとみなす |
+| `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | 同じ接頭辞・同じ宛先ホスト・同じ種類のクライアントのアクセスを 1 つのキャンペーンにまとめる（ADR-0008）。Web アラートの重複排除・インシデントの相関・対処提案の集約に使い、AI 判定には使わない |
 | `ai_agent_threshold` | 0.7 | AI エージェントと判定する AI スコアのしきい値 |
 | `max_future_skew_seconds` | 120 | センサーの時計が進んでいても許す秒数。これより未来の時刻のイベントは受信時刻に置き換え、タグ `clock_skew` とラベル `ingest.original_timestamp`（元の時刻）を付ける（監査ログ `ingest.clock_skew` はトークンごとに 10 分に 1 回）。過去の時刻（遅延・再送）はそのまま |
 | `max_live_sessions` | 4096 | メモリ上に保持するセッション数の上限。溢れたら 1 リクエストだけの低スコアのセッションから追い出し、AI 判定・カナリア・デコイの証拠があるセッションは最後に回す。追い出しが多いと WARNING ログ（1 リクエストのクライアントの大量送信でセッションの特徴量をリセットされる恐れ）。通常の負荷で出るなら上げる |
@@ -134,6 +135,7 @@ deception:
 | `max_concurrent` | 4 | 同時トリアージ数 |
 | `incident_window_minutes` | 60 | アラートを同じインシデントに束ねる時間幅 |
 | `max_evidence_events` | 25 | LLM に渡す証拠イベントの最大数 |
+| `campaign_min_ips` | 4 | 証拠に同じキャンペーンのアドレスがこの数以上あれば、遮断等を接頭辞 1 件で提案する（自動承認されない） |
 
 ### 対処（`response.*`）
 
@@ -143,6 +145,7 @@ deception:
 | `auto_approve_cooldown_minutes` | 1440 | 人間が却下・取り消した種類 + 対象は、この時間（分）自動承認しない（0 で無効） |
 | `default_ttl_minutes` / `max_ttl_minutes` | 60 / 10080 | TTL の既定と上限 |
 | `protected_cidrs` | `127.0.0.0/8`, `::1/128` | 絶対に対象にしない範囲 |
+| `shared_cidrs` | `100.64.0.0/10`、RFC 1918、`fc00::/7` | 多数の利用者が共有しうる範囲（CGNAT・社内 NAT・プロキシ）。重なる対象への対処は自動承認せず警告を付ける（人間は承認できる）。CDN・クラウドの出口は同梱しないので、必要なら提供元の最新の公開レンジを追加 |
 | `protect_server_addresses` | true | サーバー自身の IP を保護 |
 | `block_private_targets` | false | プライベートアドレスを対象にすることを禁止（管理網の保護） |
 | `default_rate_limit_rpm` / `default_tarpit_delay_ms` | 60 / 2000 | レート制限・tarpit の既定値 |
@@ -167,6 +170,10 @@ deception:
 | `gate.max_request_headers` | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431 を返す（0 で無効） |
 | `gate.forward_client_headers` | `[]` | 既定では除去する `X-Real-IP`・`Forwarded`・`CF-Connecting-IP`・`X-Original-URL` 等のうち、そのまま上流へ渡すもの（前段の信頼できるプロキシが付けるものだけ） |
 | `gate.tarpit_max_concurrent` / `gate.tarpit_max_per_client` | 256 / 8 | tarpit で同時に保持する要求の上限（全体 / 同じ IP）。超えた要求は 429。0 で無制限 |
+| `gate.trusted_proxies` | `[]` | `X-Forwarded-For` を読む接続元（前段 LB / CDN の IP・CIDR）。空は従来動作（全接続元を信頼）で警告 |
+| `gate.body_idle_timeout_seconds` / `gate.body_total_timeout_seconds` | 15 / 120 | リクエストボディの無通信 / 全体の上限。超えると 408。0 で無制限 |
+| `gate.max_requests_per_client` | 64 | 同じ送信元 IP の処理中リクエスト数の上限。超えると 429。0 で無制限。LB の背後では `trust_forwarded_for` + `trusted_proxies` が前提（無いと全利用者が 1 アドレスに見える） |
+| `gate.persist_policy` / `gate.policy_cache_file` / `gate.policy_cache_max_age_hours` | true / なし（`<server.data_dir>/gate-policy-<sensor_id>.json`）/ 168 | 取得したポリシーを保存し、起動時にサーバー不達でも強制する |
 | `agent.server_url` | `http://127.0.0.1:8788` | TOKIWA サーバー |
 | `agent.ingest_token` | なし | API トークン（scope: ingest） |
 | `agent.interval_seconds` | 10 | ホストセンサーの収集間隔 |

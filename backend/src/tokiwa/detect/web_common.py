@@ -1204,6 +1204,12 @@ class WebSignatureDetector(Detector):
             extra_tags = (*extra_tags, INSPECTION_TRUNCATED_TAG)
         if extra_details:
             details.update(extra_details)
+        entities = view.entities(top.param)
+        if event.campaign_id:
+            entities["campaign"] = event.campaign_id
+        # ADR-0008 C (#73): one row per campaign + route, so an actor rotating addresses inside its prefix grows one
+        # alert's count instead of opening an alert (and a triage, a proposal) per address.
+        actor = f"campaign:{event.campaign_id}" if event.campaign_id else (event.source_ip or "-")
         return [
             self.draft(
                 event,
@@ -1211,9 +1217,9 @@ class WebSignatureDetector(Detector):
                 description=self.description,
                 severity=severity or top.sig.severity,
                 confidence=round(confidence, 2),
-                entities=view.entities(top.param),
+                entities=entities,
                 tags=list(dict.fromkeys(["web", self.family, *ids, *extra_tags])),
-                fingerprint=fingerprint or f"{self.id}|{event.source_ip or '-'}|{view.path_key}",
+                fingerprint=fingerprint or f"{self.id}|{actor}|{view.path_key}",
                 details=details,
                 mitre=mitre,
             )
