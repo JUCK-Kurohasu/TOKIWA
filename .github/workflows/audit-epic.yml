@@ -1,4 +1,4 @@
-# Redraw the status diagram in the audit epic (#16) whenever an issue is closed or reopened.
+# Redraw the status diagram in the audit epic (#16) whenever an issue is closed or reopened (or the grouping changes).
 # docs/audit/2026-11/tools/status_diagram.py reads the live issue states and rewrites only the section
 # between the audit-status markers in the epic body (it does nothing when no audit issue changed state).
 name: Audit epic status
@@ -6,6 +6,13 @@ name: Audit epic status
 on:
   issues:
     types: [closed, reopened]
+  # A change to the grouping (taxonomy.json) or the script redraws too, so a merge shows up without waiting for
+  # the next issue to close.
+  push:
+    branches: [main]
+    paths:
+      - docs/audit/2026-11/tools/taxonomy.json
+      - docs/audit/2026-11/tools/status_diagram.py
   workflow_dispatch:
 
 permissions:
