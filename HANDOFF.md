@@ -46,7 +46,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   (3) エージェントは再起動後に続きから読む（初回・別ファイルは従来どおり `log_start_at`）。(4) 重大度の上がったアラートが再トリアージ・再通知される。
 - **残り**: #160 の backup/restore CLI、#122 のディスクスプール、#117 の永続 outbox（承認依頼の再送）、#67 のライブ経路の優先度キューと
   予算通知（#61）、#74 の最大統合期間、#155 の検知器自体の限定（ペイロードに付随する文章だけ）、#154 の critical 判定による block/rate_limit。
-- **チェック**: backend 2170 passed（SQLite）、DB を触る 316 件は PostgreSQL 16 でも passed、ruff・format 緑（コミット前に
+- **チェック**: backend 2175 passed（SQLite）、DB を触る 310 件（respond・triage・notify・correlate）は PostgreSQL 16 でも passed、ruff・format 緑（コミット前に
   format → check を必ず実行。第 5 弾で CI が整形漏れで落ちたため）、mypy 既知 4 件のみ、`check_wiki.py` OK。
 
 ## ADR-0007 / ADR-0008 の実装（2026-11-28、同じ PR JUCK-Kurohasu/TOKIWA#181）
