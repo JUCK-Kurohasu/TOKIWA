@@ -145,6 +145,13 @@ Old login data left in the browser becomes invalid because the signing key chang
 v0.1 has no automatic schema migration. Check the release notes and `HANDOFF.md` for schema changes and,
 if necessary, restore from a backup.
 
+
+## Startup stops with "database ... has no users"
+
+TOKIWA refuses to start when it is installed (`<data_dir>/installed` exists) but the database is empty (audit #160). Typical causes: a `tokiwa.db`
+restored without its `-wal` file, a misspelt `TOKIWA_DATABASE__URL`, or a relative path resolved from another working directory. Check the resolved
+`data_dir=` and `database=` paths in the startup log and point TOKIWA at the right database. Set `TOKIWA_ALLOW_EMPTY_DB=1` only to start empty on purpose.
+
 ---
 
 If this doesn't solve your problem, let us know in an [Issue](https://github.com/JUCK-Kurohasu/TOKIWA/issues), including the commands you ran, logs (**with secrets redacted**), and your environment.

@@ -145,6 +145,12 @@ docker compose -f lab/compose.yaml down -v && docker compose -f lab/compose.yaml
 v0.1 没有 Schema 的自动迁移。请通过发布说明或 `HANDOFF.md` 检查 Schema 的变更，
 必要时从备份中恢复。
 
+
+## 启动时因 “database ... has no users” 而停止
+
+已安装（存在 `<data_dir>/installed`）但数据库为空时，TOKIWA 拒绝启动（审计 #160）。常见原因：不含 `-wal` 文件恢复的 `tokiwa.db`、拼错的
+`TOKIWA_DATABASE__URL`、因工作目录不同而解析出的相对路径。请确认启动日志中 `data_dir=` 与 `database=` 的解析后路径，并指向正确的数据库。仅在有意从空库开始时设置 `TOKIWA_ALLOW_EMPTY_DB=1`。
+
 ---
 
 如果问题仍未解决，请在 [Issue](https://github.com/JUCK-Kurohasu/TOKIWA/issues) 中附上执行的命令、日志（**隐去机密信息**）和环境信息告知我们。

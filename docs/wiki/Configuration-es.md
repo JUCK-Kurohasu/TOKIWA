@@ -140,6 +140,7 @@ Consulte [Configuración de LLM y costos](LLM-es). Principales: `provider`, `ant
 | `incident_window_minutes` | 60 | Ventana de tiempo para agrupar alertas en un mismo incidente |
 | `max_evidence_events` | 25 | Número máximo de eventos de evidencia que se pasan al LLM |
 | `campaign_min_ips` | 4 | Si la evidencia muestra este número de direcciones de una campaña, un bloqueo, etc. se propone una sola vez para el prefijo (nunca se aprueba automáticamente) |
+| `sweep_max_per_run` / `sweep_interval_seconds` | 20 / 60 | Cuántas alertas sin veredicto (reinicio, parada a mitad del triaje) se recogen por ejecución, de mayor a menor gravedad, y con qué frecuencia (0 = desactivado). La cola aparece como `triage_backlog` en `/api/v1/system/info` |
 
 ### Acciones de respuesta (`response.*`)
 
@@ -150,6 +151,7 @@ Consulte [Configuración de LLM y costos](LLM-es). Principales: `provider`, `ant
 | `default_ttl_minutes` / `max_ttl_minutes` | 60 / 10080 | TTL por defecto y máximo |
 | `protected_cidrs` | `127.0.0.0/8`, `::1/128` | Rangos que nunca serán objetivo |
 | `shared_cidrs` | `100.64.0.0/10`, RFC 1918, `fc00::/7` | Rangos que pueden compartir muchos usuarios (NAT de operador, NAT corporativo, proxies). Las acciones sobre un objetivo que se solapa nunca se aprueban automáticamente y llevan una advertencia (una persona puede aprobarlas). No se incluyen rangos de CDN / nube: añada los rangos publicados vigentes del proveedor si los necesita |
+| `gate_silence_minutes` / `enforcement_grace_seconds` | 10 / 60 | Un Gate que dejó de obtener la política genera `sensor.gate_silent`; un Gate que sigue respondiendo 2xx/3xx a un origen bloqueado tras este número de segundos genera `response.block_not_enforced` (0 = desactivado) |
 | `protect_server_addresses` | true | Protege las IP del propio servidor |
 | `block_private_targets` | false | Prohíbe usar direcciones privadas como objetivo (protección de la red de administración) |
 | `default_rate_limit_rpm` / `default_tarpit_delay_ms` | 60 / 2000 | Valores por defecto de la limitación de tasa y del tarpit |
@@ -187,6 +189,7 @@ Consulte [Engaño (Mirage)](Deception-es) e [Inteligencia de vulnerabilidades](T
 | `agent.max_connections_per_cycle` | 1000 | Conexiones nuevas enviadas por ciclo (el exceso pasa al ciclo siguiente) |
 | `agent.log_timezone` | ninguno | Zona horaria de las horas de log sin desplazamiento (`Asia/Tokyo`, `+09:00`, `UTC`). Sin configurar: UTC con aviso |
 | `agent.health_report_seconds` | 300 | Intervalo mínimo para informar de líneas / horas ilegibles (evento `agent.health`) |
+| `agent.persist_positions` / `agent.positions_file` | true / ninguno (`<server.data_dir>/agent-positions-<sensor_id>.json`) | Guarda hasta dónde se leyó cada log tras un envío correcto y continúa desde ahí tras un reinicio (no se pierden líneas escritas mientras estaba detenido) |
 
 ### Notificaciones (`notify.*`) y copiloto (`copilot.*`)
 
@@ -197,6 +200,7 @@ Consulte [Engaño (Mirage)](Deception-es) e [Inteligencia de vulnerabilidades](T
 | `notify.public_ui_url` | Ninguno | Destino de los enlaces a la interfaz incluidos en las notificaciones |
 | `notify.language` | `both` | Idioma de las notificaciones |
 | `notify.dedup_minutes` | 10 | Tiempo durante el que se suprimen las notificaciones idénticas |
+| `notify.max_per_minute` / `notify.max_concurrent_sends` | 20 / 4 | Por canal, mensajes de alerta / incidente por minuto (el resto se envía como un resumen un minuto después; las solicitudes de aprobación quedan exentas; 0 = sin límite) y envíos simultáneos |
 | `notify.include_summary` | false | Incluir en las notificaciones el texto escrito por el LLM (resúmenes de incidentes, motivos de las acciones) |
 | `notify.include_source_ip` | true | Incluir en las notificaciones las IP de origen y los objetivos IP / CIDR de las acciones (false muestra `(hidden)`) |
 | `notify.allowed_hosts` / `notify.block_private_destinations` | `[]` / true | Restricción de destinos (protección contra SSRF) |

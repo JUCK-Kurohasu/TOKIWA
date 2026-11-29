@@ -139,6 +139,7 @@ See [LLM setup & cost](LLM-en). Main items: `provider`, `anthropic_api_key` (or 
 | `incident_window_minutes` | 60 | Time window for grouping alerts into the same incident |
 | `max_evidence_events` | 25 | Maximum number of evidence events passed to the LLM |
 | `campaign_min_ips` | 4 | When the evidence shows this many addresses of one campaign, a block etc. is proposed once for the prefix (never auto-approved) |
+| `sweep_max_per_run` / `sweep_interval_seconds` | 20 / 60 | How many alerts left without a verdict (restart, a stop mid-triage) are picked up per run, most severe first, and how often (0 = off). The backlog is `triage_backlog` in `/api/v1/system/info` |
 
 ### Response (`response.*`)
 
@@ -149,6 +150,7 @@ See [LLM setup & cost](LLM-en). Main items: `provider`, `anthropic_api_key` (or 
 | `default_ttl_minutes` / `max_ttl_minutes` | 60 / 10080 | Default and maximum TTL |
 | `protected_cidrs` | `127.0.0.0/8`, `::1/128` | Ranges that are never targeted |
 | `shared_cidrs` | `100.64.0.0/10`, RFC 1918, `fc00::/7` | Ranges many users may share (carrier-grade NAT, corporate NAT, proxies). Actions on an overlapping target are never auto-approved and carry a warning (a human can still approve). CDN / cloud egress ranges are not bundled: add the provider's current published ranges if needed |
+| `gate_silence_minutes` / `enforcement_grace_seconds` | 10 / 60 | A Gate that stopped fetching the policy raises `sensor.gate_silent`; a Gate still answering a blocked source with 2xx/3xx this many seconds after the block raises `response.block_not_enforced` (0 = off) |
 | `protect_server_addresses` | true | Protect the server's own IPs |
 | `block_private_targets` | false | Forbid targeting private addresses (protects management networks) |
 | `default_rate_limit_rpm` / `default_tarpit_delay_ms` | 60 / 2000 | Defaults for rate limiting and tarpit |
@@ -186,6 +188,7 @@ See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-I
 | `agent.max_connections_per_cycle` | 1000 | New connections sent per cycle (the overflow goes to the next cycle) |
 | `agent.log_timezone` | none | Time zone of log timestamps without an offset (`Asia/Tokyo`, `+09:00`, `UTC`). Unset: read as UTC with a warning |
 | `agent.health_report_seconds` | 300 | Minimum interval for reporting unreadable lines / timestamps (`agent.health` event) |
+| `agent.persist_positions` / `agent.positions_file` | true / none (`<server.data_dir>/agent-positions-<sensor_id>.json`) | Save how far each log was read after a successful send and continue from there after a restart (no lines lost while stopped) |
 
 ### Notifications (`notify.*`) and Copilot (`copilot.*`)
 
@@ -196,6 +199,7 @@ See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-I
 | `notify.public_ui_url` | None | UI link target included in notifications |
 | `notify.language` | `both` | Notification language |
 | `notify.dedup_minutes` | 10 | Period during which identical notifications are suppressed |
+| `notify.max_per_minute` / `notify.max_concurrent_sends` | 20 / 4 | Per channel, alert / incident messages per minute (the rest is sent as one digest a minute later; approval requests are exempt; 0 = no limit) and concurrent sends |
 | `notify.include_summary` | false | Include text written by the LLM (incident summaries, action reasons) in notifications |
 | `notify.include_source_ip` | true | Include source IPs and IP / CIDR action targets in notifications (false shows `(hidden)`) |
 | `notify.allowed_hosts` / `notify.block_private_destinations` | `[]` / true | Destination restrictions (SSRF protection) |

@@ -136,6 +136,7 @@ deception:
 | `incident_window_minutes` | 60 | アラートを同じインシデントに束ねる時間幅 |
 | `max_evidence_events` | 25 | LLM に渡す証拠イベントの最大数 |
 | `campaign_min_ips` | 4 | 証拠に同じキャンペーンのアドレスがこの数以上あれば、遮断等を接頭辞 1 件で提案する（自動承認されない） |
+| `sweep_max_per_run` / `sweep_interval_seconds` | 20 / 60 | 判定が付かないまま残ったアラート（再起動・処理中の停止）を重大度の高い順に拾い直す件数と間隔（0 で無効）。滞留数は `/api/v1/system/info` の `triage_backlog` |
 
 ### 対処（`response.*`）
 
@@ -146,6 +147,7 @@ deception:
 | `default_ttl_minutes` / `max_ttl_minutes` | 60 / 10080 | TTL の既定と上限 |
 | `protected_cidrs` | `127.0.0.0/8`, `::1/128` | 絶対に対象にしない範囲 |
 | `shared_cidrs` | `100.64.0.0/10`、RFC 1918、`fc00::/7` | 多数の利用者が共有しうる範囲（CGNAT・社内 NAT・プロキシ）。重なる対象への対処は自動承認せず警告を付ける（人間は承認できる）。CDN・クラウドの出口は同梱しないので、必要なら提供元の最新の公開レンジを追加 |
+| `gate_silence_minutes` / `enforcement_grace_seconds` | 10 / 60 | ポリシーを取りに来なくなった Gate を検知 `sensor.gate_silent` で、遮断の実行後この秒数を過ぎても Gate が遮断対象に 2xx/3xx を返した場合を `response.block_not_enforced` で知らせる（0 で無効） |
 | `protect_server_addresses` | true | サーバー自身の IP を保護 |
 | `block_private_targets` | false | プライベートアドレスを対象にすることを禁止（管理網の保護） |
 | `default_rate_limit_rpm` / `default_tarpit_delay_ms` | 60 / 2000 | レート制限・tarpit の既定値 |
@@ -183,6 +185,7 @@ deception:
 | `agent.max_connections_per_cycle` | 1000 | 1 周期に送る新しい接続の上限（超過分は次の周期へ） |
 | `agent.log_timezone` | なし | オフセットの無いログ時刻のタイムゾーン（`Asia/Tokyo`・`+09:00`・`UTC`）。未設定は UTC とみなして警告 |
 | `agent.health_report_seconds` | 300 | 読めなかった行・時刻を報告する最短間隔（`agent.health` イベント） |
+| `agent.persist_positions` / `agent.positions_file` | true / なし（`<server.data_dir>/agent-positions-<sensor_id>.json`） | ログをどこまで読んだかを送信成功後に保存し、再起動後はその続きから読む（停止中の行を読み落とさない） |
 
 ### 通知（`notify.*`）・コパイロット（`copilot.*`）
 
@@ -193,6 +196,7 @@ deception:
 | `notify.public_ui_url` | なし | 通知に入れる UI のリンク先 |
 | `notify.language` | `both` | 通知の言語 |
 | `notify.dedup_minutes` | 10 | 同じ通知を抑制する時間 |
+| `notify.max_per_minute` / `notify.max_concurrent_sends` | 20 / 4 | チャネルごとの 1 分あたりのアラート・インシデント通知の上限（超過分は 1 分後にダイジェストでまとめて送る。承認依頼は対象外。0 で無制限）と同時送信数 |
 | `notify.include_summary` | false | LLM が書いた文（インシデントの要約・対処の理由）を通知に載せる |
 | `notify.include_source_ip` | true | 送信元 IP と IP / CIDR の対処対象を通知に載せる（false で `(hidden)`） |
 | `notify.allowed_hosts` / `notify.block_private_destinations` | `[]` / true | 送信先の制限（SSRF 対策） |
