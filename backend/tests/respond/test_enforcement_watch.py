@@ -49,14 +49,20 @@ async def _block(target: str, executed_minutes_ago: float, action_type: str = "b
     return aid
 
 
-async def _poll(last_seen_minutes_ago: float) -> None:
+async def _poll(
+    last_seen_minutes_ago: float,
+    *,
+    token_id: str = "tok",
+    token_name: str = "edge-gate",
+    ip: str = "10.0.0.9",
+) -> None:
     async with session_scope() as s:
         s.add(
             GatePollRow(
                 id=new_id(),
-                token_id="tok",
-                token_name="edge-gate",
-                source_ip="10.0.0.9",
+                token_id=token_id,
+                token_name=token_name,
+                source_ip=ip,
                 last_seen=utcnow() - timedelta(minutes=last_seen_minutes_ago),
                 last_version="v1",
             )
@@ -112,3 +118,30 @@ async def test_watch_persists_one_alert_per_problem() -> None:  # type: ignore[n
             (await s.execute(select(AlertRow).where(AlertRow.rule_id == "sensor.gate_silent"))).scalars()
         )
     assert len(rows) == 1 and rows[0].count == 2
+
+
+async def test_recreated_gate_or_rotated_token_is_not_silent() -> None:
+    """compose recreates the container (new address) / the token is rotated: the old row must not alert forever."""
+    await _poll(last_seen_minutes_ago=120, ip="172.18.0.5")
+    await _poll(last_seen_minutes_ago=1, ip="172.18.0.9")  # same token, new address
+    assert await check_gate_silence() == []
+    await _poll(last_seen_minutes_ago=120, token_id="old-token", token_name="edge-2")
+    await _poll(
+        last_seen_minutes_ago=1, token_id="new-token", token_name="edge-2"
+    )  # rotated token, same name
+    assert await check_gate_silence() == []
+
+
+async def test_long_gone_gates_are_not_reported() -> None:
+    await _poll(last_seen_minutes_ago=3 * 24 * 60)  # decommissioned days ago
+    assert await check_gate_silence() == []
+
+
+async def test_low_trust_events_cannot_raise_it(make_http_event) -> None:  # type: ignore[no-untyped-def]
+    """An ingest-only token forging gate.http 2xx 'from' a blocked address must not raise a high alert (#40 class)."""
+    await _block("198.51.100.7", executed_minutes_ago=10)
+    forged = make_http_event("/", ip="198.51.100.7", status=200, ts=utcnow() - timedelta(minutes=1))
+    forged.dataset = "gate.http"
+    forged.labels["ingest.trust"] = "low"
+    await add_events(forged)
+    assert await check_block_enforcement() == []

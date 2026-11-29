@@ -63,3 +63,9 @@ async def test_sweep_leaves_human_decisions_alone(add_alert, mock_llm) -> None: 
     await add_alert(title="fp", severity="critical", status="false_positive", first_seen=old)
     await add_alert(title="ack", severity="critical", status="acknowledged", first_seen=old)
     assert await sweep_untriaged(limit=10) == 0
+
+
+async def test_sweep_ignores_leftovers_older_than_a_day(add_alert, mock_llm) -> None:  # type: ignore[no-untyped-def]
+    """A backlog of days (auto_triage was off, pre-upgrade) is not fed to the LLM at once (#61 failure mode)."""
+    await add_alert(title="ancient", severity="critical", first_seen=utcnow() - timedelta(days=3))
+    assert await sweep_untriaged(limit=10) == 0

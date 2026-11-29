@@ -126,6 +126,7 @@ _incident_severity: OrderedDict[str, int] = OrderedDict()
 # Audit #117: check-and-reserve under one lock (bus handlers run concurrently: a burst used to pass the check
 # before any of them marked the key), per-channel send budget, the held-back notifications, and a send cap.
 _dedup_lock = asyncio.Lock()
+_loop: asyncio.AbstractEventLoop | None = None  # the primitives below belong to this loop
 _budget: dict[str, tuple[float, float]] = {}  # channel id -> (tokens, last refill monotonic)
 _held: dict[str, list[str]] = {}  # channel id -> titles held back by the budget (count = len)
 _send_slots: asyncio.Semaphore | None = None
@@ -137,10 +138,22 @@ _MAX_HELD_TITLES = 200
 
 def reset_notify_state() -> None:
     """For tests."""
+    global _loop
     _dedup.clear()
     _incident_severity.clear()
     _budget.clear()
     _held.clear()
+    _loop = None
+
+
+def _ensure_loop() -> None:
+    """asyncio locks bind to the loop that first contends for them: a new loop (a test, an eval run) gets new ones."""
+    global _loop, _dedup_lock, _send_slots
+    loop = asyncio.get_running_loop()
+    if loop is not _loop:
+        _loop = loop
+        _dedup_lock = asyncio.Lock()
+        _send_slots = None
 
 
 def _slots(size: int) -> asyncio.Semaphore:
@@ -243,6 +256,7 @@ async def dispatch(
 ) -> list[DeliveryResult]:
     """Fan a notification out to eligible channels."""
     s = settings or get_settings().notify
+    _ensure_loop()
     now = utcnow()
     window = timedelta(minutes=max(0, s.dedup_minutes))
     reserved = False

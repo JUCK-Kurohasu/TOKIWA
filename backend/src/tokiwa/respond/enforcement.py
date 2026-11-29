@@ -40,6 +40,10 @@ log = logging.getLogger(__name__)
 
 GATE_ACTION_TYPES = (ActionType.BLOCK_IP, ActionType.RATE_LIMIT, ActionType.TARPIT, ActionType.DECEIVE)
 CHECK_WINDOW = timedelta(minutes=5)
+SILENCE_HORIZON = timedelta(hours=24)
+# tokiwa.api.routes.ingest.LABEL_TRUST / TRUST_LOW (same values as tokiwa.detect.detectors.web_masked_payload).
+TRUST_LABEL = "ingest.trust"
+TRUST_LOW = "low"
 MAX_EVENTS_PER_CHECK = 5000
 
 
@@ -61,9 +65,23 @@ async def check_gate_silence() -> list[AlertDraft]:
     now = utcnow()
     cutoff = now - timedelta(minutes=cfg.gate_silence_minutes)
     async with session_scope() as session:
-        silent = list(
-            (await session.execute(select(GatePollRow).where(GatePollRow.last_seen < cutoff))).scalars()
+        rows = list(
+            (
+                await session.execute(
+                    select(GatePollRow).where(GatePollRow.last_seen >= now - SILENCE_HORIZON)
+                )
+            ).scalars()
         )
+        # A row is one (token, address). A recreated container (new address) or a rotated token (#163) starts a
+        # new row and leaves the old one behind: the Gate is not silent while another row of the same token or
+        # token name keeps polling. Rows silent beyond SILENCE_HORIZON are decommissioned Gates, not alerts.
+        alive_tokens = {r.token_id for r in rows if r.last_seen >= cutoff}
+        alive_names = {r.token_name for r in rows if r.last_seen >= cutoff}
+        silent = [
+            r
+            for r in rows
+            if r.last_seen < cutoff and r.token_id not in alive_tokens and r.token_name not in alive_names
+        ]
         if not silent:
             return []
         active = (
@@ -156,6 +174,19 @@ async def check_block_enforcement() -> list[AlertDraft]:
         for b, net in nets:
             if b.executed_at and ts > b.executed_at + grace and addr.version == net.version and addr in net:
                 hits.setdefault(b.id, []).append((eid, src, sensor))
+    if hits:
+        # Events of a Gate dataset sent with a token without the gate scope are marked low-trust at ingest: an
+        # ingest-only token could otherwise forge "passed" requests from a blocked address (the #40 class).
+        ids = sorted({eid for found in hits.values() for eid, _, _ in found})
+        async with session_scope() as session:
+            labels = {
+                eid: (data or {}).get("labels") or {}
+                for eid, data in (
+                    await session.execute(select(EventRow.id, EventRow.data).where(EventRow.id.in_(ids)))
+                ).all()
+            }
+        low = {eid for eid, lab in labels.items() if lab.get(TRUST_LABEL) == TRUST_LOW}
+        hits = {aid: [h for h in found if h[0] not in low] for aid, found in hits.items()}
     drafts = []
     for b, _ in nets:
         found = hits.get(b.id)

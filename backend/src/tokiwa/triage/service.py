@@ -639,6 +639,9 @@ def _campaign_ips(events: list[Event]) -> dict[str, tuple[str, set[str]]]:
 # alert older than _STUCK_AFTER without a verdict was abandoned (crash / restart mid-call).
 _SWEEP_MIN_AGE = timedelta(seconds=60)
 _STUCK_AFTER = timedelta(minutes=10)
+# Older leftovers (left while auto_triage was off, or from before the upgrade) are not swept: triaging a backlog of
+# days at 20 a minute would spend the daily LLM budget and starve live triage (the #61 failure mode).
+_SWEEP_MAX_AGE = timedelta(hours=24)
 _SEVERITY_ORDER = case(
     {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}, value=AlertRow.severity, else_=0
 )
@@ -675,6 +678,7 @@ async def sweep_untriaged(limit: int | None = None) -> int:
                     select(AlertRow.id)
                     .where(
                         AlertRow.triage.is_(None),
+                        AlertRow.created_at >= now - _SWEEP_MAX_AGE,
                         or_(
                             (AlertRow.status == AlertStatus.NEW.value)
                             & (AlertRow.created_at <= now - _SWEEP_MIN_AGE),

@@ -162,3 +162,27 @@ async def test_dropped_bytes_raise_sensor_health_alert(settings) -> None:  # typ
     )
     (draft,) = await LogParseFailuresDetector().process(health, DetectionContext(settings))
     assert draft.severity == "medium" and "lost 900 byte" in draft.title and draft.source_ip is None
+
+
+def test_ids_after_copytruncate_do_not_collide(tmp_path: Path, settings) -> None:  # type: ignore[no-untyped-def]
+    """Same inode, offsets restarting at 0: new lines must get new ids (the server skips known ids, #25)."""
+    from tokiwa.sensors.logtail import LogSource
+    from tokiwa.sensors.nginx import NginxJsonParser
+    from tokiwa.sensors.normalize import ParseContext
+
+    def line(path: str) -> str:
+        return (
+            '{"time":"2026-11-28T10:00:00+00:00","remote_addr":"203.0.113.5","request_method":"GET",'
+            f'"request_uri":"{path}","status":200}}'
+        )
+
+    log = tmp_path / "access.json"
+    _write(log, [line("/a"), line("/b")], "w")
+    src = LogSource(FileTailer(log, start_at="beginning"), NginxJsonParser(ParseContext(sensor_id="web-1")))
+    first = src.poll_sync()
+    os.truncate(log, 0)
+    assert src.poll_sync() == []  # truncation noticed (size < read offset)
+    _write(log, [line("/c"), line("/d")])  # same positions as /a and /b, different lines
+    second = src.poll_sync()
+    assert len(first) == 2 and len(second) == 2
+    assert not {e.id for e in first} & {e.id for e in second}

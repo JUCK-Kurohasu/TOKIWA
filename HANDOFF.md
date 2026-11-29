@@ -35,6 +35,13 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   - #145(4) / #119(c): 定期ジョブで `sensor.gate_silent`（取得していた Gate が `response.gate_silence_minutes`=10 分来ない。Gate 対処が
     有効なら high）と `response.block_not_enforced`（遮断実行 + `response.enforcement_grace_seconds`=60 秒後も gate.* の 2xx/3xx が遮断範囲
     から届く。範囲は包含判定、nginx 等は対象外）。どちらも送信元 IP なし（提案に繋がらない）。
+- **レビュー指摘の修正（advisor）**: (a) ログ行の ID に行内容のハッシュを追加（copytruncate 後・inode 再利用で同じ位置の別の行が既知 ID と
+  衝突し、サーバーに黙って捨てられていた。旧コードで失敗するテストを常設）。(b) `sensor.gate_silent` は同じトークン（名）の別の行が取りに来て
+  いれば沈黙扱いしない（compose の再作成で IP が変わる・トークン更新で永久に鳴っていた）、24 時間超の沈黙は撤去済みとして無視。
+  (c) `response.block_not_enforced` は `ingest.trust=low` のイベントを数えない（ingest だけのトークンで偽造できた）。(d) sweep は 24 時間以内の
+  アラートだけ（アップグレード直後に古い滞留を LLM へ流して予算を使い切らない）。(e) notify のロック類をイベントループごとに作り直す。
+  (f) docs/detection/ai-attacks.md に H4 の裏付け規則。
+- **既知の限界（未対応）**: copytruncate の検知はサイズ比較なので、次の読み取りまでにファイルが元の位置を超えて伸びると見逃す（従来から）。
 - **既定動作の変更**: (1) インストール済みで DB が空なら起動しない。(2) 通知はチャネルごと毎分 20 件まで（超過分はダイジェスト）。
   (3) エージェントは再起動後に続きから読む（初回・別ファイルは従来どおり `log_start_at`）。(4) 重大度の上がったアラートが再トリアージ・再通知される。
 - **残り**: #160 の backup/restore CLI、#122 のディスクスプール、#117 の永続 outbox（承認依頼の再送）、#67 のライブ経路の優先度キューと

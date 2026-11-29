@@ -292,10 +292,13 @@ class LogSource:
                 self.errors += 1
                 log.debug("failed to parse line from %s", self.name, exc_info=True)
                 continue
+            # Audit #122: the same line always gets the same id, so a line re-sent after a restart (positions are
+            # saved only after a successful send: at-least-once) is skipped by the server (#25). The line's content
+            # is part of the key: after a copytruncate (same inode, offsets restart at 0) or an inode reused by a
+            # rotation, a *different* line at the same position must not collide with one already stored.
+            content = short_hash(line, 16)
             for i, e in enumerate(parsed):
-                # Audit #122: the same line always gets the same id, so a line re-sent after a restart (positions
-                # are saved only after a successful send: at-least-once) is skipped by the server (#25).
-                e.id = short_hash(f"{sensor}|{self.tailer.path}|{dev}|{ino}|{offset}|{i}", 32)
+                e.id = short_hash(f"{sensor}|{self.tailer.path}|{dev}|{ino}|{offset}|{content}|{i}", 32)
             events.extend(parsed)
         return events
 
