@@ -40,6 +40,7 @@ async def test_setup_writes_marker_and_empty_db_is_refused(
     await _boot(settings)  # deliberate reset: starts
 
 
+@pytest.mark.usefixtures("db")  # a clean database also under TOKIWA_TEST_DATABASE_URL (shared PostgreSQL)
 async def test_first_boot_and_existing_install_migration(settings) -> None:  # type: ignore[no-untyped-def]
     """A fresh data dir boots (no marker); an install that already has users gets the marker at startup."""
     await _boot(settings)

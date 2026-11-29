@@ -263,6 +263,10 @@ class TriageSettings(BaseModel):
     # ADR-0008 C: when the evidence shows this many addresses of one campaign inside its prefix, a network action
     # is proposed once for the prefix (never auto-approved) instead of once per address.
     campaign_min_ips: int = Field(default=4, ge=2)
+    # Audit #67: a periodic sweep triages alerts left untriaged (process restart, a crash mid-triage, a lost bus
+    # event), most severe first, at most this many per run (bounds the cost after an outage). 0 = off.
+    sweep_max_per_run: int = Field(default=20, ge=0)
+    sweep_interval_seconds: float = Field(default=60.0, ge=5.0)
 
 
 class IntelSettings(BaseModel):

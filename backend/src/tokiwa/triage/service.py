@@ -29,9 +29,10 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import case, select, update
+from sqlalchemy import case, func, or_, select, update
 
 from tokiwa.bus import bus
 from tokiwa.config import TriageSettings, get_settings
@@ -46,7 +47,7 @@ from tokiwa.llm.base import LLMPurpose, LLMTier, StructuredRequest
 from tokiwa.llm.gateway import LLMGateway, get_gateway
 from tokiwa.llm.prompting import PromptTemplate
 from tokiwa.respond import service as respond_service
-from tokiwa.runtime import on_startup
+from tokiwa.runtime import on_startup, periodic
 from tokiwa.schemas.alerts import Alert, AlertStatus, Incident, IncidentStatus
 from tokiwa.schemas.common import ActorType, Severity
 from tokiwa.schemas.events import Event
@@ -67,6 +68,7 @@ from tokiwa.triage.evidence import (
 )
 from tokiwa.triage.fallback import RULES_PROMPT_VERSION, rule_based_triage
 from tokiwa.triage.prompts import TRIAGE_ALERT, TRIAGE_INCIDENT, build_user_prompt, system_prompt
+from tokiwa.util import utcnow
 
 log = logging.getLogger(__name__)
 
@@ -595,6 +597,85 @@ def _campaign_ips(events: list[Event]) -> dict[str, tuple[str, set[str]]]:
             if prefix:
                 out[ip] = (prefix, ips)
     return out
+
+
+# Audit #67: alerts younger than this are left to the bus handler (the sweep must not race it); a ``triaging``
+# alert older than _STUCK_AFTER without a verdict was abandoned (crash / restart mid-call).
+_SWEEP_MIN_AGE = timedelta(seconds=60)
+_STUCK_AFTER = timedelta(minutes=10)
+_SEVERITY_ORDER = case(
+    {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}, value=AlertRow.severity, else_=0
+)
+
+
+async def triage_backlog() -> tuple[int, datetime | None]:
+    """Alerts waiting for a verdict and the creation time of the oldest (for /system/info)."""
+    async with session_scope() as session:
+        count, oldest = (
+            await session.execute(
+                select(func.count(), func.min(AlertRow.created_at)).where(
+                    AlertRow.triage.is_(None), AlertRow.status.in_([s.value for s in _TRIAGE_OWNED])
+                )
+            )
+        ).one()
+    return int(count or 0), oldest
+
+
+async def sweep_untriaged(limit: int | None = None) -> int:
+    """Triage alerts left without a verdict, most severe first; returns how many were handled (audit #67).
+
+    Goes through the same guard / semaphore as the bus handler, so an alert already being triaged is skipped,
+    and the auto path re-checks ``triage IS NULL`` under the guard, so none is triaged twice.
+    """
+    cfg = get_settings().triage
+    cap = cfg.sweep_max_per_run if limit is None else limit
+    if cap <= 0 or not cfg.auto_triage:
+        return 0
+    now = utcnow()
+    async with session_scope() as session:
+        ids = (
+            (
+                await session.execute(
+                    select(AlertRow.id)
+                    .where(
+                        AlertRow.triage.is_(None),
+                        or_(
+                            (AlertRow.status == AlertStatus.NEW.value)
+                            & (AlertRow.created_at <= now - _SWEEP_MIN_AGE),
+                            (AlertRow.status == AlertStatus.TRIAGING.value)
+                            & (AlertRow.updated_at <= now - _STUCK_AFTER),
+                        ),
+                    )
+                    .order_by(_SEVERITY_ORDER.desc(), AlertRow.created_at.asc())
+                    .limit(cap)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    svc = get_triage_service()
+    svc._ensure_loop()
+    done = 0
+    for alert_id in ids:
+        key = f"alert:{alert_id}"
+        if svc._busy(key):
+            continue
+        async with svc._guard(key), svc._semaphore():
+            await svc._triage_alert(alert_id, tier=None, force=False, auto=True)
+        done += 1
+    if done:
+        log.info("triage sweep: handled %d alert(s) left without a verdict", done)
+    return done
+
+
+@periodic(
+    "triage.sweep",
+    lambda s: s.triage.sweep_interval_seconds,
+    initial_delay=30.0,
+    enabled=lambda s: s.triage.auto_triage and s.triage.sweep_max_per_run > 0,
+)
+async def _sweep_job() -> None:
+    await sweep_untriaged()
 
 
 _service: TriageService | None = None

@@ -46,6 +46,9 @@ async def system_info(user: CurrentUser) -> SystemInfo:
         available = bool(provider.available())
     except Exception:
         available = False
+    from tokiwa.triage.service import triage_backlog
+
+    backlog, oldest = await triage_backlog()
     return SystemInfo(
         version=__version__,
         env=settings.env,
@@ -54,6 +57,8 @@ async def system_info(user: CurrentUser) -> SystemInfo:
         database=_database_backend(),
         detectors=len(get_detection_engine().all_detectors()),
         jobs=_job_infos(),
+        triage_backlog=backlog,
+        triage_backlog_oldest=oldest,
     )
 
 
