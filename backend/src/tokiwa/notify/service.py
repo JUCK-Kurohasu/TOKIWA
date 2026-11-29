@@ -2,6 +2,7 @@
 
 Subscriptions (registered at startup):
 - ``alert.created``     -> every channel whose ``min_severity`` <= alert severity
+- ``alert.escalated``   -> same, when a merged alert's severity went up (audit #74)
 - ``incident.created``  -> same threshold rule
 - ``incident.updated``  -> only when the severity went up (previous severity is remembered in memory)
 - ``action.proposed``   -> approval request (severity "high"), unless ``notify.notify_action_proposals`` is off
@@ -340,6 +341,8 @@ async def on_action_proposed(payload: Any) -> None:
 @on_startup
 async def _subscribe() -> None:
     bus.subscribe("alert.created", on_alert_created)
+    # Audit #74: a merged alert whose severity went up (dedupe lets a higher severity through the window).
+    bus.subscribe("alert.escalated", on_alert_created)
     bus.subscribe("incident.created", on_incident_created)
     bus.subscribe("incident.updated", on_incident_updated)
     bus.subscribe("action.proposed", on_action_proposed)

@@ -86,13 +86,14 @@ class DetectionEngine:
 
     async def persist(
         self, session: AsyncSession, drafts: list[AlertDraft]
-    ) -> tuple[list[Alert], list[Alert]]:
+    ) -> tuple[list[Alert], list[Alert], set[str]]:
         """Insert new alerts or bump existing ones with the same fingerprint inside the dedup window.
 
-        Returns (created, updated).
+        Returns (created, updated, ids of the updated alerts whose severity went up).
         """
         created: list[Alert] = []
         updated: list[Alert] = []
+        escalated: set[str] = set()  # audit #74: merged alerts whose severity went up
         window = timedelta(seconds=self.settings.detection.dedup_window_seconds)
         now = utcnow()
         # False-positive feedback and allowlists (#166 / #173): "drop" = no alert, "quiet" = stored at info and
@@ -120,7 +121,15 @@ class DetectionEngine:
                 merged = list(dict.fromkeys([*row.evidence_event_ids, *d.evidence_event_ids]))
                 row.evidence_event_ids = merged[-200:]
                 if Severity(d.severity).rank > Severity(row.severity).rank:
+                    # Audit #74: a probe that turns into an exploit on the same route used to stay "the first
+                    # medium alert, count +1": nothing re-ran triage or notified. The row now describes the
+                    # worst hit, and the caller publishes alert.escalated. (details / signatures are kept: they
+                    # drive false-positive suppression, which must not silently widen.)
+                    escalated.add(row.id)
+                    row.details = {**(row.details or {}), "escalated_from": row.severity}
                     row.severity = d.severity
+                    row.title = d.title
+                    row.description = d.description
                 if d.ai_score is not None:
                     row.ai_score = max(row.ai_score or 0.0, d.ai_score)
                 row.confidence = max(row.confidence, d.confidence)
@@ -158,13 +167,17 @@ class DetectionEngine:
             await session.flush()
             if verdict is None:
                 created.append(Alert.model_validate(row))
-        return created, updated
+        return created, updated, escalated
 
-    async def publish(self, created: list[Alert], updated: list[Alert]) -> None:
+    async def publish(
+        self, created: list[Alert], updated: list[Alert], escalated: set[str] | None = None
+    ) -> None:
         for a in created:
             await bus.publish("alert.created", a)
         for a in updated:
             await bus.publish("alert.updated", a)
+            if escalated and a.id in escalated:
+                await bus.publish("alert.escalated", a)
 
 
 _engine: DetectionEngine | None = None

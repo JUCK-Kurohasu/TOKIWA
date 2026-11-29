@@ -74,6 +74,8 @@ log = logging.getLogger(__name__)
 
 # Alert statuses triage itself sets; anything else was set by a human and is left alone.
 _TRIAGE_OWNED = (AlertStatus.NEW, AlertStatus.TRIAGING)
+# An escalated alert may be re-triaged from these (never from a status a human set). Audit #74.
+_RERUN_OWNED = (AlertStatus.NEW, AlertStatus.TRIAGING, AlertStatus.TRIAGED)
 
 
 def _rowcount(result: Any) -> int:
@@ -216,6 +218,27 @@ class TriageService:
         async with self._guard(key), self._semaphore():
             await self._triage_alert(alert.id, tier=None, force=False, auto=True)
 
+    async def handle_alert_escalated(self, alert: Alert) -> None:
+        """Audit #74: the alert's severity went up after a merge: triage it again (a running triage re-runs once).
+
+        Bounded: severity can only go up, so an alert is re-triaged at most a few times (no Denial-of-Wallet path).
+        Alerts a human has handled (acknowledged / false positive / resolved) are not touched.
+        """
+        if not get_settings().triage.auto_triage:
+            return
+        self._ensure_loop()
+        key = f"alert:{alert.id}"
+        if self._busy(key):
+            self._dirty.add(key)
+            return
+        async with self._guard(key):
+            while True:
+                self._dirty.discard(key)
+                async with self._semaphore():
+                    await self._triage_alert(alert.id, tier=None, force=False, auto=True, rerun=True)
+                if key not in self._dirty:
+                    break
+
     async def handle_incident_event(self, incident: Incident) -> None:
         if not get_settings().triage.auto_triage:
             return
@@ -239,14 +262,17 @@ class TriageService:
     # -- alerts --
 
     async def _triage_alert(
-        self, alert_id: str, *, tier: LLMTier | None, force: bool, auto: bool = False
+        self, alert_id: str, *, tier: LLMTier | None, force: bool, auto: bool = False, rerun: bool = False
     ) -> Alert | None:
         cfg = get_settings().triage
         async with session_scope() as session:
             row = await session.get(AlertRow, alert_id)
             if row is None:
                 return None
-            if auto and (row.triage is not None or row.status not in _TRIAGE_OWNED):
+            if rerun:
+                if row.status not in _RERUN_OWNED:
+                    return Alert.model_validate(row)  # a human decided: leave it
+            elif auto and (row.triage is not None or row.status not in _TRIAGE_OWNED):
                 return Alert.model_validate(row)
             status_at_start = AlertStatus(row.status)
             subject = alert_subject(row)
@@ -254,6 +280,16 @@ class TriageService:
                 session, subject, select_alert_evidence(row.evidence_event_ids or [], cfg.max_evidence_events)
             )
             use_llm = force or wants_llm(subject.severity, cfg)
+            if rerun and status_at_start == AlertStatus.TRIAGED:
+                moved = await session.execute(
+                    update(AlertRow)
+                    .where(AlertRow.id == alert_id, AlertRow.status == AlertStatus.TRIAGED.value)
+                    .values(status=AlertStatus.TRIAGING.value)
+                    .execution_options(synchronize_session=False)
+                )
+                if _rowcount(moved) == 0:
+                    await session.refresh(row)
+                    return Alert.model_validate(row)  # a human changed it meanwhile
             if use_llm and ctx.evidence_ids and status_at_start == AlertStatus.NEW:
                 # Never ``row.status = ...``: that UPDATE is unconditional and would overwrite a status an analyst
                 # committed since the read above (the lost update).
@@ -692,6 +728,10 @@ async def _on_alert_created(alert: Alert) -> None:
     await get_triage_service().handle_alert_created(alert)
 
 
+async def _on_alert_escalated(alert: Alert) -> None:
+    await get_triage_service().handle_alert_escalated(alert)
+
+
 async def _on_incident(incident: Incident) -> None:
     await get_triage_service().handle_incident_event(incident)
 
@@ -699,5 +739,6 @@ async def _on_incident(incident: Incident) -> None:
 @on_startup
 async def _subscribe() -> None:
     bus.subscribe("alert.created", _on_alert_created)
+    bus.subscribe("alert.escalated", _on_alert_escalated)
     bus.subscribe("incident.created", _on_incident)
     bus.subscribe("incident.updated", _on_incident)
