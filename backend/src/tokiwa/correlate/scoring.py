@@ -138,6 +138,28 @@ def extract_cves(
     return found
 
 
+# Audit #155: AI signals that a human produces too. "Attack words + natural-language prose" is exactly what a person
+# asking about SQL or templates writes, so one such alert must not make the whole incident an AI agent (actor
+# AI_AGENT -> deceive proposal, AI severity boost, inflated AI KPI). Alone it is capped just below the threshold;
+# with another AI signal of its own weight (another ai.* detector, a behavioural score) it counts in full.
+UNCORROBORATED_AI_RULES = frozenset({"ai.natural_language_payload"})
+CORROBORATION_MIN_SCORE = 0.5
+
+
+def incident_ai_score(scored: Iterable[tuple[str, float | None]], threshold: float) -> float | None:
+    """Incident AI score from ``(rule_id, ai_score)`` of its alerts: the max, except uncorroborated weak signals."""
+    strong = [sc for rule, sc in scored if sc is not None and rule not in UNCORROBORATED_AI_RULES]
+    weak = [sc for rule, sc in scored if sc is not None and rule in UNCORROBORATED_AI_RULES]
+    best_strong = max(strong, default=None)
+    if not weak:
+        return best_strong
+    best_weak = max(weak)
+    if best_strong is not None and best_strong >= CORROBORATION_MIN_SCORE:
+        return max(best_strong, best_weak)
+    capped = min(best_weak, round(threshold - 0.01, 3))
+    return capped if best_strong is None else max(capped, best_strong)
+
+
 @dataclass
 class AlertFacts:
     """The subset of an alert that attribution needs (decoupled from the ORM row)."""

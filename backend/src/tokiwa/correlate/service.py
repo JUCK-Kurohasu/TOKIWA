@@ -460,7 +460,7 @@ async def _recompute(session: AsyncSession, inc: IncidentRow) -> None:
     facts = [_facts(r) for r in active]
 
     base = scoring.max_severity(r.severity for r in active)
-    ai_score = scoring.max_score(r.ai_score for r in active)
+    ai_score = scoring.incident_ai_score(((r.rule_id, r.ai_score) for r in active), threshold)  # audit #155
     cves: set[str] = set()
     for r in active:
         cves |= scoring.extract_cves(r.entities or {}, r.tags or [], r.details or {})
