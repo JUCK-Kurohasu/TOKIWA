@@ -334,6 +334,12 @@ class ResponseSettings(BaseModel):
     shared_cidrs: list[str] = Field(
         default_factory=lambda: ["100.64.0.0/10", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]
     )
+    # Audit #119 / #145: a Gate that polled the policy before and has been silent this long raises an alert (high
+    # while Gate actions are active: they are not being enforced). 0 = off.
+    gate_silence_minutes: int = Field(default=10, ge=0)
+    # Audit #145: a 2xx/3xx Gate event from a blocked source this long after the block was executed means the
+    # block is not in force (the Gate needs a poll to pick it up). 0 = check off.
+    enforcement_grace_seconds: int = Field(default=60, ge=0)
     # Refuse targets broader than these prefixes (e.g. 0.0.0.0/0) for gate/nftables actions.
     min_prefix_v4: int = 16
     min_prefix_v6: int = 48
