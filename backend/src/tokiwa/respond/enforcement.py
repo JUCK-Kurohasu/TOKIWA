@@ -147,6 +147,8 @@ async def check_block_enforcement() -> list[AlertDraft]:
             continue
     hits: dict[str, list[tuple[str, str, str | None]]] = {}
     for eid, src, ts, sensor in rows:
+        if not src:
+            continue
         try:
             addr = ipaddress.ip_address(src)
         except ValueError:
