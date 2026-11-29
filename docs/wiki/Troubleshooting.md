@@ -145,6 +145,13 @@ docker compose -f lab/compose.yaml down -v && docker compose -f lab/compose.yaml
 v0.1 にはスキーマの自動移行がありません。リリースノートや `HANDOFF.md` でスキーマの変更を確認し、
 必要ならバックアップから戻してください。
 
+
+## 起動時に「database ... has no users」で止まる
+
+インストール済み（`<data_dir>/installed` がある）なのに、DB が空のときは起動を拒否します（監査 #160）。`-wal` 抜きで復元した `tokiwa.db`、
+`TOKIWA_DATABASE__URL` の綴り誤り、作業ディレクトリの違いによる相対パスのずれが典型です。起動ログの `data_dir=` と `database=` の解決後のパスを確認し、
+正しい DB を指してください。意図して空から始める場合だけ `TOKIWA_ALLOW_EMPTY_DB=1` で起動します。
+
 ---
 
 解決しない場合は、[Issue](https://github.com/JUCK-Kurohasu/TOKIWA/issues) で、実行したコマンド・ログ（**秘密情報は伏せて**）・環境を添えて知らせてください。

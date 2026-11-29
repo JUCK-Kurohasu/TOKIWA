@@ -208,3 +208,6 @@ class SystemInfo(BaseModel):
     database: str
     detectors: int
     jobs: list[JobInfo]
+    # Audit #67: alerts waiting for a triage verdict and when the oldest was created.
+    triage_backlog: int = 0
+    triage_backlog_oldest: datetime | None = None

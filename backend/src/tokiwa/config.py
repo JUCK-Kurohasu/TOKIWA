@@ -263,6 +263,10 @@ class TriageSettings(BaseModel):
     # ADR-0008 C: when the evidence shows this many addresses of one campaign inside its prefix, a network action
     # is proposed once for the prefix (never auto-approved) instead of once per address.
     campaign_min_ips: int = Field(default=4, ge=2)
+    # Audit #67: a periodic sweep triages alerts left untriaged (process restart, a crash mid-triage, a lost bus
+    # event), most severe first, at most this many per run (bounds the cost after an outage). 0 = off.
+    sweep_max_per_run: int = Field(default=20, ge=0)
+    sweep_interval_seconds: float = Field(default=60.0, ge=5.0)
 
 
 class IntelSettings(BaseModel):
@@ -330,6 +334,12 @@ class ResponseSettings(BaseModel):
     shared_cidrs: list[str] = Field(
         default_factory=lambda: ["100.64.0.0/10", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]
     )
+    # Audit #119 / #145: a Gate that polled the policy before and has been silent this long raises an alert (high
+    # while Gate actions are active: they are not being enforced). 0 = off.
+    gate_silence_minutes: int = Field(default=10, ge=0)
+    # Audit #145: a 2xx/3xx Gate event from a blocked source this long after the block was executed means the
+    # block is not in force (the Gate needs a poll to pick it up). 0 = check off.
+    enforcement_grace_seconds: int = Field(default=60, ge=0)
     # Refuse targets broader than these prefixes (e.g. 0.0.0.0/0) for gate/nftables actions.
     min_prefix_v4: int = 16
     min_prefix_v6: int = 48
@@ -456,6 +466,12 @@ class AgentSettings(BaseModel):
     send_cmdline: bool = True
     # Where log tailing starts on first open: "end" (only new lines) or "beginning" (replay the file).
     log_start_at: Literal["end", "beginning"] = "end"
+    # Audit #122: where each log was read up to, saved after events were delivered and used after a restart, so
+    # lines written while the agent was stopped are read (not skipped, not re-sent from the beginning).
+    # None = <server.data_dir>/agent-positions-<sensor_id>.json. log_start_at applies only to files with no
+    # saved position.
+    persist_positions: bool = True
+    positions_file: Path | None = None
     log_poll_seconds: float = 1.0
     # Time zone of log timestamps written without a UTC offset (audit #131), e.g. "Asia/Tokyo", "+09:00", "UTC".
     # Unset: they are read as UTC and counted (agent.health event / warning). Offsets in the log always win.
@@ -495,6 +511,11 @@ class NotifySettings(BaseModel):
     # Same target (source IP / incident / action target) is notified at most once per N minutes,
     # unless the severity went up.
     dedup_minutes: int = 10
+    # Audit #117: per channel, at most this many alert / incident notifications a minute; the rest is summed up
+    # in one digest a minute later (approval requests are never held back). 0 = no limit.
+    max_per_minute: int = Field(default=20, ge=0)
+    # Channel sends in flight at once (a burst of bus events no longer opens a connection each).
+    max_concurrent_sends: int = Field(default=4, ge=1)
     # Send approval requests for new response proposals (action.proposed).
     notify_action_proposals: bool = True
     # Audit #128 / #168: include free text written by the LLM (incident summary, proposal reason) in messages to

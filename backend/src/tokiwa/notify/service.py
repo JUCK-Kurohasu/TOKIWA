@@ -2,6 +2,7 @@
 
 Subscriptions (registered at startup):
 - ``alert.created``     -> every channel whose ``min_severity`` <= alert severity
+- ``alert.escalated``   -> same, when a merged alert's severity went up (audit #74)
 - ``incident.created``  -> same threshold rule
 - ``incident.updated``  -> only when the severity went up (previous severity is remembered in memory)
 - ``action.proposed``   -> approval request (severity "high"), unless ``notify.notify_action_proposals`` is off
@@ -15,7 +16,9 @@ restart, which at worst produces one extra notification).
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -43,10 +46,11 @@ from tokiwa.notify.render import (
     render_action,
     render_action_notice,
     render_alert,
+    render_digest,
     render_incident,
     render_test,
 )
-from tokiwa.runtime import on_startup
+from tokiwa.runtime import on_startup, periodic
 from tokiwa.schemas.alerts import Alert, Incident
 from tokiwa.schemas.common import Severity
 from tokiwa.schemas.response import (
@@ -103,18 +107,82 @@ class _Deduper:
         while len(self._last) > _MAX_TRACKED:
             self._last.popitem(last=False)
 
+    def peek(self, key: str) -> tuple[datetime, int] | None:
+        return self._last.get(key)
+
+    def restore(self, key: str, previous: tuple[datetime, int] | None) -> None:
+        """Undo a reservation whose delivery failed everywhere."""
+        if previous is None:
+            self._last.pop(key, None)
+        else:
+            self._last[key] = previous
+
     def clear(self) -> None:
         self._last.clear()
 
 
 _dedup = _Deduper()
 _incident_severity: OrderedDict[str, int] = OrderedDict()
+# Audit #117: check-and-reserve under one lock (bus handlers run concurrently: a burst used to pass the check
+# before any of them marked the key), per-channel send budget, the held-back notifications, and a send cap.
+_dedup_lock = asyncio.Lock()
+_loop: asyncio.AbstractEventLoop | None = None  # the primitives below belong to this loop
+_budget: dict[str, tuple[float, float]] = {}  # channel id -> (tokens, last refill monotonic)
+_held: dict[str, list[str]] = {}  # channel id -> titles held back by the budget (count = len)
+_send_slots: asyncio.Semaphore | None = None
+_send_slots_size = 0
+# Approval requests and tests always go out; only alert / incident traffic is budgeted.
+_UNBUDGETED_KINDS = frozenset({"action", "test", "digest"})
+_MAX_HELD_TITLES = 200
 
 
 def reset_notify_state() -> None:
     """For tests."""
+    global _loop
     _dedup.clear()
     _incident_severity.clear()
+    _budget.clear()
+    _held.clear()
+    _loop = None
+
+
+def _ensure_loop() -> None:
+    """asyncio locks bind to the loop that first contends for them: a new loop (a test, an eval run) gets new ones."""
+    global _loop, _dedup_lock, _send_slots
+    loop = asyncio.get_running_loop()
+    if loop is not _loop:
+        _loop = loop
+        _dedup_lock = asyncio.Lock()
+        _send_slots = None
+
+
+def _slots(size: int) -> asyncio.Semaphore:
+    global _send_slots, _send_slots_size
+    if _send_slots is None or _send_slots_size != size:
+        _send_slots, _send_slots_size = asyncio.Semaphore(size), size
+    return _send_slots
+
+
+def _take_budget(channel_id: str, per_minute: int) -> bool:
+    """Token bucket per channel: ``per_minute`` capacity, refilled at per_minute/60 a second."""
+    if per_minute <= 0:
+        return True
+    now = time.monotonic()
+    tokens, last = _budget.get(channel_id, (float(per_minute), now))
+    tokens = min(float(per_minute), tokens + (now - last) * per_minute / 60.0)
+    if tokens < 1.0:
+        _budget[channel_id] = (tokens, now)
+        return False
+    _budget[channel_id] = (tokens - 1.0, now)
+    return True
+
+
+def _hold(channel_id: str, n: Notification) -> None:
+    titles = _held.setdefault(channel_id, [])
+    if len(titles) < _MAX_HELD_TITLES:
+        titles.append(n.title)
+    else:
+        titles.append("")  # still counted, no more text kept
 
 
 def _remember_incident(incident_id: str, severity: Severity) -> int | None:
@@ -188,24 +256,61 @@ async def dispatch(
 ) -> list[DeliveryResult]:
     """Fan a notification out to eligible channels."""
     s = settings or get_settings().notify
+    _ensure_loop()
     now = utcnow()
     window = timedelta(minutes=max(0, s.dedup_minutes))
-    if respect_dedup and n.dedup_key and not _dedup.should_send(n.dedup_key, n.severity, now, window):
-        log.debug("notification %s suppressed by dedup", n.dedup_key)
-        return []
+    reserved = False
+    previous: tuple[datetime, int] | None = None
+    if respect_dedup and n.dedup_key:
+        async with _dedup_lock:  # check and reserve atomically (#117)
+            if not _dedup.should_send(n.dedup_key, n.severity, now, window):
+                log.debug("notification %s suppressed by dedup", n.dedup_key)
+                return []
+            previous = _dedup.peek(n.dedup_key)
+            _dedup.mark(n.dedup_key, n.severity, now)
+            reserved = True
     targets = [
         t
         for t in await load_channels(s)
         if (channel_id is None or t.id == channel_id)
         and (not respect_threshold or n.severity.at_least(t.min_severity))
     ]
-    if not targets:
-        return []
-    results = [await _send(t, n, s) for t in targets]
-    # Only a successful delivery starts the quiet window (an outage must not swallow the next one).
-    if respect_dedup and n.dedup_key and any(r.ok for r in results):
-        _dedup.mark(n.dedup_key, n.severity, now)
+    budgeted = respect_threshold and n.kind not in _UNBUDGETED_KINDS
+    sendable: list[ChannelTarget] = []
+    for t in targets:
+        if budgeted and not _take_budget(t.id, s.max_per_minute):
+            _hold(t.id, n)  # summed up by the digest job instead of flooding the channel
+            continue
+        sendable.append(t)
+    slots = _slots(s.max_concurrent_sends)
+
+    async def send(t: ChannelTarget) -> DeliveryResult:
+        async with slots:
+            return await _send(t, n, s)
+
+    results = list(await asyncio.gather(*(send(t) for t in sendable))) if sendable else []
+    # Only a successful delivery keeps the quiet window (an outage must not swallow the next one); a held-back
+    # notification is delivered by the digest, so it keeps it too.
+    if reserved and not any(r.ok for r in results) and len(sendable) == len(targets):
+        async with _dedup_lock:
+            _dedup.restore(n.dedup_key or "", previous)
     return results
+
+
+@periodic("notify.digest", 60.0, initial_delay=60.0)
+async def flush_digests() -> None:
+    """Send each channel one summary of what its budget held back (audit #117). Never raises."""
+    if not _held:
+        return
+    pending = {cid: titles for cid, titles in _held.items() if titles}
+    _held.clear()
+    s = get_settings().notify
+    targets = {t.id: t for t in await load_channels(s)}
+    for cid, titles in pending.items():
+        target = targets.get(cid)
+        if target is None:
+            continue
+        await _send(target, render_digest(len(titles), [t for t in titles if t], s), s)
 
 
 # ---------------------------------------------------------------- bus handlers
@@ -250,6 +355,8 @@ async def on_action_proposed(payload: Any) -> None:
 @on_startup
 async def _subscribe() -> None:
     bus.subscribe("alert.created", on_alert_created)
+    # Audit #74: a merged alert whose severity went up (dedupe lets a higher severity through the window).
+    bus.subscribe("alert.escalated", on_alert_created)
     bus.subscribe("incident.created", on_incident_created)
     bus.subscribe("incident.updated", on_incident_updated)
     bus.subscribe("action.proposed", on_action_proposed)

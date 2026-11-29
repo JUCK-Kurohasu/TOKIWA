@@ -136,6 +136,7 @@ deception:
 | `incident_window_minutes` | 60 | 将告警归并到同一安全事件的时间窗口 |
 | `max_evidence_events` | 25 | 传给 LLM 的证据事件最大数量 |
 | `campaign_min_ips` | 4 | 证据中同一活动的地址达到此数量时，封禁等处置以前缀提议一次（不会自动批准） |
+| `sweep_max_per_run` / `sweep_interval_seconds` | 20 / 60 | 每次按严重程度从高到低重新处理未获判定的告警（重启、处理中途停止）的数量与间隔（0 表示关闭）。积压数见 `/api/v1/system/info` 的 `triage_backlog` |
 
 ### 处置（`response.*`）
 
@@ -146,6 +147,7 @@ deception:
 | `default_ttl_minutes` / `max_ttl_minutes` | 60 / 10080 | TTL 的默认值和上限 |
 | `protected_cidrs` | `127.0.0.0/8`, `::1/128` | 绝不作为处置对象的范围 |
 | `shared_cidrs` | `100.64.0.0/10`、RFC 1918、`fc00::/7` | 可能被大量用户共享的范围（运营商级 NAT、企业 NAT、代理）。对重叠目标的处置绝不自动批准并附带警告（人工仍可批准）。不内置 CDN / 云出口范围，如有需要请添加提供商最新公布的范围 |
+| `gate_silence_minutes` / `enforcement_grace_seconds` | 10 / 60 | 不再获取策略的 Gate 由检测 `sensor.gate_silent` 通知；封禁执行后超过此秒数 Gate 仍对封禁对象返回 2xx/3xx 时由 `response.block_not_enforced` 通知（0 表示关闭） |
 | `protect_server_addresses` | true | 保护服务器自身的 IP |
 | `block_private_targets` | false | 禁止以私有地址为对象（保护管理网络） |
 | `default_rate_limit_rpm` / `default_tarpit_delay_ms` | 60 / 2000 | 速率限制、tarpit 的默认值 |
@@ -183,6 +185,7 @@ deception:
 | `agent.max_connections_per_cycle` | 1000 | 每个周期发送的新连接上限（超出部分顺延到下一个周期） |
 | `agent.log_timezone` | 无 | 不带偏移的日志时间的时区（`Asia/Tokyo`・`+09:00`・`UTC`）。未设置时视为 UTC 并警告 |
 | `agent.health_report_seconds` | 300 | 报告无法读取的行／时间的最短间隔（`agent.health` 事件） |
+| `agent.persist_positions` / `agent.positions_file` | true / 无（`<server.data_dir>/agent-positions-<sensor_id>.json`） | 发送成功后保存各日志的读取位置，重启后从该处继续读取（不会遗漏停止期间的行） |
 
 ### 通知（`notify.*`）、Copilot（`copilot.*`）
 
@@ -193,6 +196,7 @@ deception:
 | `notify.public_ui_url` | 无 | 通知中包含的 UI 链接地址 |
 | `notify.language` | `both` | 通知的语言 |
 | `notify.dedup_minutes` | 10 | 抑制相同通知的时间 |
+| `notify.max_per_minute` / `notify.max_concurrent_sends` | 20 / 4 | 每个渠道每分钟告警／安全事件通知的上限（超出部分在 1 分钟后汇总为一条摘要发送；审批请求不受限；0 表示不限制）与并发发送数 |
 | `notify.include_summary` | false | 在通知中包含 LLM 写的文字（安全事件摘要、处置理由） |
 | `notify.include_source_ip` | true | 在通知中包含来源 IP 和 IP / CIDR 处置目标（false 时显示 `(hidden)`） |
 | `notify.allowed_hosts` / `notify.block_private_destinations` | `[]` / true | 发送目标的限制（SSRF 防护） |

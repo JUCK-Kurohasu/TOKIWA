@@ -150,8 +150,8 @@ async def handle_alert_created(payload: Any) -> list[Alert]:
                 det.build_draft(alert, aid, names.get(aid, aid), vulns)
                 for aid, vulns in sorted(exposures.items())
             ]
-            created, updated = await engine.persist(session, drafts)
-        await engine.publish(created, updated)
+            created, updated, escalated = await engine.persist(session, drafts)
+        await engine.publish(created, updated, escalated)
     return created
 
 

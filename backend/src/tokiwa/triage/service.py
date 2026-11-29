@@ -29,9 +29,10 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import case, select, update
+from sqlalchemy import case, func, or_, select, update
 
 from tokiwa.bus import bus
 from tokiwa.config import TriageSettings, get_settings
@@ -46,7 +47,7 @@ from tokiwa.llm.base import LLMPurpose, LLMTier, StructuredRequest
 from tokiwa.llm.gateway import LLMGateway, get_gateway
 from tokiwa.llm.prompting import PromptTemplate
 from tokiwa.respond import service as respond_service
-from tokiwa.runtime import on_startup
+from tokiwa.runtime import on_startup, periodic
 from tokiwa.schemas.alerts import Alert, AlertStatus, Incident, IncidentStatus
 from tokiwa.schemas.common import ActorType, Severity
 from tokiwa.schemas.events import Event
@@ -67,11 +68,14 @@ from tokiwa.triage.evidence import (
 )
 from tokiwa.triage.fallback import RULES_PROMPT_VERSION, rule_based_triage
 from tokiwa.triage.prompts import TRIAGE_ALERT, TRIAGE_INCIDENT, build_user_prompt, system_prompt
+from tokiwa.util import utcnow
 
 log = logging.getLogger(__name__)
 
 # Alert statuses triage itself sets; anything else was set by a human and is left alone.
 _TRIAGE_OWNED = (AlertStatus.NEW, AlertStatus.TRIAGING)
+# An escalated alert may be re-triaged from these (never from a status a human set). Audit #74.
+_RERUN_OWNED = (AlertStatus.NEW, AlertStatus.TRIAGING, AlertStatus.TRIAGED)
 
 
 def _rowcount(result: Any) -> int:
@@ -214,6 +218,27 @@ class TriageService:
         async with self._guard(key), self._semaphore():
             await self._triage_alert(alert.id, tier=None, force=False, auto=True)
 
+    async def handle_alert_escalated(self, alert: Alert) -> None:
+        """Audit #74: the alert's severity went up after a merge: triage it again (a running triage re-runs once).
+
+        Bounded: severity can only go up, so an alert is re-triaged at most a few times (no Denial-of-Wallet path).
+        Alerts a human has handled (acknowledged / false positive / resolved) are not touched.
+        """
+        if not get_settings().triage.auto_triage:
+            return
+        self._ensure_loop()
+        key = f"alert:{alert.id}"
+        if self._busy(key):
+            self._dirty.add(key)
+            return
+        async with self._guard(key):
+            while True:
+                self._dirty.discard(key)
+                async with self._semaphore():
+                    await self._triage_alert(alert.id, tier=None, force=False, auto=True, rerun=True)
+                if key not in self._dirty:
+                    break
+
     async def handle_incident_event(self, incident: Incident) -> None:
         if not get_settings().triage.auto_triage:
             return
@@ -237,14 +262,17 @@ class TriageService:
     # -- alerts --
 
     async def _triage_alert(
-        self, alert_id: str, *, tier: LLMTier | None, force: bool, auto: bool = False
+        self, alert_id: str, *, tier: LLMTier | None, force: bool, auto: bool = False, rerun: bool = False
     ) -> Alert | None:
         cfg = get_settings().triage
         async with session_scope() as session:
             row = await session.get(AlertRow, alert_id)
             if row is None:
                 return None
-            if auto and (row.triage is not None or row.status not in _TRIAGE_OWNED):
+            if rerun:
+                if row.status not in _RERUN_OWNED:
+                    return Alert.model_validate(row)  # a human decided: leave it
+            elif auto and (row.triage is not None or row.status not in _TRIAGE_OWNED):
                 return Alert.model_validate(row)
             status_at_start = AlertStatus(row.status)
             subject = alert_subject(row)
@@ -252,6 +280,16 @@ class TriageService:
                 session, subject, select_alert_evidence(row.evidence_event_ids or [], cfg.max_evidence_events)
             )
             use_llm = force or wants_llm(subject.severity, cfg)
+            if rerun and status_at_start == AlertStatus.TRIAGED:
+                moved = await session.execute(
+                    update(AlertRow)
+                    .where(AlertRow.id == alert_id, AlertRow.status == AlertStatus.TRIAGED.value)
+                    .values(status=AlertStatus.TRIAGING.value)
+                    .execution_options(synchronize_session=False)
+                )
+                if _rowcount(moved) == 0:
+                    await session.refresh(row)
+                    return Alert.model_validate(row)  # a human changed it meanwhile
             if use_llm and ctx.evidence_ids and status_at_start == AlertStatus.NEW:
                 # Never ``row.status = ...``: that UPDATE is unconditional and would overwrite a status an analyst
                 # committed since the read above (the lost update).
@@ -597,6 +635,89 @@ def _campaign_ips(events: list[Event]) -> dict[str, tuple[str, set[str]]]:
     return out
 
 
+# Audit #67: alerts younger than this are left to the bus handler (the sweep must not race it); a ``triaging``
+# alert older than _STUCK_AFTER without a verdict was abandoned (crash / restart mid-call).
+_SWEEP_MIN_AGE = timedelta(seconds=60)
+_STUCK_AFTER = timedelta(minutes=10)
+# Older leftovers (left while auto_triage was off, or from before the upgrade) are not swept: triaging a backlog of
+# days at 20 a minute would spend the daily LLM budget and starve live triage (the #61 failure mode).
+_SWEEP_MAX_AGE = timedelta(hours=24)
+_SEVERITY_ORDER = case(
+    {"critical": 4, "high": 3, "medium": 2, "low": 1, "info": 0}, value=AlertRow.severity, else_=0
+)
+
+
+async def triage_backlog() -> tuple[int, datetime | None]:
+    """Alerts waiting for a verdict and the creation time of the oldest (for /system/info)."""
+    async with session_scope() as session:
+        count, oldest = (
+            await session.execute(
+                select(func.count(), func.min(AlertRow.created_at)).where(
+                    AlertRow.triage.is_(None), AlertRow.status.in_([s.value for s in _TRIAGE_OWNED])
+                )
+            )
+        ).one()
+    return int(count or 0), oldest
+
+
+async def sweep_untriaged(limit: int | None = None) -> int:
+    """Triage alerts left without a verdict, most severe first; returns how many were handled (audit #67).
+
+    Goes through the same guard / semaphore as the bus handler, so an alert already being triaged is skipped,
+    and the auto path re-checks ``triage IS NULL`` under the guard, so none is triaged twice.
+    """
+    cfg = get_settings().triage
+    cap = cfg.sweep_max_per_run if limit is None else limit
+    if cap <= 0 or not cfg.auto_triage:
+        return 0
+    now = utcnow()
+    async with session_scope() as session:
+        ids = (
+            (
+                await session.execute(
+                    select(AlertRow.id)
+                    .where(
+                        AlertRow.triage.is_(None),
+                        AlertRow.created_at >= now - _SWEEP_MAX_AGE,
+                        or_(
+                            (AlertRow.status == AlertStatus.NEW.value)
+                            & (AlertRow.created_at <= now - _SWEEP_MIN_AGE),
+                            (AlertRow.status == AlertStatus.TRIAGING.value)
+                            & (AlertRow.updated_at <= now - _STUCK_AFTER),
+                        ),
+                    )
+                    .order_by(_SEVERITY_ORDER.desc(), AlertRow.created_at.asc())
+                    .limit(cap)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    svc = get_triage_service()
+    svc._ensure_loop()
+    done = 0
+    for alert_id in ids:
+        key = f"alert:{alert_id}"
+        if svc._busy(key):
+            continue
+        async with svc._guard(key), svc._semaphore():
+            await svc._triage_alert(alert_id, tier=None, force=False, auto=True)
+        done += 1
+    if done:
+        log.info("triage sweep: handled %d alert(s) left without a verdict", done)
+    return done
+
+
+@periodic(
+    "triage.sweep",
+    lambda s: s.triage.sweep_interval_seconds,
+    initial_delay=30.0,
+    enabled=lambda s: s.triage.auto_triage and s.triage.sweep_max_per_run > 0,
+)
+async def _sweep_job() -> None:
+    await sweep_untriaged()
+
+
 _service: TriageService | None = None
 
 
@@ -611,6 +732,10 @@ async def _on_alert_created(alert: Alert) -> None:
     await get_triage_service().handle_alert_created(alert)
 
 
+async def _on_alert_escalated(alert: Alert) -> None:
+    await get_triage_service().handle_alert_escalated(alert)
+
+
 async def _on_incident(incident: Incident) -> None:
     await get_triage_service().handle_incident_event(incident)
 
@@ -618,5 +743,6 @@ async def _on_incident(incident: Incident) -> None:
 @on_startup
 async def _subscribe() -> None:
     bus.subscribe("alert.created", _on_alert_created)
+    bus.subscribe("alert.escalated", _on_alert_escalated)
     bus.subscribe("incident.created", _on_incident)
     bus.subscribe("incident.updated", _on_incident)

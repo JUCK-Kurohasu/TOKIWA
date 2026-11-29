@@ -67,11 +67,11 @@ async def process_events(events: list[Event]) -> IngestResult:
     drafts = await engine.run(events)
     async with session_scope() as session:
         rejected = set(await store_events(session, events))
-        created, updated = await engine.persist(session, drafts)
+        created, updated, escalated = await engine.persist(session, drafts)
     if rejected:
         events = [e for e in events if e.id not in rejected]
     await bus.publish("event.ingested", events)
-    await engine.publish(created, updated)
+    await engine.publish(created, updated, escalated)
     ids = [a.id for a in created] + [a.id for a in updated]
     # accepted: stored events, including those the enrichers derived (e.g. PORT_CHANGE from a snapshot).
     return IngestResult(accepted=len(events), alerts=len(created), alert_ids=ids, duplicates=duplicates)

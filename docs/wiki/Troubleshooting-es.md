@@ -145,6 +145,13 @@ Los datos de inicio de sesión antiguos que queden en el navegador dejan de ser 
 v0.1 no tiene migración automática del esquema. Revise los cambios de esquema en las notas de la versión o en `HANDOFF.md` y,
 si es necesario, restaure desde una copia de seguridad.
 
+
+## El arranque se detiene con "database ... has no users"
+
+TOKIWA no arranca si está instalado (existe `<data_dir>/installed`) pero la base de datos está vacía (auditoría #160). Causas típicas: un `tokiwa.db`
+restaurado sin su archivo `-wal`, un `TOKIWA_DATABASE__URL` mal escrito o una ruta relativa resuelta desde otro directorio de trabajo. Compruebe las rutas
+resueltas `data_dir=` y `database=` en el registro de arranque y apunte a la base de datos correcta. Use `TOKIWA_ALLOW_EMPTY_DB=1` solo para empezar vacío a propósito.
+
 ---
 
 Si el problema persiste, abra un [Issue](https://github.com/JUCK-Kurohasu/TOKIWA/issues) indicando los comandos ejecutados, los logs (**ocultando la información secreta**) y el entorno.

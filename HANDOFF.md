@@ -3,11 +3,51 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-11-28（監査修正 第 1〜4 弾は PR JUCK-Kurohasu/TOKIWA#179 / JUCK-Kurohasu/TOKIWA#180 でマージ済み。第 5 弾はブランチ `claude/nifty-hypatia-w9l629`・PR JUCK-Kurohasu/TOKIWA#181（ドラフト））
+最終更新: 2026-11-29（監査修正 第 1〜5 弾と ADR-0007/0008 は main にマージ済み（PR #179 #180 #181）。第 6 弾はブランチ `claude/nifty-hypatia-w9l629`・PR JUCK-Kurohasu/TOKIWA#182（ドラフト））
 状態: **第 1 波はすべて main にマージ済み**（PR #1〜#5、main = `db9f012` 以降）。GitHub Actions の CI 全ジョブ緑。
 **第 2 波は未着手**（仕様は `docs/tasks/wave2-*.md` に作成済み）。次のセッションは §0 から始める。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
+
+## 監査修正 第 6 弾（2026-11-28〜29、PR JUCK-Kurohasu/TOKIWA#182）— 単独で直せる medium 9 件
+
+- **選び方**: #16 の残り（114 件、#181 はすべて Refs のため未クローズ）のうち手付かずで単独で直せるもの。advisor の提案で
+  順序を #160 → #69/#122 → #117 → #67 → #74 → #155 → #145/#119 にした（#117・#67 を #74 の前に置くと、エスカレーション時の再通知・再トリアージが洪水にならない）。
+- **やったこと（いずれも Refs）**:
+  - #160: `<data_dir>/installed`（600）がある＝インストール済みなのに DB が空（ユーザー 0 / users テーブル無し）なら起動拒否。
+    マーカーは初回 setup と、ユーザーのいる既存 DB での起動時（移行）に書く（`secret.key` は setup 前からあるので使わない）。
+    `TOKIWA_ALLOW_EMPTY_DB=1` で上書き（`OPERATIONAL_ENV_VARS` に登録）。起動ログに解決後の data_dir と相対 SQLite パスの実体。
+    **既定 DB パスを data_dir 基準へ移すのはやめた**（data_dir だけ設定している既存環境が空 DB を開く = #160 そのもの）。
+  - #69 / #122: ローテーション後の旧ファイルをポーリングを跨いで最後まで読む（順序維持）。copytruncate で読み残した分を
+    `dropped_bytes` として数え `agent.health` → `sensor.log_parse_failures`（medium）で通知。読み取り位置（dev, inode, offset）を
+    送信成功後に `agent.positions_file`（既定 `<data_dir>/agent-positions-<sensor>.json`）へ保存し、再起動時に同じファイル（inode 一致・
+    サイズ ≥ offset）なら続きから。ログ行のイベント ID を (sensor, path, dev, inode, offset) から決定的に作るので、再送分は #25 の重複
+    スキップで消える（at-least-once）。
+  - #117: 通知の重複排除をロック内で予約（全チャネル失敗時のみ解除）、アラートの重複キーはキャンペーン優先（IP 回転で増えない）、
+    チャネルごと `notify.max_per_minute`（20）超過分は 1 分後のダイジェストへ（承認依頼・テストは対象外）、`notify.max_concurrent_sends`（4）。
+  - #67: 定期ジョブ `triage.sweep` が判定の無いアラート（60 秒より古い new、10 分以上の triaging）を重大度順・`triage.sweep_max_per_run`（20）
+    件まで拾い直す（バスと同じガード経由で二重トリアージなし）。`/api/v1/system/info` に `triage_backlog` と最古の作成時刻。
+  - #74: 統合で重大度が上がったアラートは `alert.escalated` を発行し、行の title/description を最悪のヒットに更新（`details.signatures` は
+    誤検知抑止の入力なので据え置き）。トリアージは再実行（triaged→triaging 可、人間が付けた状態は触らない）、通知も送る。
+  - #155: `ai.natural_language_payload` 単独ではインシデントの ai_score を閾値未満に抑える（他の AI シグナル ≥0.5 があれば満額）。
+    アプリ経由のテストで、良性の日英技術質問 4 件 → インシデントはできるが AI 判定・deceive 提案なし（旧コードでは ai_agent・0.85 で失敗）。
+    評価（3 シード）は変更前後で全プロファイル同一（ai_agent 18/18、api_only 11/12、ua_rotating 24/24、良性 0、AUC 0.988〜0.99）。
+  - #145(4) / #119(c): 定期ジョブで `sensor.gate_silent`（取得していた Gate が `response.gate_silence_minutes`=10 分来ない。Gate 対処が
+    有効なら high）と `response.block_not_enforced`（遮断実行 + `response.enforcement_grace_seconds`=60 秒後も gate.* の 2xx/3xx が遮断範囲
+    から届く。範囲は包含判定、nginx 等は対象外）。どちらも送信元 IP なし（提案に繋がらない）。
+- **レビュー指摘の修正（advisor）**: (a) ログ行の ID に行内容のハッシュを追加（copytruncate 後・inode 再利用で同じ位置の別の行が既知 ID と
+  衝突し、サーバーに黙って捨てられていた。旧コードで失敗するテストを常設）。(b) `sensor.gate_silent` は同じトークン（名）の別の行が取りに来て
+  いれば沈黙扱いしない（compose の再作成で IP が変わる・トークン更新で永久に鳴っていた）、24 時間超の沈黙は撤去済みとして無視。
+  (c) `response.block_not_enforced` は `ingest.trust=low` のイベントを数えない（ingest だけのトークンで偽造できた）。(d) sweep は 24 時間以内の
+  アラートだけ（アップグレード直後に古い滞留を LLM へ流して予算を使い切らない）。(e) notify のロック類をイベントループごとに作り直す。
+  (f) docs/detection/ai-attacks.md に H4 の裏付け規則。
+- **既知の限界（未対応）**: copytruncate の検知はサイズ比較なので、次の読み取りまでにファイルが元の位置を超えて伸びると見逃す（従来から）。
+- **既定動作の変更**: (1) インストール済みで DB が空なら起動しない。(2) 通知はチャネルごと毎分 20 件まで（超過分はダイジェスト）。
+  (3) エージェントは再起動後に続きから読む（初回・別ファイルは従来どおり `log_start_at`）。(4) 重大度の上がったアラートが再トリアージ・再通知される。
+- **残り**: #160 の backup/restore CLI、#122 のディスクスプール、#117 の永続 outbox（承認依頼の再送）、#67 のライブ経路の優先度キューと
+  予算通知（#61）、#74 の最大統合期間、#155 の検知器自体の限定（ペイロードに付随する文章だけ）、#154 の critical 判定による block/rate_limit。
+- **チェック**: backend 2175 passed（SQLite）、DB を触る 310 件（respond・triage・notify・correlate）は PostgreSQL 16 でも passed、ruff・format 緑（コミット前に
+  format → check を必ず実行。第 5 弾で CI が整形漏れで落ちたため）、mypy 既知 4 件のみ、`check_wiki.py` OK。
 
 ## ADR-0007 / ADR-0008 の実装（2026-11-28、同じ PR JUCK-Kurohasu/TOKIWA#181）
 

@@ -23,7 +23,7 @@ from tokiwa.schemas.alerts import Alert, Incident
 from tokiwa.schemas.common import Severity
 from tokiwa.schemas.response import ResponseAction
 
-NotificationKind = Literal["alert", "incident", "action", "test"]
+NotificationKind = Literal["alert", "incident", "action", "test", "digest"]
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 # Bidi overrides / isolates and zero-width characters: they can make a target or a link read differently from
@@ -111,7 +111,14 @@ def render_alert(alert: Alert, settings: NotifySettings | None = None) -> Notifi
         text=_body(ja, en, s),
         severity=alert.severity,
         url=ui_link(f"/alerts/{alert.id}", s),
-        dedup_key=f"alert:{alert.source_ip}" if alert.source_ip else f"alert-fp:{alert.fingerprint}",
+        # Audit #117: the campaign (ADR-0008 C) when there is one, so rotating addresses does not reset the window.
+        dedup_key=(
+            f"alert:campaign:{alert.entities['campaign']}"
+            if (alert.entities or {}).get("campaign")
+            else f"alert:{alert.source_ip}"
+            if alert.source_ip
+            else f"alert-fp:{alert.fingerprint}"
+        ),
         fields={
             "severity": alert.severity.value,
             "source_ip": src,
@@ -270,6 +277,31 @@ def render_action_notice(
             "incident_id": incident_id,
             "alert_id": alert_id,
         },
+    )
+
+
+def render_digest(count: int, titles: list[str], settings: NotifySettings | None = None) -> Notification:
+    """Summary of the notifications a channel's rate limit held back (audit #117)."""
+    s = settings or get_settings().notify
+    shown = "\n".join(f"- {clean(t, 160)}" for t in titles[:10])
+    more = count - min(len(titles), 10)
+    tail_ja = f"\nほか {more} 件" if more > 0 else ""
+    tail_en = f"\n...and {more} more" if more > 0 else ""
+    return Notification(
+        kind="digest",
+        title=_title(
+            f"[TOKIWA] 通知 {count} 件をまとめました", f"[TOKIWA] {count} notifications summarised", s
+        ),
+        text=_body(
+            f"送信上限（notify.max_per_minute）を超えた通知をまとめています。詳細は画面で確認してください。\n{shown}{tail_ja}",
+            f"Notifications over notify.max_per_minute were held back; see the UI for details.\n{shown}{tail_en}",
+            s,
+        ),
+        severity=Severity.HIGH,
+        url=ui_link("/alerts", s),
+        dedup_key=None,
+        fields={"held_back": str(count)},
+        data={"held_back": count},
     )
 
 
