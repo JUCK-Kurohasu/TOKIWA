@@ -114,3 +114,23 @@ def test_env_example_is_clean_and_cli_exit_codes(tmp_path: Path) -> None:
     bad.write_text("TOKIWA_LLM_PROVIDER=mock\n")
     res = CliRunner().invoke(app, ["config", "check-env", str(bad)])
     assert res.exit_code == 1 and "TOKIWA_LLM_PROVIDER" in res.output
+
+
+def test_no_service_lists_an_image_default_without_a_value() -> None:
+    """The #110 regression for every service, not only the generated server block (Gate, lab, future services).
+
+    A value-less ``environment`` key (``NAME:`` / ``- NAME``) that .env does not set removes the image's ENV value
+    from the container; image defaults must be written with a ``${NAME:-default}`` fallback (or a fixed value).
+    """
+    import yaml
+
+    for path in (REPO / "deploy" / "compose.yaml", REPO / "lab" / "compose.yaml"):
+        services = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]
+        for name, service in services.items():
+            env = service.get("environment") or {}
+            if isinstance(env, list):
+                env = {
+                    item.split("=", 1)[0]: (item.split("=", 1)[1] if "=" in item else None) for item in env
+                }
+            bad = sorted(k for k, v in env.items() if k in IMAGE_DEFAULTS and v is None)
+            assert not bad, f"{path.relative_to(REPO)} service {name}: value-less image defaults {bad}"
