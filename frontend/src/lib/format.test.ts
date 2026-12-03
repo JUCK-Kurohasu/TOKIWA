@@ -3,6 +3,9 @@ import { formatClock, formatTick } from "@/components/common/numfmt";
 import { dateTimeTitle, formatDateTime, isoUtc } from "./format";
 import { getDisplayTz, storeDisplayTz, zoneName } from "./timezone";
 
+// Vitest runs in Node; the project does not depend on @types/node, so declare the one global this test touches.
+declare const process: { env: Record<string, string | undefined> };
+
 const ISO = "2026-11-11T00:43:09Z";
 
 describe("date/time display zone (#165)", () => {
