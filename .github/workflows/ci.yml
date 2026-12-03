@@ -154,7 +154,8 @@ jobs:
 
   secrets:
     # Committed secrets (audit #207, from #104): every commit of the history, not just the tree. Findings are
-    # printed redacted. A false positive goes into .gitleaks.toml as a narrow allowlist entry, never a rule removal.
+    # printed redacted. Test data that trips a rule is accepted per finding in .gitleaksignore (its fingerprint),
+    # never by a rule removal or a path allowlist.
     name: secret scan (gitleaks, full history)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -167,8 +168,8 @@ jobs:
         # Digest of the v8.30.1 multi-arch index, read from ghcr.io on 2026-12-03. safe.directory is given as
         # command-scope config (GIT_CONFIG_*), so the scan works whatever uid the image runs as.
         run: >-
-          docker run --rm -v "$PWD:/repo"
+          docker run --rm -v "$PWD:/repo" -w /repo
           -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo
           --entrypoint gitleaks
           ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
-          git --redact --verbose --no-banner /repo
+          git --redact --verbose --no-banner --gitleaks-ignore-path /repo/.gitleaksignore /repo
