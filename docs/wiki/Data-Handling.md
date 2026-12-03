@@ -45,7 +45,7 @@ TOKIWA が **何を受け取り、何を保存し、何を外部へ送り、ど�
 
 | 伏字になる | 伏字にならない（例） |
 |---|---|
-| 秘密鍵、JWT、主要サービスの API キー・トークンの形式（Anthropic・OpenAI・AWS・GitHub・Slack・Google）、`Bearer` / `Basic` 認証の値 | 氏名、電話番号、住所、生年月日 |
+| 秘密鍵、JWT、主要サービスの API キー・トークンの形式（Anthropic・OpenAI・AWS・GitHub・Slack・Google、TOKIWA 自身の `tkw_...`）、`Bearer` / `Basic` 認証の値 | 氏名、電話番号、住所、生年月日 |
 | `password=`・`token=`・`secret=`・`api_key=`・`auth=`・`session=` などに続く 3 文字以上の値 | ログイン ID（`username=` などの値）、2 文字以下のパスワード |
 | URL に埋め込んだ認証情報（`https://user:pass@...`） | URL エンコードされたメールアドレス（`%40` を含むもの） |
 | Luhn 検査を通るカード番号 | IPv6 アドレス（`mask_ips` は IPv4 だけが対象） |

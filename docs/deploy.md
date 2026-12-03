@@ -119,6 +119,8 @@ docker run --rm --network <lab-net> -e TOKIWA_HEALTHCHECK_URL=none tokiwa:local 
   コパイロット（LLM）に流れ得る。`--token-file`（Gate のみ。変更時に読み直す）か環境変数 `TOKIWA_GATE__INGEST_TOKEN` /
   `TOKIWA_AGENT__INGEST_TOKEN`（compose は `.env`、単体は `--env-file`）を使う。環境変数も `docker inspect` には見えるが、
   そこが見える人は Docker の管理者（実質 root）に限られる。`tokiwa gate run --token` は警告を出す。
+  なお、ホストセンサーは TOKIWA 自身のプロセスの引数を送らず（サブコマンドだけ）、`redact_text` は `tkw_...` 形式の値を
+  ログ行・イベント本文・LLM への入力で伏字にする（#214）。それでも `ps` には見えるので、引数で渡さないのが原則。
 - `gate` / `agent` / `sim` サブコマンドは各モジュール（gate / sensors / lab-eval）が提供する。オプション名・
   Gate の `/__tokiwa/health` はタスク仕様に基づく記述。TODO(verify): 各モジュールのマージ後に実機確認。
 - agent は他ユーザーのプロセス情報を読むのに root 相当の権限が要る場合がある（イメージは非 root）。

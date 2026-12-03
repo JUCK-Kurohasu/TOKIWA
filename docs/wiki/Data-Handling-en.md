@@ -45,7 +45,7 @@ Redacted values are replaced with `[REDACTED:<type>]`.
 
 | Redacted | Not redacted (examples) |
 |---|---|
-| Private keys, JWTs, API key / token formats of major services (Anthropic, OpenAI, AWS, GitHub, Slack, Google), `Bearer` / `Basic` credentials | Names, phone numbers, addresses, dates of birth |
+| Private keys, JWTs, API key / token formats of major services (Anthropic, OpenAI, AWS, GitHub, Slack, Google, and TOKIWA's own `tkw_...`), `Bearer` / `Basic` credentials | Names, phone numbers, addresses, dates of birth |
 | Values of 3 or more characters following `password=`, `token=`, `secret=`, `api_key=`, `auth=`, `session=` and similar | Login IDs (values of `username=` and similar), passwords of 2 characters or fewer |
 | Credentials embedded in URLs (`https://user:pass@...`) | URL-encoded email addresses (containing `%40`) |
 | Card numbers that pass the Luhn check | IPv6 addresses (`mask_ips` only covers IPv4) |

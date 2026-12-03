@@ -157,6 +157,8 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   credentials in URLs). Program names, option names and paths are kept. Passwords passed as positional arguments and the like
   may not be masked, so on hosts that put secrets in argv we recommend `TOKIWA_AGENT__SEND_CMDLINE=false` (sends only name,
   executable and user). Honeytokens passed as arguments are masked too and are not matched by deception.
+  TOKIWA's own processes (`tokiwa gate` / `agent` / `serve`, `python -m tokiwa`) are sent without any arguments, only the
+  subcommand, e.g. `tokiwa gate run [arguments withheld]`, so an API token in their argv never reaches the DB, UI or LLM (#214).
 - **Limit on new connections**: when one cycle has more new connections than `agent.max_connections_per_cycle` (default 1000),
   established, outbound and process-owned connections are sent first and the rest are carried over to the next cycle (not dropped).
   The overflow shows in the port snapshot label `connections_truncated` and the detection `sensor.connections_truncated`

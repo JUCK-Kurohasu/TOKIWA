@@ -45,7 +45,7 @@
 
 | 会被遮盖 | 不会被遮盖（示例） |
 |---|---|
-| 私钥、JWT、主要服务的 API 密钥 / 令牌格式（Anthropic、OpenAI、AWS、GitHub、Slack、Google）、`Bearer` / `Basic` 认证的值 | 姓名、电话号码、住址、出生日期 |
+| 私钥、JWT、主要服务的 API 密钥 / 令牌格式（Anthropic、OpenAI、AWS、GitHub、Slack、Google，以及 TOKIWA 自身的 `tkw_...`）、`Bearer` / `Basic` 认证的值 | 姓名、电话号码、住址、出生日期 |
 | 紧跟在 `password=`、`token=`、`secret=`、`api_key=`、`auth=`、`session=` 等之后的 3 个字符以上的值 | 登录 ID（`username=` 等的值）、2 个字符以下的密码 |
 | 嵌入 URL 的凭据（`https://user:pass@...`） | 经 URL 编码的电子邮件地址（包含 `%40`） |
 | 通过 Luhn 校验的卡号 | IPv6 地址（`mask_ips` 只针对 IPv4） |

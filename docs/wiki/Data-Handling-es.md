@@ -45,7 +45,7 @@ Los valores enmascarados se sustituyen por `[REDACTED:<tipo>]`.
 
 | Se enmascara | No se enmascara (ejemplos) |
 |---|---|
-| Claves privadas, JWT, formatos de claves de API / tokens de servicios principales (Anthropic, OpenAI, AWS, GitHub, Slack, Google), credenciales `Bearer` / `Basic` | Nombres, números de teléfono, direcciones postales, fechas de nacimiento |
+| Claves privadas, JWT, formatos de claves de API / tokens de servicios principales (Anthropic, OpenAI, AWS, GitHub, Slack, Google y los `tkw_...` del propio TOKIWA), credenciales `Bearer` / `Basic` | Nombres, números de teléfono, direcciones postales, fechas de nacimiento |
 | Valores de 3 o más caracteres que siguen a `password=`, `token=`, `secret=`, `api_key=`, `auth=`, `session=` y similares | ID de inicio de sesión (valores de `username=` y similares), contraseñas de 2 caracteres o menos |
 | Credenciales incrustadas en URL (`https://user:pass@...`) | Direcciones de correo codificadas en URL (que contienen `%40`) |
 | Números de tarjeta que superan la comprobación de Luhn | Direcciones IPv6 (`mask_ips` solo cubre IPv4) |

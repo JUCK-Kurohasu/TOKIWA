@@ -150,6 +150,8 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   `mysql -pX`・`redis-cli -a X`・`sshpass -p X`・`curl -u user:X`・`smbclient -U user%X` 等常见工具的选项、`*_KEY=X` 等环境变量赋值、
   URL 中的凭据）。程序名、选项名和路径会保留。作为位置参数传入的密码等可能不会被遮盖，因此在把机密放进参数的主机上，建议设置
   `TOKIWA_AGENT__SEND_CMDLINE=false`（只发送名称、可执行文件和用户）。作为参数传入的蜜罐令牌也会被遮盖，不会参与欺骗匹配。
+  TOKIWA 自身的进程（`tokiwa gate` / `agent` / `serve`、`python -m tokiwa`）不发送任何参数，只发送子命令，例如
+  `tokiwa gate run [arguments withheld]`，这样即使参数里有 API 令牌也不会到达 DB、UI 或 LLM（#214）。
 - **新连接上限**：一个周期内的新连接超过 `agent.max_connections_per_cycle`（默认 1000）时，优先发送已建立、出站、进程可知的连接，
   其余不丢弃而是顺延到下一个周期。超出情况可通过端口快照的标签 `connections_truncated` 和检测 `sensor.connections_truncated`（中）
   得知（用于对抗用大量伪连接掩盖 C2 的手法）。

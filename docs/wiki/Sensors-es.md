@@ -158,6 +158,9 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   posicionales y similares pueden no enmascararse, por lo que en hosts que ponen secretos en argv recomendamos
   `TOKIWA_AGENT__SEND_CMDLINE=false` (envía solo nombre, ejecutable y usuario). Los honeytokens pasados como argumentos también se
   enmascaran y no los compara el engaño.
+  Los procesos del propio TOKIWA (`tokiwa gate` / `agent` / `serve`, `python -m tokiwa`) se envían sin ningún argumento, solo con
+  el subcomando, p. ej. `tokiwa gate run [arguments withheld]`, para que un token de API en su argv no llegue a la BD, la UI ni el
+  LLM (#214).
 - **Límite de conexiones nuevas**: cuando un ciclo tiene más conexiones nuevas que `agent.max_connections_per_cycle` (1000 por
   defecto), se envían primero las establecidas, salientes y con proceso conocido, y el resto pasa al ciclo siguiente (no se descarta).
   El exceso se ve en la etiqueta `connections_truncated` de la instantánea de puertos y en la detección `sensor.connections_truncated`
