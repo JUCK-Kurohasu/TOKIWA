@@ -110,7 +110,15 @@ for name in POSTGRES_PASSWORD TOKIWA_GATE__INGEST_TOKEN COMPOSE_PROJECT_NAME; do
 		fail "$name from .env reached the server (audit #110)"
 	fi
 done
-[ "$(in_server printenv TOKIWA_ENV)" = "prod" ] || fail "the image default TOKIWA_ENV was lost"
+# Every TOKIWA_* default of the image survives the allowlist. A value-less `environment` key whose variable is not
+# in .env removes the image's value: that put the DB and keys under /data/data and dropped the UI and the bundled
+# Sigma rules (regression of #110). Compared with the image itself, so a new ENV line is covered too.
+defaults="$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE" | grep '^TOKIWA_' || true)"
+[ -n "$defaults" ] || fail "no TOKIWA_* ENV in $IMAGE"
+while IFS='=' read -r name value; do
+	[ "$(in_server printenv "$name" || true)" = "$value" ] || fail "the image default $name=$value was lost"
+done <<<"$defaults"
+curl -fsS http://127.0.0.1:18788/ | grep -qi '<!doctype html' || fail "the UI is not served at /"
 # Opt-in resource limit from .env (#207): applied to the container, and it is not a server setting.
 [ "$(docker inspect -f '{{.HostConfig.Memory}}' "$("${COMPOSE[@]}" ps -q tokiwa)")" = "1073741824" ] ||
 	fail "TOKIWA_MEM_LIMIT=1g was not applied"
@@ -136,7 +144,7 @@ set -e
 if [ "$rc" != "1" ] || ! grep -q "TOKIWA_LLM_PROVIDER" <<<"$out"; then
 	fail "config check-env did not report the typo (rc=$rc): $out"
 fi
-echo "ok: allowlisted environment, healthy, schema current, DB mode 600, db upgrade and check-env run in the image"
+echo "ok: allowlisted environment, image defaults kept, UI served, healthy, schema current, DB mode 600, db upgrade and check-env run in the image"
 stop_project
 
 # --------------------------------------------------------------------------------------------- 2. deploy, postgres

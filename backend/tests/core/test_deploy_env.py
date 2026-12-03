@@ -72,6 +72,27 @@ def test_check_env_reports_typos_and_names_the_server_never_gets() -> None:
     assert "Gate" in findings["TOKIWA_GATE__INGEST_TOKEN"]
 
 
+def test_every_image_env_default_survives_the_allowlist() -> None:
+    # A value-less `NAME:` whose variable is not in .env is null and removes the image's ENV value. Every TOKIWA_*
+    # the Dockerfile sets must therefore be rendered with its default (regression of #110: DB / keys under
+    # /data/data, no UI, no bundled Sigma rules).
+    import re
+    import shlex
+
+    text = (REPO / "deploy" / "Dockerfile").read_text(encoding="utf-8")
+    env_blocks = re.findall(r"^ENV ((?:.*\\\n)*.*)$", text, flags=re.M)
+    image: dict[str, str] = {}
+    for block in env_blocks:
+        for token in shlex.split(block.replace("\\\n", " ")):
+            name, _, value = token.partition("=")
+            if name.startswith("TOKIWA_"):
+                image[name] = value
+    assert image == IMAGE_DEFAULTS
+    compose = (REPO / "deploy" / "compose.yaml").read_text(encoding="utf-8")
+    for name, value in image.items():
+        assert f"{name}: '${{{name}:-{value}}}'" in compose, name
+
+
 def test_compose_interpolation_variables_are_not_reported_as_typos() -> None:
     # A new ${VAR} in deploy/compose.yaml must be registered (deploy_env.COMPOSE_ONLY and
     # config_diagnostics.OPERATIONAL_ENV_VARS), otherwise `tokiwa config check-env .env` calls it a typo.
