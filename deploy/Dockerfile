@@ -76,8 +76,10 @@ LABEL org.opencontainers.image.title="TOKIWA" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${TOKIWA_VERSION}"
 
-RUN groupadd --system --gid "${TOKIWA_GID}" tokiwa \
-    && useradd --system --uid "${TOKIWA_UID}" --gid tokiwa --home-dir /data --no-create-home \
+# No --system: the fixed uid/gid 10001 is above SYS_UID_MAX (999), which made useradd warn on every build (audit #82).
+# --no-log-init keeps lastlog / faillog from growing a sparse file sized by the uid.
+RUN groupadd --gid "${TOKIWA_GID}" tokiwa \
+    && useradd --uid "${TOKIWA_UID}" --gid tokiwa --home-dir /data --no-create-home --no-log-init \
        --shell /usr/sbin/nologin tokiwa \
     && mkdir -p /data /etc/tokiwa \
     && chown tokiwa:tokiwa /data \

@@ -404,7 +404,9 @@ tokiwa.example.internal {
   ビルド内容は変わらない）。digest はマルチアーキのインデックス（manifest list）のもの。postgres（`deploy/compose.yaml`）・
   ラボの nginx / victim・CI のツールイメージ（actionlint / hadolint / shellcheck）も同様。
 - レジストリミラー: `--build-arg PYTHON_IMAGE=mirror.gcr.io/library/python:3.12.15-slim-trixie` など（digest を外すか、
-  ミラーから取得して確かめた digest を付ける）。
+  ミラーから取得して確かめた digest を付ける）。ラボ（`lab/compose.yaml`）は環境変数 `NODE_IMAGE` / `PYTHON_IMAGE` /
+  `UV_IMAGE`（または `lab/.env`）を設定したときだけビルド引数として渡し、`PYTHON_IMAGE` は victim にも使う（監査 #82。
+  未設定なら各 Dockerfile の固定値）。
 - TLS インスペクションのあるプロキシ配下: 自社 CA を信頼させたベースイメージを用意し（`update-ca-certificates` +
   `UV_SYSTEM_CERTS=1`、node は `NODE_EXTRA_CA_CERTS`）、`NODE_IMAGE` / `PYTHON_IMAGE` で差し替える。
 - ビルドコンテキストはリポジトリ直下。除外は `deploy/Dockerfile.dockerignore`（`.env`・`data/`・`node_modules`・`.venv` 等）。
