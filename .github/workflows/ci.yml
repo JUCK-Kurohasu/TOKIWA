@@ -79,7 +79,7 @@ jobs:
   docker:
     name: docker image (build + smoke test)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,6 +97,10 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Smoke test
         run: scripts/docker-smoke.sh tokiwa:ci
+      # The Compose stacks with this image: deploy (SQLite, PostgreSQL) and the lab with the agent profile. Checks
+      # the server's environment allowlist, the hardened postgres / nginx and the app DB role (#105 #109 #110).
+      - name: Compose smoke test
+        run: scripts/compose-smoke.sh tokiwa:ci
 
   infra-lint:
     name: infra lint (actionlint, hadolint, shellcheck)

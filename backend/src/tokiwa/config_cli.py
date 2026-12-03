@@ -161,3 +161,33 @@ def show(
             typer.echo("# no problems found")
     if check and issues:
         raise typer.Exit(1)
+
+
+@app.command("server-env")
+def server_env() -> None:
+    """Print the server's environment allowlist for deploy/compose.yaml (audit #110)."""
+    from tokiwa.deploy_env import compose_block
+
+    typer.echo(compose_block())
+
+
+@app.command("check-env")
+def check_env(
+    path: Path = typer.Argument(Path(".env"), help="The .env file used with deploy/compose.yaml"),
+) -> None:
+    """Report names in a .env that the server would not see: typos, and variables not passed to the container.
+
+    deploy/compose.yaml passes the server only the variables it reads (audit #110), so a misspelt name in .env
+    never reaches the server's own startup warning. Exit code 1 when something is reported.
+    """
+    from tokiwa.deploy_env import check_env_file
+
+    if not path.is_file():
+        typer.echo(f"error: {path} not found", err=True)
+        raise typer.Exit(2)
+    findings = check_env_file(path)
+    for f in findings:
+        typer.echo(f"{path}: {f}")
+    if findings:
+        raise typer.Exit(1)
+    typer.echo(f"{path}: ok")

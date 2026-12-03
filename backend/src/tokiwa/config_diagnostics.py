@@ -58,6 +58,9 @@ OPERATIONAL_ENV_VARS: frozenset[str] = frozenset(
         "TOKIWA_PORT",
         "TOKIWA_GATE_BIND",
         "TOKIWA_GATE_PORT",
+        "TOKIWA_DB_APP_USER",  # deploy/compose.yaml postgres service -> deploy/postgres-init (audit #110)
+        "TOKIWA_DB_APP_PASSWORD",
+        "TOKIWA_DB_APP_PASSWORD_FILE",
         "TOKIWA_BACKEND",  # scripts/dev.sh, frontend/vite.config.ts
         "TOKIWA_BACKEND_PORT",
         "TOKIWA_FRONTEND_PORT",
