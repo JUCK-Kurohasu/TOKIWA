@@ -3,7 +3,8 @@ import { api } from "@/api/client";
 
 export type AuthStatus = {
   setup_required: boolean;
-  version?: string;
+  /** Always null since #232: the public endpoint does not reveal the version (signed-in users: GET /health). */
+  version?: string | null;
   /** Setup needs the one-time code from the server log / data_dir/setup-code. */
   setup_code_required?: boolean;
 };

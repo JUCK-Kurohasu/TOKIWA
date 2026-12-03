@@ -86,7 +86,7 @@ deception:
 | `log_level` | `INFO` | Nivel de log |
 | `server.host` / `server.port` | `0.0.0.0` / `8788` | Dirección y puerto de escucha |
 | `server.base_url` | `http://localhost:8788` | URL que abren los usuarios (enlaces de las notificaciones, etc.) |
-| `server.cors_origins` | `["http://localhost:5173"]` | Solo si la interfaz se sirve desde otro origen |
+| `server.cors_origins` | `["http://localhost:5173"]` | Solo si la interfaz se sirve desde otro origen. No se usan cookies, así que el modo credentials está desactivado (el JWT va en la cabecera Authorization; #232) |
 | `server.static_dir` | Ninguno | Interfaz compilada (`frontend/dist`). Si se indica, se sirve en `/` |
 | `server.data_dir` | `./data` | Ubicación de los datos (clave de firma, etc.) |
 | `server.secret_key` | Generada automáticamente | Clave de firma del inicio de sesión (JWT), de al menos 32 caracteres. Si no se define o está vacía, se genera y se guarda en `data_dir/secret.key` (permisos 0600) |

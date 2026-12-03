@@ -82,7 +82,7 @@ deception:
 | `log_level` | `INFO` | 日志级别 |
 | `server.host` / `server.port` | `0.0.0.0` / `8788` | 监听 |
 | `server.base_url` | `http://localhost:8788` | 用户访问的 URL（用于通知中的链接等） |
-| `server.cors_origins` | `["http://localhost:5173"]` | 仅在从其他源提供 UI 时需要 |
+| `server.cors_origins` | `["http://localhost:5173"]` | 仅在从其他源提供 UI 时需要。不使用 Cookie，因此 credentials 模式关闭（JWT 放在 Authorization 头中。#232） |
 | `server.static_dir` | 无 | 已构建的 UI（`frontend/dist`）。指定后在 `/` 下提供 |
 | `server.data_dir` | `./data` | 数据的保存位置（签名密钥等） |
 | `server.secret_key` | 自动生成 | 登录（JWT）的签名密钥（至少 32 个字符）。未设置或为空时生成并保存到 `data_dir/secret.key`（权限 0600） |

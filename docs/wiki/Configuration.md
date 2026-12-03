@@ -84,7 +84,7 @@ deception:
 | `log_level` | `INFO` | ログレベル |
 | `server.host` / `server.port` | `0.0.0.0` / `8788` | 待ち受け |
 | `server.base_url` | `http://localhost:8788` | 利用者が開く URL（通知のリンクなど） |
-| `server.cors_origins` | `["http://localhost:5173"]` | UI を別オリジンから配信する場合のみ |
+| `server.cors_origins` | `["http://localhost:5173"]` | UI を別オリジンから配信する場合のみ。Cookie は使わないので credentials モードは無効（JWT は Authorization ヘッダ。#232） |
 | `server.static_dir` | なし | ビルド済み UI（`frontend/dist`）。指定すると `/` で配信 |
 | `server.data_dir` | `./data` | データの保存先（署名鍵など） |
 | `server.secret_key` | 自動生成 | ログイン（JWT）の署名鍵（32 文字以上）。未設定・空なら `data_dir/secret.key`（権限 0600）に生成・保存 |

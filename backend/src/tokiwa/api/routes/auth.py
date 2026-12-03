@@ -8,7 +8,6 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from tokiwa import __version__
 from tokiwa.api.deps import CurrentUser, DbSession
 from tokiwa.audit import record_audit
 from tokiwa.auth import throttle
@@ -81,7 +80,6 @@ async def auth_status(session: DbSession) -> AuthStatus:
     required = not await setup_completed(session)
     return AuthStatus(
         setup_required=required,
-        version=__version__,
         setup_code_required=required and get_settings().auth.setup_code_required,
     )
 

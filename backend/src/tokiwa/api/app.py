@@ -144,7 +144,9 @@ def create_app(*, run_jobs: bool = True, init_db: bool = True) -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.server.cors_origins,
-        allow_credentials=True,
+        # The UI sends its JWT in the Authorization header (SSE: a one-time ?ticket=), never as a cookie, so
+        # cross-origin requests need no credentials mode; it would only matter if a cookie were ever added (#232).
+        allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
     )

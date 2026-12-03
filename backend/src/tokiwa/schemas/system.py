@@ -47,7 +47,9 @@ class TokenResponse(BaseModel):
 
 class AuthStatus(BaseModel):
     setup_required: bool
-    version: str
+    # Always None since #232 (audit #93): this endpoint is public and a version string lets a scanner match known
+    # vulnerabilities. Kept for compatibility; signed-in users get the version from /health.
+    version: str | None = None
     # True while setup is pending and POST /auth/setup needs the one-time code from the server log.
     setup_code_required: bool = False
 

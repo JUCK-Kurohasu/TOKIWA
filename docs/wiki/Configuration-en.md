@@ -85,7 +85,7 @@ deception:
 | `log_level` | `INFO` | Log level |
 | `server.host` / `server.port` | `0.0.0.0` / `8788` | Listen address |
 | `server.base_url` | `http://localhost:8788` | URL that users open (used for links in notifications and so on) |
-| `server.cors_origins` | `["http://localhost:5173"]` | Only when the UI is served from a different origin |
+| `server.cors_origins` | `["http://localhost:5173"]` | Only when the UI is served from a different origin. No cookies are used, so the credentials mode is off (the JWT goes in the Authorization header; #232) |
 | `server.static_dir` | None | Built UI (`frontend/dist`). When set, it is served at `/` |
 | `server.data_dir` | `./data` | Where data is stored (signing key, and so on) |
 | `server.secret_key` | Auto-generated | Signing key for logins (JWT), at least 32 characters. If unset or empty, it is generated and saved to `data_dir/secret.key` (mode 0600) |
