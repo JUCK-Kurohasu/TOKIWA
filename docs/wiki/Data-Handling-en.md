@@ -146,6 +146,7 @@ export TOKIWA_COPILOT__ENABLED=false           # turn off the Copilot
 
 - Event bodies, queries and headers are not included. However, alert titles and descriptions can contain fragments of attacker-controlled strings, such as paths and parameter names.
 - Incident summaries and action reasons can be text written by the LLM during triage. Because the LLM may write personal items from the evidence, they are not included by default (`notify.include_summary=true` includes them; how often this happens with a real LLM is unverified).
+  When included, they are labelled "AI summary (unverified)" (when an LLM answered; "Generated summary (unverified)" for a rule verdict) / "Reason (AI, unverified)", and URLs in them (`https://...`, `www....`) are replaced with `[URL removed]` for every destination, webhooks included (#229).
 - With `notify.include_source_ip=false`, source IPs and IP / CIDR action targets are shown as `(hidden)` (and removed from the webhook `data`).
 - In Slack, Discord and email, URLs in the text are made non-clickable (`hxxps://`) and Discord formatting (links, emphasis) is disabled.
 

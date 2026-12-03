@@ -201,7 +201,7 @@ deception:
 | `notify.language` | `both` | 通知的语言 |
 | `notify.dedup_minutes` | 10 | 抑制相同通知的时间 |
 | `notify.max_per_minute` / `notify.max_concurrent_sends` | 20 / 4 | 每个渠道每分钟告警／安全事件通知的上限（超出部分在 1 分钟后汇总为一条摘要发送；审批请求不受限；0 表示不限制）与并发发送数 |
-| `notify.include_summary` | false | 在通知中包含 LLM 写的文字（安全事件摘要、处置理由） |
+| `notify.include_summary` | false | 在通知中包含 LLM 写的文字（安全事件摘要、处置理由），带“未验证”标注并去除 URL（#229） |
 | `notify.include_source_ip` | true | 在通知中包含来源 IP 和 IP / CIDR 处置目标（false 时显示 `(hidden)`） |
 | `notify.allowed_hosts` / `notify.block_private_destinations` | `[]` / true | 发送目标的限制（SSRF 防护） |
 | `notify.smtp_password_envs` | `[]` | 邮件 `password_env` 可额外使用的环境变量名（默认可用 `TOKIWA_NOTIFY_SMTP_*` / `TOKIWA_SMTP_PASSWORD*`） |

@@ -8,6 +8,10 @@ Audit #128 / #168: free text written by the LLM (incident summary, proposal ``re
 ``notify.include_summary`` (it is steerable through the telemetry and may quote personal data from the
 evidence into a third-party chat service); ``notify.include_source_ip=false`` hides IP addresses (source IPs and
 IP / CIDR action targets). Approval requests then carry only structured fields and the UI link.
+
+Issue #229 (from audit #62): when that text is included, it is labelled as unverified ("AI 要約（未検証）" when the
+triage record shows an LLM answered) and its URLs are removed for every channel, the webhook included. A summary
+has no reason to link anywhere; TOKIWA's own link is :attr:`Notification.url`.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from pydantic import BaseModel, Field
 from tokiwa.config import NotifySettings, get_settings
 from tokiwa.schemas.alerts import Alert, Incident
 from tokiwa.schemas.common import Severity
-from tokiwa.schemas.response import ResponseAction
+from tokiwa.schemas.response import ActionProposer, ResponseAction
 
 NotificationKind = Literal["alert", "incident", "action", "test", "digest"]
 
@@ -49,6 +53,35 @@ def clean(value: object, limit: int = 300) -> str:
     """Single-line-safe display text: no control chars (keeps \\n) or invisible ones, length-capped."""
     s = _INVISIBLE.sub("", _CONTROL.sub(" ", str(value)))
     return s if len(s) <= limit else s[: limit - 1] + "…"
+
+
+# scheme://... (also an already defanged hxxps://) and www.-addresses, up to the first character that cannot be in a
+# URL (RFC 3986), so the label of a Slack <url|label> / Markdown [label](url) and Japanese text right after it stay.
+# ASCII lookbehind, not \b: Python counts Japanese letters as word characters ("詳細はhttps://...").
+_URL = re.compile(
+    r"(?i)(?:(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://|(?<![a-z0-9.-])www\.)[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*"
+)
+URL_REMOVED = "[URL removed]"
+
+
+def free_text(value: object, limit: int) -> str:
+    """Free text written by the LLM (or a rule from untrusted input) for a notification: no URLs, then :func:`clean`."""
+    return clean(_URL.sub(URL_REMOVED, str(value)), limit)
+
+
+def _summary_labels(incident: Incident) -> tuple[str, str]:
+    """``AI 要約（未検証）`` when an LLM wrote the triage verdict, else a neutral "unverified" label (rule fallback).
+
+    Records stored before ``provider`` existed count as LLM-written unless their tier is ``rules`` (the cautious
+    reading: the label then claims less trust, never more).
+    """
+    record = incident.triage
+    if record is not None and (
+        (record.provider is not None and record.provider != "mock")
+        or (record.provider is None and record.tier != "rules")
+    ):
+        return "AI 要約（未検証）", "AI summary (unverified)"
+    return "自動生成の要約（未検証）", "Generated summary (unverified)"
 
 
 def _is_ip(value: str) -> bool:
@@ -157,7 +190,7 @@ def render_incident(
     else:
         head_ja = f"インシデントの重大度が上昇（{previous.value} → {incident.severity.value}）"
         head_en = f"Incident severity raised ({previous.value} -> {incident.severity.value})"
-    summary = clean(incident.summary, 600) if s.include_summary else ""
+    summary = free_text(incident.summary, 600) if s.include_summary else ""
     ja = (
         f"{head_ja}: {title}\n送信元: {ips} / アクター: {incident.actor_type.value} / AI スコア: {ai}"
         f" / アラート数: {incident.alert_count}"
@@ -167,8 +200,9 @@ def render_incident(
         f" / Alerts: {incident.alert_count}"
     )
     if summary:
-        ja += f"\n{summary}"
-        en += f"\n{summary}"
+        label_ja, label_en = _summary_labels(incident)
+        ja += f"\n{label_ja}: {summary}"
+        en += f"\n{label_en}: {summary}"
     return Notification(
         kind="incident",
         title=_title(f"[TOKIWA] インシデント: {title}", f"[TOKIWA] Incident: {title}", s),
@@ -207,7 +241,7 @@ def render_action(
     target = clean(_target(action.target, s), 120)
     ttl = f"{action.ttl_minutes} min" if action.ttl_minutes else "-"
     # The reason is usually LLM-written (steerable through telemetry): only with notify.include_summary.
-    reason = clean(action.reason, 500) if s.include_summary else ""
+    reason = free_text(action.reason, 500) if s.include_summary else ""
     if pending:
         ja = f"対処の承認依頼: {t} → {target}（TTL {ttl}, 提案元 {action.proposed_by.value}）\n承認するまで実行されません。"
         en = f"Approval required: {t} -> {target} (TTL {ttl}, proposed by {action.proposed_by.value})\nNothing runs until a human approves."
@@ -217,8 +251,9 @@ def render_action(
         en = f"Action auto-approved by policy: {t} -> {target} (TTL {ttl}, status {action.status.value})"
         title = _title(f"[TOKIWA] 自動承認: {t} {target}", f"[TOKIWA] Auto-approved: {t} {target}", s)
     if reason:
-        ja += f"\n理由: {reason}"
-        en += f"\nReason: {reason}"
+        by_llm = action.proposed_by == ActionProposer.LLM
+        ja += f"\n{'理由（AI・未検証）' if by_llm else '理由'}: {reason}"
+        en += f"\n{'Reason (AI, unverified)' if by_llm else 'Reason'}: {reason}"
     return Notification(
         kind="action",
         title=title,

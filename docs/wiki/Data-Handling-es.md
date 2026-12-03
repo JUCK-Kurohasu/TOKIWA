@@ -147,6 +147,7 @@ export TOKIWA_COPILOT__ENABLED=false           # desactivar el Copilot
 
 - No se incluyen los cuerpos, consultas ni encabezados de los eventos. Sin embargo, los títulos y descripciones de las alertas pueden contener fragmentos de cadenas controladas por el atacante, como rutas y nombres de parámetros.
 - Los resúmenes de incidentes y los motivos de las acciones pueden ser texto escrito por el LLM durante el triaje. Como el LLM puede escribir datos personales de la evidencia, no se incluyen por defecto (`notify.include_summary=true` los incluye; con qué frecuencia ocurre con un LLM real no está verificado).
+  Cuando se incluyen, se etiquetan como "AI summary (unverified)" (si respondió un LLM; "Generated summary (unverified)" para un veredicto de reglas) / "Reason (AI, unverified)", y sus URL (`https://...`, `www....`) se sustituyen por `[URL removed]` en todos los destinos, webhooks incluidos (#229).
 - Con `notify.include_source_ip=false`, las IP de origen y los objetivos IP / CIDR de las acciones se muestran como `(hidden)` (y se quitan de `data` del webhook).
 - En Slack, Discord y correo, las URL del texto dejan de ser enlaces (`hxxps://`) y se desactiva el formato de Discord (enlaces, énfasis).
 

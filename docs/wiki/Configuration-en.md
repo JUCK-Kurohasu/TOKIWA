@@ -204,7 +204,7 @@ See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-I
 | `notify.language` | `both` | Notification language |
 | `notify.dedup_minutes` | 10 | Period during which identical notifications are suppressed |
 | `notify.max_per_minute` / `notify.max_concurrent_sends` | 20 / 4 | Per channel, alert / incident messages per minute (the rest is sent as one digest a minute later; approval requests are exempt; 0 = no limit) and concurrent sends |
-| `notify.include_summary` | false | Include text written by the LLM (incident summaries, action reasons) in notifications |
+| `notify.include_summary` | false | Include text written by the LLM (incident summaries, action reasons) in notifications, labelled as unverified and without URLs (#229) |
 | `notify.include_source_ip` | true | Include source IPs and IP / CIDR action targets in notifications (false shows `(hidden)`) |
 | `notify.allowed_hosts` / `notify.block_private_destinations` | `[]` / true | Destination restrictions (SSRF protection) |
 | `notify.smtp_password_envs` | `[]` | Extra environment variable names allowed as an email `password_env` (`TOKIWA_NOTIFY_SMTP_*` / `TOKIWA_SMTP_PASSWORD*` are allowed by default) |

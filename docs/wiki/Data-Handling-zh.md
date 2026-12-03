@@ -145,6 +145,7 @@ export TOKIWA_COPILOT__ENABLED=false           # 停用 Copilot
 
 - 不包含事件的请求体、查询和请求头。但告警的标题和说明中可能含有路径、参数名等攻击者可控字符串的片段。
 - 安全事件的摘要和处置的理由可能是 LLM 在分诊时写的文字。由于 LLM 可能写入证据中的个人信息，默认不包含在通知中（`notify.include_summary=true` 时包含；真实 LLM 中发生的频率未确认）。
+  包含时会明确标注为“AI 要約（未検証）/ AI summary (unverified)”（由 LLM 作答时；规则判定则为“自動生成の要約（未検証）/ Generated summary (unverified)”）或“理由（AI・未検証）/ Reason (AI, unverified)”，其中的 URL（`https://...`、`www....`）会被替换为 `[URL removed]`（包括 Webhook 在内的所有发送目标。#229）。
 - 设置 `notify.include_source_ip=false` 后，来源 IP 和 IP / CIDR 处置目标显示为 `(hidden)`（也会从 Webhook 的 `data` 中移除）。
 - 在 Slack、Discord 和邮件中，正文里的 URL 会改为不可点击的形式（`hxxps://`），Discord 的格式（链接、强调）会被禁用。
 
