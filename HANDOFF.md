@@ -3,13 +3,13 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-03（監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理・開けたままだった 7 件（PR JUCK-Kurohasu/TOKIWA#241）は main にマージ済み。続く「簡単な Issue の片付け」はブランチ `claude/nifty-hypatia-w9l629`・ドラフト PR（下の節））
+最終更新: 2026-12-03（監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理・開けたままだった 7 件（PR JUCK-Kurohasu/TOKIWA#241）は main にマージ済み。続く「簡単な Issue の片付け」はブランチ `claude/nifty-hypatia-w9l629`・ドラフト PR JUCK-Kurohasu/TOKIWA#242（下の節））
 状態: **第 1 波はすべて main にマージ済み**（PR #1〜#5、main = `db9f012` 以降）。GitHub Actions の CI 全ジョブ緑。
 **第 2 波は未着手**（仕様は `docs/tasks/wave2-*.md` に作成済み）。次のセッションは §0 から始める。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
 
-## 簡単な Issue の片付け（2026-12-03、ブランチ `claude/nifty-hypatia-w9l629`、ドラフト PR）— #111 #82 #207 #113 #214 #229 #232 #206
+## 簡単な Issue の片付け（2026-12-03、ブランチ `claude/nifty-hypatia-w9l629`、ドラフト PR JUCK-Kurohasu/TOKIWA#242）— #111 #82 #207 #113 #214 #229 #232 #206
 
 - **重要: #110（PR #241）の退行を見つけて直した**。deploy compose のサーバーの許可リストは値なしのキー（`NAME:`）で、`.env` に無い変数は
   `null` になり、Compose は**イメージの ENV を消す**。`TOKIWA_ENV` / `TOKIWA_CONFIG` 以外のイメージ既定値が消え、`deploy/compose.yaml` で起動すると
