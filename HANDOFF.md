@@ -3,11 +3,46 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-03（監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理は main にマージ済み（PR #179〜#182・#205・#240）。開けたままだった 7 件の実装はブランチ `claude/nifty-hypatia-w9l629`・PR JUCK-Kurohasu/TOKIWA#241（ドラフト））
+最終更新: 2026-12-03（監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理・開けたままだった 7 件（PR JUCK-Kurohasu/TOKIWA#241）は main にマージ済み。続く「簡単な Issue の片付け」はブランチ `claude/nifty-hypatia-w9l629`・ドラフト PR（下の節））
 状態: **第 1 波はすべて main にマージ済み**（PR #1〜#5、main = `db9f012` 以降）。GitHub Actions の CI 全ジョブ緑。
 **第 2 波は未着手**（仕様は `docs/tasks/wave2-*.md` に作成済み）。次のセッションは §0 から始める。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
+
+## 簡単な Issue の片付け（2026-12-03、ブランチ `claude/nifty-hypatia-w9l629`、ドラフト PR）— #111 #82 #207 #113 #214 #229 #232 #206
+
+- **重要: #110（PR #241）の退行を見つけて直した**。deploy compose のサーバーの許可リストは値なしのキー（`NAME:`）で、`.env` に無い変数は
+  `null` になり、Compose は**イメージの ENV を消す**。`TOKIWA_ENV` / `TOKIWA_CONFIG` 以外のイメージ既定値が消え、`deploy/compose.yaml` で起動すると
+  DB・`secret.key`・`deception.key` が `/data/data/` に作られ（WORKDIR `/data` + 既定 `./data`）、UI が出ず、同梱の Sigma ルールも読まれなかった。
+  PR #241 のマージ後に `deploy/compose.yaml` で入れ替えた環境は、**空の DB・新しい鍵で動いていて、元のデータは `/data/tokiwa.db` に残っている**
+  （新しい版で起動し直せば元の DB に戻る。その間に `/data/data/` に入ったデータは移らない）。Dockerfile の `TOKIWA_*` ENV 8 個すべてを
+  `NAME: '${NAME:-既定値}'` で出すよう `deploy_env.IMAGE_DEFAULTS` を直し、Dockerfile の ENV と一致することをテストで、起動したコンテナで
+  イメージの全 `TOKIWA_*` が保たれ UI が `/` で出ることを compose スモークで確認（CI 緑）。#111 の「DB が 600」のスモーク確認で見つかった。
+- **#111**: エントリポイントで `umask 077`、既存の DB（`*.db` / `-wal` / `-shm`）を `chmod 600`。スモークで `/data/tokiwa.db`・`secret.key` が 600。
+- **#82**: ラボの victim も `ARG PYTHON_IMAGE`（サーバーと同じ digest 固定。テストで一致を確認）、`useradd --no-log-init`、全 Dockerfile の
+  FROM が tag@digest であることをテスト（ARG 既定値経由も）。
+- **#207**: deploy compose にメモリ・CPU 上限（`TOKIWA_MEM_LIMIT` / `TOKIWA_CPUS` / Gate 用。**既定 0 = 上限なし**。OOM で検知が黙って止まる
+  理由で opt-in にした → 要判断）。CI に gitleaks（v8.30.1、digest 固定、全履歴）。初回の 24 件はすべてテスト用・ラボ用の値で、
+  `.gitleaksignore` に指紋ごとに登録（値は書かない）。
+- **#113（+ #189 の (5)）**: CI ジョブ `backend (pytest on PostgreSQL)`（18.6、compose と同じ digest）。DB を使う 13 ディレクトリ + 移行で
+  1570 passed（手元 PG 16）。**初回で見つけた本物のバグ**: PostgreSQL では最初の管理者作成が並行すると 2 人とも作れた（行ロックの対象が
+  無い）→ `pg_advisory_xact_lock` で直した。テスト側: `db` と `app` が二重に DB を消していた（1 回に）。`docs/deploy.md` の古い
+  TODO(verify)（postgres の起動未確認・read_only 無し）と §8 の「Alembic 導入時に移行手順」を更新。
+- **#214**: `redact_text` に `tkw_` + 20 文字以上（タグ `tokiwa_token`。UI の 10 文字の表示用接頭辞は残る）。ホストセンサーは TOKIWA 自身の
+  プロセス（`tokiwa …`・`python /path/tokiwa …`・`python -m tokiwa …`）を `tokiwa gate run [arguments withheld]` の形で送る（名前・実行ファイル・
+  ユーザーは送る。`tokiwa` という名前の不正なバイナリも引数が隠れるのが残余リスク）。
+- **#229**: `notify.include_summary=true` のとき、要約に「AI 要約（未検証）」（トリアージ記録の provider が LLM のとき。ルール判定・mock は
+  「自動生成の要約（未検証）」）、LLM の提案理由に「理由（AI・未検証）」。その文の URL（`scheme://`・`www.`）は Webhook を含む全送信先で
+  `[URL removed]`。
+- **#232（一部）**: 公開の `/auth/status` は `version` を常に `null`（フィールドは互換のため残す）。CORS の `allow_credentials` を false
+  （JWT は Authorization ヘッダ、Cookie なし。プリフライトのテストあり）。**残り（要判断）: `server.expose_docs` の既定値**。
+- **#206**: 静的な設定のハッシュ `config_hash`（`/api/v1/system/info`・設定 → システム・起動ログ）。`tokiwa config show` と同じ伏字の値から
+  作る（秘密は有無だけ）。UI の上書き（DB の LLM 設定）は含めない。**残り（要判断）: 未知キーでの起動失敗を既定にするか**。
+- **やらなかった（理由）**: #202（Gate を通らない経路の注記。API・UI・イベント集計にまたがる）、#227、#103 / #230、#186 / #190、
+  判断待ちの #208 / #211 / #215。
+- **要判断事項**: (1) #207 の上限を既定で付けるか（今は opt-in）。(2) #232 `server.expose_docs` の既定値。(3) #206 の strict 既定化。
+  (4) tests/core の CLI テストを PostgreSQL でも回すか（`db` フィクスチャ化が必要。8 件が DB を消さない前提）。
+- **次の一手**: ドラフト PR の CI（特に新しい `backend (pytest on PostgreSQL)`）を確認 → ユーザーのレビュー → マージ。
 
 ## 開けたままだった 7 件の実装（2026-12-03、PR JUCK-Kurohasu/TOKIWA#241）— #162 #40 #110 #105 #109 #127 #174
 
