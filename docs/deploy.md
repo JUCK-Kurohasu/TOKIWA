@@ -65,11 +65,13 @@ docker run -d --name tokiwa --init -p 127.0.0.1:8788:8788 -v tokiwa-data:/data t
 `read_only: true`（書き込みは `/data` と tmpfs `/tmp` のみ）、`cap_drop: [ALL]`、`no-new-privileges`、
 `pids_limit: 512`（スレッドも数える。サーバー・Gate の通常の使用量より十分大きい）、`init: true`、ログローテーション（json-file 10 MB × 5）。
 
-- postgres（監査 #109）: `cap_drop: [ALL]` のうえで公式 entrypoint が root で行う処理に要るものだけ `cap_add`（CHOWN・DAC_OVERRIDE・
-  FOWNER = データ / ソケットのディレクトリ作成・chmod・chown、SETUID・SETGID = gosu で postgres ユーザーへ切替）と `no-new-privileges`。
-  一覧は `docker-entrypoint.sh`（docker-library/postgres の 18/trixie）を読んで決めた。TODO(verify): この構成での起動は未確認
-  （CI のスモークテストは postgres プロファイルを動かさない）。起動しない場合は `cap_drop` / `cap_add` を外して報告してほしい。
-  `read_only` はソケット用の tmpfs などイメージの書き込み先を確かめていないので付けていない。
+- postgres（監査 #109）: `read_only: true`（書き込みはデータボリュームと tmpfs の `/var/run/postgresql`・`/tmp` のみ）、
+  `cap_drop: [ALL]` のうえで公式 entrypoint が root で行う処理に要るものだけ `cap_add`（CHOWN・DAC_OVERRIDE・
+  FOWNER = データ / ソケットのディレクトリ作成・chmod・chown、SETUID・SETGID = gosu で postgres ユーザーへ切替）、
+  `no-new-privileges`、`mem_limit`（`POSTGRES_MEM_LIMIT`、既定 1g）。一覧は `docker-entrypoint.sh`（docker-library/postgres の
+  18/trixie）を読んで決め、この構成での起動・`tokiwa_app` での接続は CI の compose スモークテスト（postgres プロファイル、
+  `scripts/compose-smoke.sh`）が毎回確認する（監査 #113）。イメージの版を上げて起動しなくなったら、entrypoint の差分を見て
+  `cap_add` / tmpfs を足す。
 - メモリ・CPU の上限は既定では付けていない: 低すぎると攻撃を受けている最中に SIEM 自身が OOM で落ち、検知が黙って止まる。
   ホストの規模に合わせて運用側で設定する（目安は §2 のメモリ）。`.env` の `TOKIWA_MEM_LIMIT` / `TOKIWA_CPUS`（サーバー）と
   `TOKIWA_GATE_MEM_LIMIT` / `TOKIWA_GATE_CPUS`（Gate）で付けられる（監査 #207。既定 0 = 上限なし。Gate はサイトの経路上に
@@ -312,9 +314,13 @@ TOKIWA_DATABASE__URL=postgresql+asyncpg://tokiwa_app:${TOKIWA_DB_APP_PASSWORD}@p
 PostgreSQL はホストに公開しない（compose ネットワーク内のみ）。外部の PostgreSQL を使う場合はプロファイルを有効にせず
 `TOKIWA_DATABASE__URL` だけ設定する。
 
-- SQLite → PostgreSQL の **データ移行ツールは無い**（新規 DB から開始）。TODO: Alembic 導入時に移行手順を整備。
+- SQLite → PostgreSQL の **データ移行ツールは無い**（新規 DB から開始）。スキーマの版管理（Alembic、§6）は DB 内の
+  スキーマを上げるもので、別の DB へデータを移すものではない（移行手順は未整備）。
 - 検証済み: PostgreSQL 18.6 で起動・テーブル作成・ingest（CI の compose スモークテストが毎回確認: `tokiwa_app` が全テーブルを所有）。
-  DB を使うテスト群（respond・triage・notify・correlate・移行）は PostgreSQL 16 でも通る。
+  DB を使うテスト群（API・Gate・respond・triage・notify・correlate・copilot・intel・deception・センサー・移行など）は CI の
+  `backend (pytest on PostgreSQL)` ジョブが同じ版（18.6、同じ digest）で毎回流す（監査 #113・#189）。手元では
+  `TOKIWA_TEST_DATABASE_URL=postgresql+asyncpg://<user>@<host>/<使い捨ての DB> uv run pytest tests/api ...`（テーブルを毎回消すので
+  本番の DB を指さない）。
 
 ## 9. リバースプロキシ配下での運用
 
