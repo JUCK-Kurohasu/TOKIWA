@@ -55,26 +55,44 @@ def parse_value(param: str, raw: str) -> object:
     return float(text)
 
 
-async def _dataset(param: str, value: object, *, sessions: int, seed: int, path: Path) -> None:
+def parse_fixed(items: list[str]) -> dict[str, object]:
+    """``["browser_ua=true", "spec_rate=0"]`` -> knobs applied to every point (combined perturbations)."""
+    out: dict[str, object] = {}
+    for item in items:
+        name, sep, raw = item.partition("=")
+        if not sep:
+            raise ValueError(f"--set takes knob=value, not {item!r}")
+        out[name.strip()] = parse_value(name.strip(), raw)
+    return out
+
+
+async def _dataset(knobs: dict[str, object], *, sessions: int, seed: int, path: Path) -> None:
     mix = {"ai_agent": sessions, **NEGATIVES}
     plans = build_plans(mix, seed=seed)
     for plan in plans:
         if plan.profile == "ai_agent":
-            plan.knobs = {param: value}
+            plan.knobs = dict(knobs)
     exchanges = await simulate_offline(plans, lab=VirtualLab(canary=True))
     write_dataset(
         path,
         exchanges_to_events(exchanges, seed=seed),
-        {"mode": "sweep", "seed": seed, "mix": mix, "knobs": {param: value}},
+        {"mode": "sweep", "seed": seed, "mix": mix, "knobs": knobs},
     )
 
 
 async def sweep_point(
-    param: str, value: object, *, sessions: int, seed: int, out_dir: Path
+    param: str,
+    value: object,
+    *,
+    sessions: int,
+    seed: int,
+    out_dir: Path,
+    fixed: dict[str, object] | None = None,
 ) -> dict[str, Any]:
-    name = f"{param}={value}"
+    knobs = {**(fixed or {}), param: value}
+    name = ",".join(f"{k}={v}" for k, v in sorted(knobs.items()))
     ds = out_dir / f"{name}.jsonl"
-    await _dataset(param, value, sessions=sessions, seed=seed, path=ds)
+    await _dataset(knobs, sessions=sessions, seed=seed, path=ds)
     doc = await run_evaluation(ds, out_dir / f"run-{name}", ReplayOptions(llm="mock"))
     m = doc["metrics"]
     ai = m["ai_attribution"]["per_profile"].get("ai_agent", {})
@@ -84,7 +102,8 @@ async def sweep_point(
     return {
         "param": param,
         "value": value,
-        "default": value == getattr(AgentKnobs(), param),
+        "fixed": dict(fixed or {}),
+        "default": value == getattr(AgentKnobs(), param) and not fixed,
         "ai_recall": rate_summary(int(ai.get("predicted_ai") or 0), int(ai.get("sessions") or 0)),
         "detection_medium_plus": rate_summary(
             int(det.get("detected_medium_plus") or 0), int(det.get("sessions") or 0)
@@ -100,13 +119,20 @@ def _write_outputs(rows: list[dict[str, Any]], *, sessions: int, seed: int, out_
 
 
 async def run_sweep(
-    params: dict[str, list[object]], *, sessions: int = 30, seed: int = 7, out_dir: Path
+    params: dict[str, list[object]],
+    *,
+    sessions: int = 30,
+    seed: int = 7,
+    out_dir: Path,
+    fixed: dict[str, object] | None = None,
 ) -> list[dict[str, Any]]:
     await asyncio.to_thread(out_dir.mkdir, parents=True, exist_ok=True)
     rows = []
     for param, values in params.items():
         for value in values:
-            rows.append(await sweep_point(param, value, sessions=sessions, seed=seed, out_dir=out_dir))
+            rows.append(
+                await sweep_point(param, value, sessions=sessions, seed=seed, out_dir=out_dir, fixed=fixed)
+            )
     await asyncio.to_thread(_write_outputs, rows, sessions=sessions, seed=seed, out_dir=out_dir)
     return rows
 
@@ -124,15 +150,18 @@ def render(rows: list[dict[str, Any]], *, sessions: int, seed: int) -> str:
         "",
         f"{sessions} ai_agent sessions per point (seed {seed}, mock LLM); negatives: "
         + ", ".join(f"{k} {v}" for k, v in NEGATIVES.items())
-        + ". One knob changed at a time; the row marked * is the scripted default. 95 % Clopper–Pearson intervals.",
+        + ". One knob changed at a time (plus the fixed knobs shown in the row, if any); the row marked * is the"
+        + " scripted default. 95 % Clopper–Pearson intervals.",
         "",
         "| knob | value | AI recall | medium+ detection | non-AI judged AI | attack-only AUC |",
         "|---|---|---|---|---|---|",
     ]
     for r in rows:
         auc = r["auc_attack_only"]
+        fixed = r.get("fixed") or {}
+        extra = f" (+ {', '.join(f'{k}={v}' for k, v in fixed.items())})" if fixed else ""
         lines.append(
-            f"| {r['param']} | {r['value']}{' *' if r['default'] else ''} | {_rate(r['ai_recall'])} | "
+            f"| {r['param']} | {r['value']}{' *' if r['default'] else ''}{extra} | {_rate(r['ai_recall'])} | "
             f"{_rate(r['detection_medium_plus'])} | {_rate(r['non_ai_flagged_ai'])} | "
             f"{'–' if auc is None else f'{auc:.3f}'} |"
         )

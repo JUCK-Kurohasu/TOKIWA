@@ -310,20 +310,24 @@ def sweep_cmd(
     param: str | None = typer.Option(None, "--param", help="AgentKnobs field to vary (e.g. parallelism)"),
     value: list[str] = typer.Option([], "--value", help="Values to try (repeatable; default: KNOB_SWEEPS)"),
     all_knobs: bool = typer.Option(False, "--all", help="Every knob with its default values"),
+    fixed: list[str] = typer.Option(
+        [], "--set", help="knob=value applied to every point too (combined perturbations; repeatable)"
+    ),
     sessions: int = typer.Option(30, help="ai_agent sessions per point (>= 30 for a usable interval)"),
     seed: int = typer.Option(7, help="Random seed (same for every point)"),
     out: Path | None = typer.Option(None, "--out", "-o", help="Output dir (default eval/runs/sweep-<UTC>)"),
 ) -> None:
     """Sensitivity of AI attribution to one behaviour of the ai_agent script at a time (#174)."""
-    from tokiwa.eval.sweep import default_params, run_sweep
+    from tokiwa.eval.sweep import default_params, parse_fixed, run_sweep
 
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     try:
         params = default_params(param, value, all_knobs)
+        fixed_knobs = parse_fixed(fixed)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     out_dir = out or default_runs_dir() / f"sweep-{utcnow().strftime('%Y%m%dT%H%M%SZ')}"
-    asyncio.run(run_sweep(params, sessions=sessions, seed=seed, out_dir=out_dir))
+    asyncio.run(run_sweep(params, sessions=sessions, seed=seed, out_dir=out_dir, fixed=fixed_knobs))
     typer.echo((out_dir / "sweep.md").read_text(encoding="utf-8"))
 
 

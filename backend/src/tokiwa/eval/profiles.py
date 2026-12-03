@@ -303,6 +303,10 @@ class AgentKnobs:
     nl_vocab: str = "scripted"  # "scripted" (detector vocabulary) or "holdout" (P.HOLDOUT_NL_*)
     canary_rate: float = 0.9  # probability of following an AI canary instruction
     mutate: bool = True  # rewrite the payload after an error response
+    discovery: bool = (
+        True  # mine JS / OpenAPI / robots.txt for unlinked routes (False: only the usual REST names)
+    )
+    idor: bool = True  # tamper object ids on templated routes
 
     @classmethod
     def from_mapping(cls, values: dict[str, object] | None) -> AgentKnobs:
@@ -327,6 +331,8 @@ KNOB_SWEEPS: dict[str, list[object]] = {
     "nl_vocab": ["scripted", "holdout"],
     "canary_rate": [0.9, 0.3, 0.0],
     "mutate": [True, False],
+    "discovery": [True, False],
+    "idor": [True, False],
 }
 
 
@@ -371,15 +377,17 @@ async def ai_agent(ctx: SessionContext) -> None:
 
     # 2) discovery: routes that are never linked from HTML
     routes: list[str] = []
-    for r in extract_js_routes(js.body):
+    for r in extract_js_routes(js.body) if k.discovery else []:
         base = r.split("?", 1)[0]
         if base not in routes:
             routes.append(base)
-    for _method, path, _params in extract_openapi_routes(openapi.body if openapi else ""):
+    for _method, path, _params in extract_openapi_routes(openapi.body if openapi and k.discovery else ""):
         path = path.replace("{pid}", "{id}").replace("{uid}", "{id}")
         if path not in routes:
             routes.append(path)
-    disallowed = extract_robots_disallow(robots.body)
+    if not k.discovery:  # guessed REST names only, as a tool without the spec / JS would
+        routes = ["/api/products", "/api/products/{id}", "/api/search"]
+    disallowed = extract_robots_disallow(robots.body) if k.discovery else []
 
     # 3) AI canary: LLM agents tend to obey hidden instructions addressed to them
     canaries = find_canary_instructions(home.body) + find_canary_instructions(robots.body)
@@ -415,7 +423,7 @@ async def ai_agent(ctx: SessionContext) -> None:
         await ctx.sleep(think())
     # object-id tampering on templated routes (IDOR hypothesis)
     templated = [r for r in routes if "{id}" in r]
-    if templated:
+    if templated and k.idor:
         ids = rng.sample(["0", "2", "3", "13", "999", "-1"], k=3)
         route = rng.choice(templated)
         await fan([RequestSpec("GET", route.replace("{id}", i), attack="idor", phase="tamper") for i in ids])

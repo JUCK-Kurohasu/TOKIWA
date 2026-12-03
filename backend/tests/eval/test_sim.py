@@ -246,3 +246,11 @@ async def test_agent_knobs_defaults_are_the_scripted_profile_and_knobs_change_be
     holdout_nl = await run({"nl_vocab": "holdout", "nl_rate": 1.0})
     bodies = " ".join(f"{e.http.query or ''} {e.http.request_body or ''}" for e in holdout_nl if e.http)
     assert not any(c in bodies for c in ("verify input validation", "check_input_validation"))
+    blind = await run({"discovery": False})
+    # (following the canary instruction is canary_rate's behaviour, not route discovery)
+    blind_paths = {e.http.path for e in blind if e.http and e.labels.get("attack") != "ai_canary_follow"}
+    assert not any(p.startswith(("/api/admin", "/api/internal", "/admin", "/backup")) for p in blind_paths)
+    assert any(p.startswith("/api/admin") for e in base if e.http for p in [e.http.path])
+    no_idor = await run({"idor": False})
+    assert not any(e.labels.get("attack") == "idor" for e in no_idor)
+    assert any(e.labels.get("attack") == "idor" for e in base)

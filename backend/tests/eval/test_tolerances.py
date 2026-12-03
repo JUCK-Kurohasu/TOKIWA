@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from tokiwa.eval.metrics import roc_auc
 from tokiwa.eval.profiles import HOLDOUT_PROFILES, PROFILES, parse_mix
 from tokiwa.eval.report import headline_rows
 from tokiwa.eval.stats import rate_summary
-from tokiwa.eval.sweep import default_params, parse_value
+from tokiwa.eval.sweep import default_params, parse_fixed, parse_value
 from tokiwa.eval.tolerances import CI_MIX, MEASURED, TOLERANCES, Tolerance, check, derive
 
 
@@ -80,4 +82,17 @@ def test_sweep_values_are_typed() -> None:
     assert parse_value("think_median", "40") == 40.0
     assert parse_value("nl_vocab", "holdout") == "holdout"
     assert default_params("mutate", [], False) == {"mutate": [True, False]}
-    assert len(default_params(None, [], True)) >= 7
+    assert len(default_params(None, [], True)) >= 9
+
+
+def test_sweep_fixed_knobs_are_typed_and_validated() -> None:
+    # --set knob=value: combined perturbations applied to every point of a sweep.
+    assert parse_fixed(["browser_ua=true", "spec_rate=0", "parallelism=none"]) == {
+        "browser_ua": True,
+        "spec_rate": 0.0,
+        "parallelism": None,
+    }
+    with pytest.raises(ValueError):
+        parse_fixed(["browser_ua"])  # no "="
+    with pytest.raises(ValueError):
+        parse_fixed(["no_such_knob=1"])
