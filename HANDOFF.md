@@ -17,8 +17,10 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   読まれなかった。PR #241 のマージ後に `deploy/compose.yaml` で入れ替えた環境は**新しい鍵で動いていて、SQLite なら DB も空、元のデータは
   `/data/tokiwa.db` に残っている**（PostgreSQL は `.env` の URL で DB は元のまま。新しい版で起動し直せば元の鍵・DB に戻る。その間に
   `/data/data/` に入ったデータは移らない）。Dockerfile の `TOKIWA_*` ENV 8 個すべてを
-  `NAME: '${NAME:-既定値}'` で出すよう `deploy_env.IMAGE_DEFAULTS` を直し、Dockerfile の ENV と一致することをテストで、起動したコンテナで
-  イメージの全 `TOKIWA_*` が保たれ UI が `/` で出ることを compose スモークで確認（CI 緑）。#111 の「DB が 600」のスモーク確認で見つかった。
+  `NAME: '${NAME:-既定値}'` で出すよう `deploy_env.IMAGE_DEFAULTS` を直した。再発防止は 3 段: (a) Dockerfile の ENV と一致することを
+  単体テスト、(b) deploy・lab の compose の全サービスでイメージ既定値を値なしのキーで書いていないことを単体テスト（修正前の compose で
+  6 キーを検出することを確認）、(c) 起動したコンテナでイメージの全 `TOKIWA_*` が保たれ UI が `/` で出ることを compose スモーク（CI 緑）。
+  #111 の「DB が 600」のスモーク確認で見つかった。
 - **#111**: エントリポイントで `umask 077`、既存の DB（`*.db` / `-wal` / `-shm`）を `chmod 600`。スモークで `/data/tokiwa.db`・`secret.key` が 600。
 - **#82**: ラボの victim も `ARG PYTHON_IMAGE`（サーバーと同じ digest 固定。テストで一致を確認）、`useradd --no-log-init`、全 Dockerfile の
   FROM が tag@digest であることをテスト（ARG 既定値経由も）。
@@ -45,8 +47,8 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   (4) tests/core の CLI テストを PostgreSQL でも回すか（`db` フィクスチャ化が必要。8 件が DB を消さない前提）。
 - **Issue の扱い**: PR で閉じるのは #111 #82 #113 #214 #229。#207・#206・#232 は実装済みだが要判断が残るので開けたまま（コメント済み）、
   #189 は (5) だけ実装（(4) のエージェント側の二分割が残る）。
-- **次の一手**: ドラフト PR の CI（特に新しい `backend (pytest on PostgreSQL)`）を確認 → ユーザーのレビュー → マージ → 要判断 (1)〜(3) を決めて
-  #207・#206・#232 を閉じる。
+- **現在の状態**: head `e18069d` で CI 全 7 ジョブ緑（新しい `backend (pytest on PostgreSQL)` を含む）、mergeable。
+- **次の一手**: ユーザーのレビュー → マージ → 要判断 (1)〜(3) を決めて #207・#206・#232 を閉じる。
 
 ## 開けたままだった 7 件の実装（2026-12-03、PR JUCK-Kurohasu/TOKIWA#241）— #162 #40 #110 #105 #109 #127 #174
 
