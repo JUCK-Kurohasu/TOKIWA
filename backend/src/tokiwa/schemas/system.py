@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import ipaddress
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from tokiwa.schemas.common import ORMModel
 
@@ -71,11 +72,31 @@ class ApiToken(ORMModel):
     expires_at: datetime | None = None  # None = never expires
     created_by: str | None = None
     rotated_from: str | None = None
+    allowed_cidrs: list[str] | None = None  # None = any client address (audit #40)
+    last_used_ip: str | None = None
 
 
 # sensor ids are host names / "gate-1" style ids; dataset patterns are "<family>.<stream>" with fnmatch "*".
 SensorIdItem = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.:@/-]{1,128}$")]
 DatasetPatternItem = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.*-]{1,64}$")]
+
+
+def normalize_cidrs(values: list[str] | None) -> list[str] | None:
+    """Parse client networks for a token binding: ``10.0.0.0/8``, ``192.0.2.7`` (= /32), ``2001:db8::/48``.
+
+    Host bits are cleared (``10.1.2.3/8`` -> ``10.0.0.0/8``) and duplicates dropped. Raises ``ValueError``.
+    """
+    if values is None:
+        return None
+    out: list[str] = []
+    for raw in values:
+        try:
+            net = ipaddress.ip_network(raw.strip(), strict=False)
+        except ValueError as exc:
+            raise ValueError(f"not an IP address or network: {raw!r}") from exc
+        if str(net) not in out:
+            out.append(str(net))
+    return out
 
 
 class ApiTokenCreate(BaseModel):
@@ -87,6 +108,13 @@ class ApiTokenCreate(BaseModel):
     allowed_datasets: list[DatasetPatternItem] | None = Field(default=None, min_length=1, max_length=64)
     # None = never expires (backwards compatible default). TODO(decide): default to 90 days? (NOTES #163)
     expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+    # Client networks the token may be used from (audit #40). Omitted / null = any address.
+    allowed_cidrs: list[str] | None = Field(default=None, min_length=1, max_length=64)
+
+    @field_validator("allowed_cidrs")
+    @classmethod
+    def _cidrs(cls, value: list[str] | None) -> list[str] | None:
+        return normalize_cidrs(value)
 
 
 class ApiTokenRotate(BaseModel):

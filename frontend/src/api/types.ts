@@ -536,6 +536,10 @@ export interface ApiToken {
   created_by?: string | null;
   /** id of the token this one replaced (POST /tokens/{id}/rotate). */
   rotated_from?: string | null;
+  /** Client networks the token may be used from (null = any address). Audit #40. */
+  allowed_cidrs?: string[] | null;
+  /** Client address of the last accepted request. */
+  last_used_ip?: string | null;
 }
 
 // ---------- gate status (schemas/gate_status.py, GET /gate/status) ----------

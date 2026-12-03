@@ -10,11 +10,13 @@
 
 from __future__ import annotations
 
+import ipaddress
+import logging
 from collections.abc import Callable, Coroutine
 from typing import Annotated, Any
 
 import jwt
-from fastapi import Depends, Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +26,8 @@ from tokiwa.db.models.core import ApiTokenRow, UserRow
 from tokiwa.db.session import get_session
 from tokiwa.schemas.system import ApiToken, Role, User
 from tokiwa.util import utcnow
+
+log = logging.getLogger(__name__)
 
 # scope="function": the session is committed (or rolled back) when the route returns, *before* the response is
 # sent -- see tokiwa.db.session.get_session. Keep it: the default "request" scope commits after the client already
@@ -91,8 +95,32 @@ AnalystUser = Annotated[User, Depends(require_role(Role.ADMIN, Role.ANALYST))]
 AdminUser = Annotated[User, Depends(require_role(Role.ADMIN))]
 
 
+def client_allowed(host: str | None, allowed_cidrs: list[str] | None) -> bool:
+    """Whether a client address may use a token bound to ``allowed_cidrs`` (None / empty = any address).
+
+    ``host`` is ``request.client.host``: the TCP peer, or the client named by X-Forwarded-For when uvicorn trusts
+    the proxy (``FORWARDED_ALLOW_IPS``). An unknown or unparsable address never matches a binding.
+    """
+    if not allowed_cidrs:
+        return True
+    try:
+        addr = ipaddress.ip_address((host or "").strip())
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    for cidr in allowed_cidrs:
+        try:
+            if addr in ipaddress.ip_network(cidr, strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def require_token_scope(scope: str) -> Callable[..., Coroutine[Any, Any, ApiToken]]:
     async def dep(
+        request: Request,
         session: DbSession,
         x_tokiwa_token: Annotated[str | None, Header()] = None,
         authorization: Annotated[str | None, Header()] = None,
@@ -109,7 +137,12 @@ def require_token_scope(scope: str) -> Callable[..., Coroutine[Any, Any, ApiToke
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "API token expired")
         if scope not in row.scopes:
             raise HTTPException(status.HTTP_403_FORBIDDEN, f"token lacks scope {scope!r}")
+        host = request.client.host if request.client else None
+        if not client_allowed(host, row.allowed_cidrs):  # audit #40: a stolen token is useless elsewhere
+            log.warning("API token %r refused from %s (outside allowed_cidrs)", row.name, host)
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "API token is not allowed from this address")
         row.last_used = utcnow()
+        row.last_used_ip = (host or "")[:64] or None
         return ApiToken.model_validate(row)
 
     return dep

@@ -50,6 +50,7 @@ const strings = {
     created: "作成",
     lastUsed: "最終使用",
     never: "未使用",
+    cidrBound: "接続元を制限",
     status: "状態",
     active: "有効",
     revoked: "失効",
@@ -83,6 +84,7 @@ const strings = {
     created: "Created",
     lastUsed: "Last used",
     never: "never",
+    cidrBound: "source-restricted",
     status: "Status",
     active: "active",
     revoked: "revoked",
@@ -301,6 +303,9 @@ export function TokensTab({ flash }: { flash: Flash }) {
                         {s}
                       </Badge>
                     ))}
+                    {t.allowed_cidrs && t.allowed_cidrs.length > 0 && (
+                      <Badge title={t.allowed_cidrs.join(", ")}>{L.cidrBound}</Badge>
+                    )}
                   </span>
                 </TD>
                 <TD className="hidden whitespace-nowrap text-xs text-muted md:table-cell">
@@ -308,6 +313,11 @@ export function TokensTab({ flash }: { flash: Flash }) {
                 </TD>
                 <TD className="whitespace-nowrap text-xs text-muted" title={dateTimeTitle(t.last_used)}>
                   {t.last_used ? timeAgo(t.last_used) : L.never}
+                  {t.last_used_ip && (
+                    <div>
+                      <Mono>{t.last_used_ip}</Mono>
+                    </div>
+                  )}
                 </TD>
                 <TD title={dateTimeTitle(t.expires_at)}>
                   {t.revoked ? (

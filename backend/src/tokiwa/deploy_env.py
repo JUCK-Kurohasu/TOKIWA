@@ -120,6 +120,14 @@ def compose_block(indent: str = "      ") -> str:
     return "\n".join(lines)
 
 
+def rewrite_compose(text: str) -> str:
+    """``text`` with the generated block replaced by the current one (markers and indentation kept)."""
+    start = text.index(BEGIN_MARK)
+    line_start = text.rfind("\n", 0, start) + 1
+    end = text.index(END_MARK) + len(END_MARK)
+    return text[:line_start] + compose_block(text[line_start:start]) + text[end:]
+
+
 def compose_names(text: str) -> list[str]:
     """Names between the markers of a compose file (to compare with :func:`server_env_names`)."""
     start = text.index(BEGIN_MARK)

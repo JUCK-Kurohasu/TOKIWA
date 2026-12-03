@@ -164,10 +164,18 @@ def show(
 
 
 @app.command("server-env")
-def server_env() -> None:
+def server_env(
+    write: bool = typer.Option(
+        False, "--write", help="Replace the block in deploy/compose.yaml (source checkout)"
+    ),
+) -> None:
     """Print the server's environment allowlist for deploy/compose.yaml (audit #110)."""
-    from tokiwa.deploy_env import compose_block
+    from tokiwa.deploy_env import COMPOSE_FILE, compose_block, rewrite_compose
 
+    if write:
+        COMPOSE_FILE.write_text(rewrite_compose(COMPOSE_FILE.read_text(encoding="utf-8")), encoding="utf-8")
+        typer.echo(f"updated {COMPOSE_FILE}")
+        return
     typer.echo(compose_block())
 
 

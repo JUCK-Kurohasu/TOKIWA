@@ -242,6 +242,14 @@ class DetectionSettings(BaseModel):
     # ingest time (tag ``clock_skew``, original kept in label ``ingest.original_timestamp``), and the session
     # tracker never lets event time move its clock further ahead of the wall clock (audit #19).
     max_future_skew_seconds: float = Field(default=120.0, ge=0)
+    # Per-token ingest monitor (audit #40 (4)): a stolen or misused ingest token shows up as a token suddenly sending
+    # far more than usual, or a dataset / sensor id it never sent before. In-memory (per worker, reset on restart);
+    # a token is judged only after warmup windows. Alerts carry no source IP (nothing is proposed from them).
+    token_monitor_enabled: bool = True
+    token_monitor_window_seconds: float = Field(default=300.0, ge=30.0)
+    token_monitor_warmup_windows: int = Field(default=12, ge=1)
+    token_monitor_spike_factor: float = Field(default=10.0, ge=1.0)
+    token_monitor_min_events: int = Field(default=1000, ge=1)
     # Live actor sessions kept in memory (the audit measured ~44 MB peak for 4096 one-request sessions). When full,
     # one-request low-score sessions are evicted first and sessions with AI / canary / decoy evidence last (#88).
     max_live_sessions: int = Field(default=4096, ge=16)
