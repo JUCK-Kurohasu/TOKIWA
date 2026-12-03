@@ -11,10 +11,11 @@ How the lock works per database:
   so a no-op ``UPDATE`` makes this transaction the writer right away (the equivalent of ``BEGIN IMMEDIATE``).
   A concurrent request blocks in that statement (busy timeout) until this transaction ends, and then reads the
   committed state.
-- **PostgreSQL** (and other databases with row locks): ``SELECT ... FOR UPDATE`` on every admin row. A
-  concurrent demotion/deletion waits for those rows and, under READ COMMITTED, re-checks them afterwards, so it
-  no longer counts an admin that was just demoted or deleted. Setup on an empty table has no admin row to lock;
-  there the primary key of ``auth_state`` makes the second concurrent setup fail on INSERT.
+- **PostgreSQL**: a transaction-scoped advisory lock (``pg_advisory_xact_lock``) on one fixed key, so every
+  account change waits for the previous one to commit and then re-reads the committed state (READ COMMITTED).
+  Row locks alone (``SELECT ... FOR UPDATE`` on the admin rows) were not enough: the first setup has no admin
+  row to lock, and two concurrent setups both created an admin (found when the API tests first ran on
+  PostgreSQL, audit #113). The admin rows are still read ``FOR UPDATE`` for the returned set.
 
 Rule: after :func:`lock_accounts`, write only through the *same* session (e.g. ``record_audit(...,
 session=session)``). On SQLite a second session would wait for the lock this session holds (self-deadlock until
@@ -23,7 +24,7 @@ the busy timeout).
 
 from __future__ import annotations
 
-from sqlalchemy import false, func, select, update
+from sqlalchemy import false, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tokiwa.db.models.auth import AUTH_STATE_ID, AuthStateRow
@@ -31,18 +32,22 @@ from tokiwa.db.models.core import UserRow
 from tokiwa.schemas.system import Role
 from tokiwa.util import utcnow
 
+# Key of the PostgreSQL advisory lock that serializes account changes (any fixed bigint; "TKWACCNT" in ASCII).
+ACCOUNTS_LOCK_KEY = 0x544B574143434E54
+
 
 async def lock_accounts(session: AsyncSession) -> set[str]:
     """Serialize account changes until this transaction ends. Returns the ids of the current admins."""
-    if session.get_bind().dialect.name == "sqlite":
+    dialect = session.get_bind().dialect.name
+    if dialect == "sqlite":
         await session.execute(
             update(UserRow)
             .where(false())
             .values(role=UserRow.role)
             .execution_options(synchronize_session=False)
         )
-    # TODO(verify): exercised against SQLite only (no PostgreSQL in the test environment). The FOR UPDATE
-    # semantics relied on here are PostgreSQL's documented READ COMMITTED behaviour.
+    elif dialect == "postgresql":
+        await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ACCOUNTS_LOCK_KEY})
     rows = await session.execute(select(UserRow.id).where(UserRow.role == Role.ADMIN).with_for_update())
     return set(rows.scalars())
 

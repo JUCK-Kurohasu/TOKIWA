@@ -43,7 +43,10 @@ async def test_setup_requires_the_code_from_the_server(client: httpx.AsyncClient
     assert again.status_code == 409
 
 
-async def test_startup_logs_the_setup_url(settings: Settings, caplog: pytest.LogCaptureFixture) -> None:
+async def test_startup_logs_the_setup_url(
+    settings: Settings, db: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    # `db` resets the database, so it is empty also under TOKIWA_TEST_DATABASE_URL (no users left by an earlier test).
     from tokiwa.api.app import create_app
 
     app = create_app(run_jobs=False)
