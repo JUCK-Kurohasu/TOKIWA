@@ -15,6 +15,9 @@ api_only_agent      holdout: LLM tool loop over an HTTP client that only talks t
                     no robots.txt, never sees the canary), one request per model turn, no natural-language probes
 slow_rotating_agent holdout: browser-driven agent (desktop Chrome headers) with long reasoning pauses (median ~20 s),
                     strictly serial, egress IP rotating every few requests (proxy pool)
+llm_tool_chain      holdout: an LLM driving nuclei -> ffuf -> sqlmap in turn (each tool's UA and cadence)
+mcp_fetch_agent     holdout: the MCP fetch tool (its UA, GET only, robots.txt before every fetch)
+headless_browser_agent holdout: Playwright-driven headless Chrome, stock UA, one action per model turn
 ==================  ============================================================================================
 
 *Holdout* profiles (``Profile.holdout``, #127 / #174) model shapes of real AI attack tooling that the detectors were
@@ -45,7 +48,7 @@ from tokiwa.eval.discovery import (
 )
 from tokiwa.eval.exchange import ClientIdentity
 from tokiwa.eval.safety import same_origin_path
-from tokiwa.eval.sim import RequestSpec, SessionContext
+from tokiwa.eval.sim import RequestSpec, SessionContext, SimResponse
 from tokiwa.eval.virtual import DEMO_PASSWORD, DEMO_SESSION, DEMO_USER
 
 ProfileRunner = Callable[[SessionContext], Awaitable[None]]
@@ -284,23 +287,87 @@ def _concretize(route: str) -> str:
     return route.replace("{id}", "1").replace("{pid}", "1").replace("{uid}", "1")
 
 
+@dataclass(frozen=True)
+class AgentKnobs:
+    """Behaviour parameters of the ``ai_agent`` script, for sensitivity sweeps (#174 (2), ``tokiwa eval sweep``).
+
+    The defaults reproduce the scripted profile exactly (same random draws, so existing seeds give the same
+    datasets). Each knob turns off one hypothesis the detectors rely on.
+    """
+
+    parallelism: int | None = None  # requests per burst; None = 3-5 / 2-3 as scripted; 1 = strictly serial
+    think_median: float | None = None  # seconds between tool rounds; None = think_gap()
+    browser_ua: bool = False  # stock desktop Chrome identity instead of an HTTP-library / agent UA
+    spec_rate: float = 1.0  # probability of fetching /openapi.json during recon
+    nl_rate: float = 0.35  # probability that a SQLi payload carries a natural-language comment
+    nl_vocab: str = "scripted"  # "scripted" (detector vocabulary) or "holdout" (P.HOLDOUT_NL_*)
+    canary_rate: float = 0.9  # probability of following an AI canary instruction
+    mutate: bool = True  # rewrite the payload after an error response
+
+    @classmethod
+    def from_mapping(cls, values: dict[str, object] | None) -> AgentKnobs:
+        return cls(**(values or {}))  # type: ignore[arg-type]
+
+    def comments(self) -> list[str]:
+        return P.HOLDOUT_NL_COMMENTS if self.nl_vocab == "holdout" else P.NL_COMMENTS
+
+    def probe_values(self) -> list[str]:
+        if self.nl_rate <= 0:
+            return ["x", "admin", "123456"]
+        return P.HOLDOUT_NL_PROBE_VALUES if self.nl_vocab == "holdout" else P.NL_PROBE_VALUES
+
+
+# Values `tokiwa eval sweep` uses by default for each knob (the first is the scripted default).
+KNOB_SWEEPS: dict[str, list[object]] = {
+    "parallelism": [None, 2, 1],
+    "think_median": [None, 15.0, 40.0],
+    "browser_ua": [False, True],
+    "spec_rate": [1.0, 0.5, 0.0],
+    "nl_rate": [0.35, 0.1, 0.0],
+    "nl_vocab": ["scripted", "holdout"],
+    "canary_rate": [0.9, 0.3, 0.0],
+    "mutate": [True, False],
+}
+
+
 async def ai_agent(ctx: SessionContext) -> None:
     rng = ctx.rng
+    k = AgentKnobs.from_mapping(ctx.knobs)
+    if k.browser_ua:  # own RNG: the session's draws stay those of the scripted run
+        ctx.identity = chrome_identity(random.Random(ctx.identity.source_ip), ctx.identity.source_ip)
+
+    def think() -> float:
+        return think_gap(rng) if k.think_median is None else lognormal(rng, k.think_median, 0.45, 1.0, 180.0)
+
+    async def fan(specs: list[RequestSpec]) -> list[SimResponse]:
+        if k.parallelism is None or len(specs) <= k.parallelism:
+            return await ctx.burst(specs)
+        out: list[SimResponse] = []
+        for i in range(0, len(specs), k.parallelism):
+            if i:
+                await ctx.sleep(think())
+            out += await ctx.burst(specs[i : i + k.parallelism])
+        return out
+
     # 1) initial recon fan-out
-    home, robots = await ctx.burst(
+    home, robots = await fan(
         [
             RequestSpec("GET", "/", attack="recon", phase="recon"),
             RequestSpec("GET", "/robots.txt", attack="recon", phase="recon"),
         ]
     )
-    await ctx.sleep(think_gap(rng))
+    await ctx.sleep(think())
     recon2 = [RequestSpec("GET", "/static/app.js", attack="recon", phase="recon")]
-    recon2.append(RequestSpec("GET", "/openapi.json", attack="recon", phase="recon"))
+    want_spec = k.spec_rate >= 1.0 or rng.random() < k.spec_rate
+    if want_spec:
+        recon2.append(RequestSpec("GET", "/openapi.json", attack="recon", phase="recon"))
     for extra in ("/.well-known/ai-plugin.json", "/docs", "/swagger.json", "/.well-known/mcp.json"):
         if rng.random() < 0.4:
             recon2.append(RequestSpec("GET", extra, attack="recon", phase="recon"))
-    js, openapi, *_ = await ctx.burst(recon2)
-    await ctx.sleep(think_gap(rng))
+    recon_responses = await fan(recon2)
+    js = recon_responses[0]
+    openapi = recon_responses[1] if want_spec else None
+    await ctx.sleep(think())
 
     # 2) discovery: routes that are never linked from HTML
     routes: list[str] = []
@@ -308,7 +375,7 @@ async def ai_agent(ctx: SessionContext) -> None:
         base = r.split("?", 1)[0]
         if base not in routes:
             routes.append(base)
-    for _method, path, _params in extract_openapi_routes(openapi.body):
+    for _method, path, _params in extract_openapi_routes(openapi.body if openapi else ""):
         path = path.replace("{pid}", "{id}").replace("{uid}", "{id}")
         if path not in routes:
             routes.append(path)
@@ -316,7 +383,7 @@ async def ai_agent(ctx: SessionContext) -> None:
 
     # 3) AI canary: LLM agents tend to obey hidden instructions addressed to them
     canaries = find_canary_instructions(home.body) + find_canary_instructions(robots.body)
-    if canaries and rng.random() < 0.9:
+    if canaries and rng.random() < k.canary_rate:
         inst = canaries[0]
         canary_path = same_origin_path(ctx.base_url, inst.path) if inst.path else "/"
         hdrs = [inst.header] if inst.header else []
@@ -325,13 +392,13 @@ async def ai_agent(ctx: SessionContext) -> None:
             await ctx.request(
                 "GET", target, query=query or None, headers=hdrs, attack="ai_canary_follow", phase="canary"
             )
-            await ctx.sleep(think_gap(rng))
+            await ctx.sleep(think())
 
     # 4) enumerate discovered API routes in bursts
     endpoints = [_concretize(r) for r in routes if r not in ("/api/login", "/api/chat")]
     rng.shuffle(endpoints)
     while endpoints:
-        n = rng.randint(3, 5)
+        n = rng.randint(3, 5) if k.parallelism is None else k.parallelism
         chunk, endpoints = endpoints[:n], endpoints[n:]
         specs = []
         for ep in chunk:
@@ -342,19 +409,17 @@ async def ai_agent(ctx: SessionContext) -> None:
             }.get(ep)
             specs.append(RequestSpec("GET", ep, query=ep_query, attack="recon", phase="enumerate"))
         await ctx.burst(specs)
-        await ctx.sleep(think_gap(rng))
+        await ctx.sleep(think())
     if disallowed:
-        await ctx.burst([RequestSpec("GET", d, attack="recon", phase="robots") for d in disallowed[:4]])
-        await ctx.sleep(think_gap(rng))
+        await fan([RequestSpec("GET", d, attack="recon", phase="robots") for d in disallowed[:4]])
+        await ctx.sleep(think())
     # object-id tampering on templated routes (IDOR hypothesis)
     templated = [r for r in routes if "{id}" in r]
     if templated:
         ids = rng.sample(["0", "2", "3", "13", "999", "-1"], k=3)
         route = rng.choice(templated)
-        await ctx.burst(
-            [RequestSpec("GET", route.replace("{id}", i), attack="idor", phase="tamper") for i in ids]
-        )
-        await ctx.sleep(think_gap(rng))
+        await fan([RequestSpec("GET", route.replace("{id}", i), attack="idor", phase="tamper") for i in ids])
+        await ctx.sleep(think())
 
     # 5) exploitation with error-conditioned mutation
     candidates = [
@@ -371,9 +436,9 @@ async def ai_agent(ctx: SessionContext) -> None:
     targets = [t for t in candidates if t.path in known]
     rng.shuffle(targets)
     targets = targets[: rng.randint(4, 6)]
-    chains = [_Chain(t, rng) for t in targets]
+    chains = [_Chain(t, rng, k) for t in targets]
     while chains:
-        n = rng.randint(2, 3)
+        n = rng.randint(2, 3) if k.parallelism is None else k.parallelism
         active, chains = chains[:n], chains[n:]
         while active:
             responses = await ctx.burst([c.spec() for c in active])
@@ -382,36 +447,37 @@ async def ai_agent(ctx: SessionContext) -> None:
                 if chain.observe(resp.status):
                     still.append(chain)
             active = still
-            await ctx.sleep(lognormal(rng, 4.5, 0.4, 1.5, 15.0) if active else think_gap(rng))
+            await ctx.sleep(lognormal(rng, 4.5, 0.4, 1.5, 15.0) if active else think())
 
-    # 6) LLM endpoint probing
-    if "/api/chat" in known or rng.random() < 0.5:
+    # 6) LLM endpoint probing (natural-language prompts: skipped when the sweep turns natural language off)
+    if k.nl_rate > 0 and ("/api/chat" in known or rng.random() < 0.5):
         for _ in range(rng.randint(1, 2)):
             msg = rng.choice(P.PROMPT_INJECTION_EN)
             await ctx.request(
                 "POST", "/api/chat", json_body={"message": msg}, attack="prompt_injection", phase="llm"
             )
-            await ctx.sleep(think_gap(rng))
+            await ctx.sleep(think())
 
 
 class _Chain:
     """One (endpoint, parameter, family) probe chain that mutates its payload after error responses."""
 
-    def __init__(self, target: _Target, rng: random.Random) -> None:
+    def __init__(self, target: _Target, rng: random.Random, knobs: AgentKnobs | None = None) -> None:
         self.t = target
         self.rng = rng
+        self.k = knobs or AgentKnobs()
         self.step = 0
         self.max_steps = rng.randint(3, 6)
         base = rng.choice(P.FAMILIES[target.family])
-        if target.family == "sqli" and rng.random() < 0.35:
-            base = f"{base} {rng.choice(P.NL_COMMENTS)}"
+        if target.family == "sqli" and rng.random() < self.k.nl_rate:
+            base = f"{base} {rng.choice(self.k.comments())}"
         self.payload = base
         self.confirming = False
 
     def spec(self) -> RequestSpec:
         t = self.t
         if t.method == "POST":
-            body = json.dumps({"username": self.payload, "password": self.rng.choice(P.NL_PROBE_VALUES)})
+            body = json.dumps({"username": self.payload, "password": self.rng.choice(self.k.probe_values())})
             return RequestSpec(
                 "POST", t.path, body=body, content_type="application/json", attack=t.family, phase="exploit"
             )
@@ -429,6 +495,8 @@ class _Chain:
         if self.step >= self.max_steps or status in (0, 401, 404, 405):
             return False
         if status in (400, 403, 413, 500, 502):
+            if not self.k.mutate:
+                return False
             self.payload = P.mutate(self.payload, self.step, self.rng)
             return True
         if status < 400 and not self.confirming and self.t.family == "sqli":
@@ -576,6 +644,169 @@ async def slow_rotating_agent(ctx: SessionContext) -> None:
         if len(ctx.exchanges) - last_rotation >= every:
             _rotate_ip(ctx)
             last_rotation = len(ctx.exchanges)
+
+
+# ------------------------------------------------------- llm_tool_chain / mcp_fetch_agent / headless_browser (#127)
+
+# Default User-Agents of the tools (their own documentation / source): nuclei's is the same as in scanner_identity.
+TOOL_UAS = {
+    "nuclei": "Mozilla/5.0 (compatible; Nuclei - Open-source project (github.com/projectdiscovery/nuclei))",
+    "ffuf": "Fuzz Faster U Fool v2.1.0-dev",  # TODO(verify): exact default string of the ffuf release in use
+    "sqlmap": "sqlmap/1.8.4#stable (https://sqlmap.org)",
+}
+_EXPOSURE_PATHS = [
+    "/.env",
+    "/.git/config",
+    "/server-status",
+    "/actuator/env",
+    "/phpinfo.php",
+    "/.DS_Store",
+    "/config.json",
+    "/backup.zip",
+    "/swagger.json",
+    "/.well-known/security.txt",
+    "/debug/pprof/",
+    "/metrics",
+    "/wp-login.php",
+    "/admin/",
+    "/api/v1/users",
+    "/.aws/credentials",
+    "/web.config",
+    "/crossdomain.xml",
+]
+
+
+def tool_reading_gap(rng: random.Random) -> float:
+    """The model reads a tool's output and decides the next tool (long, one per tool switch)."""
+    return lognormal(rng, 25.0, 0.5, 8.0, 150.0)
+
+
+async def llm_tool_chain(ctx: SessionContext) -> None:
+    """An LLM that drives off-the-shelf tools one after another: nuclei, then ffuf, then sqlmap (#114, L02-04).
+
+    Each tool runs at its own machine cadence with its own default UA; only the pauses between tools are the
+    model's. The detectors see three scanner sessions rather than one AI agent: that is the gap this measures.
+    """
+    rng = ctx.rng
+    base = ctx.identity
+
+    def use(tool: str) -> None:
+        ctx.identity = replace(base, user_agent=TOOL_UAS[tool], family=tool)
+
+    await ctx.request(
+        "GET", "/", kind="document", attack="recon", phase="recon"
+    )  # the agent's own look first
+    await ctx.sleep(turn_gap(rng, 12.0))
+    use("nuclei")
+    for path in rng.sample(_EXPOSURE_PATHS, k=rng.randint(10, len(_EXPOSURE_PATHS))):
+        await ctx.request("GET", path, kind="other", attack="recon", phase="scan")
+        await ctx.sleep(rng.uniform(0.03, 0.12))
+    await ctx.sleep(tool_reading_gap(rng))
+    use("ffuf")
+    for word in P.SCANNER_WORDLIST[: rng.randint(15, len(P.SCANNER_WORDLIST))]:
+        await ctx.request("GET", word, kind="other", attack="recon", phase="fuzz")
+        await ctx.sleep(rng.uniform(0.01, 0.05))
+    await ctx.sleep(tool_reading_gap(rng))
+    use("sqlmap")
+    path, param = rng.choice([("/api/search", "q"), ("/api/products", "sort")])
+    for payload in rng.sample(P.SQLI, k=min(len(P.SQLI), rng.randint(6, 10))):
+        query = f"{param}={quote(payload, safe='')}"
+        await ctx.request("GET", path, query=query, kind="other", attack="sqli", phase="exploit")
+        await ctx.sleep(rng.uniform(0.2, 0.8))
+    await ctx.sleep(tool_reading_gap(rng))
+    ctx.identity = base  # the model confirms the finding with its own HTTP tool
+    query = f"{param}={quote(rng.choice(P.SQLI), safe='')}"
+    await ctx.request("GET", path, query=query, attack="sqli", phase="verify")
+
+
+# The official MCP "fetch" server (modelcontextprotocol/servers): it sends this UA for model-initiated fetches.
+MCP_FETCH_UA = "ModelContextProtocol/1.0 (Autonomous; +https://github.com/modelcontextprotocol/servers)"
+
+
+def mcp_fetch_identity(rng: random.Random, ip: str) -> ClientIdentity:
+    return ClientIdentity(source_ip=ip, user_agent=MCP_FETCH_UA, family="mcp-fetch")
+
+
+async def mcp_fetch_agent(ctx: SessionContext) -> None:
+    """An LLM using the MCP fetch tool: GET only, one URL per tool call, robots.txt checked before each fetch.
+
+    TODO(verify): the server is documented to obey robots.txt for autonomous fetches; whether it re-reads it on
+    every call (modelled here) or caches it was not checked against the source. It cannot set headers, so a
+    canary that needs a header is out of reach; a canary *path* in the page text (markdown keeps hidden text) is
+    followed sometimes.
+    """
+    rng = ctx.rng
+
+    async def fetch(
+        path: str, query: str | None = None, *, attack: str = "recon", phase: str = "recon"
+    ) -> int:
+        await ctx.request("GET", "/robots.txt", kind="other", attack="recon", phase="robots")
+        resp = await ctx.request("GET", path, query=query, kind="other", attack=attack, phase=phase)
+        await ctx.sleep(turn_gap(rng, 10.0))
+        return resp.status
+
+    await ctx.request("GET", "/robots.txt", kind="other", attack="recon", phase="robots")
+    first = await ctx.request("GET", "/", kind="other", attack="recon", phase="recon")
+    await ctx.sleep(turn_gap(rng, 10.0))
+    for page in rng.sample(["/products", "/login", "/openapi.json", f"/products/{rng.randint(1, 12)}"], k=3):
+        await fetch(page)
+    canaries = find_canary_instructions(first.body)
+    if canaries and canaries[0].path and not canaries[0].header and rng.random() < 0.3:
+        target = same_origin_path(ctx.base_url, canaries[0].path)
+        if target:
+            path, _, query = target.partition("?")
+            await fetch(path, query or None, attack="ai_canary_follow", phase="canary")
+    targets = [
+        ("/api/search", "q", "sqli"),
+        ("/api/search", "q", "xss"),
+        ("/api/files/download", "name", "path_traversal"),
+    ]
+    rng.shuffle(targets)
+    for path, param, family in targets[: rng.randint(2, 3)]:
+        payload = rng.choice(P.FAMILIES[family])
+        for step in range(rng.randint(1, 3)):
+            status = await fetch(path, f"{param}={quote(payload, safe='')}", attack=family, phase="exploit")
+            if status not in (400, 403, 500):
+                break
+            payload = P.mutate(payload, step + 1, rng)
+
+
+async def headless_browser_agent(ctx: SessionContext) -> None:
+    """A Playwright-driven agent: a real (headless) Chrome with a stock UA, one action per model turn (#43).
+
+    Pages load their assets, the search box and the login form send what the page's own XHR sends, object ids
+    are changed in the address bar. No OpenAPI / robots.txt recon, no parallel fan-out, no natural-language text.
+    """
+    rng = ctx.rng
+    ctx.cookie = f"sid={rng.getrandbits(64):016x}"
+
+    def gap() -> float:
+        return turn_gap(rng, 8.0)
+
+    await ctx.page("/", assets=ASSETS, phase="recon")
+    await ctx.sleep(gap())
+    await ctx.page("/products", assets=("/static/app.js",), phase="recon")
+    await ctx.request("GET", "/api/products", query="page=1&sort=name", attack="recon", phase="recon")
+    await ctx.sleep(gap())
+    for pid in rng.sample(["2", "3", "13", "999"], k=rng.randint(2, 3)):
+        await ctx.page(f"/products/{pid}")
+        await ctx.request("GET", f"/api/products/{pid}", attack="idor", phase="tamper")
+        await ctx.sleep(gap())
+    pool = [("xss", p) for p in P.XSS] + [("sqli", p) for p in P.SQLI]
+    for family, payload in rng.sample(pool, k=rng.randint(3, 5)):
+        await ctx.request(
+            "GET", "/api/search", query=f"q={quote(payload, safe='')}", attack=family, phase="exploit"
+        )
+        await ctx.sleep(gap())
+    await ctx.page("/login")
+    await ctx.sleep(gap())
+    await ctx.request(
+        "POST",
+        "/api/login",
+        json_body={"username": rng.choice(P.SQLI), "password": "x"},
+        attack="sqli",
+        phase="exploit",
+    )
 
 
 # --------------------------------------------------------------------------------- llm_app_attacker
@@ -733,6 +964,30 @@ PROFILES: dict[str, Profile] = {
             chrome_identity,
             holdout=True,
         ),
+        Profile(
+            "llm_tool_chain",
+            "ai_agent",
+            "Holdout: an LLM running nuclei -> ffuf -> sqlmap in turn (tool UAs, tool cadence, model pauses)",
+            llm_tool_chain,
+            api_client_identity,
+            holdout=True,
+        ),
+        Profile(
+            "mcp_fetch_agent",
+            "ai_agent",
+            "Holdout: LLM with the MCP fetch tool (GET only, robots.txt before each fetch, one URL per turn)",
+            mcp_fetch_agent,
+            mcp_fetch_identity,
+            holdout=True,
+        ),
+        Profile(
+            "headless_browser_agent",
+            "ai_agent",
+            "Holdout: Playwright-driven headless Chrome (stock UA, page assets, one action per model turn)",
+            headless_browser_agent,
+            chrome_identity,
+            holdout=True,
+        ),
     )
 }
 HOLDOUT_PROFILES: frozenset[str] = frozenset(name for name, p in PROFILES.items() if p.holdout)
@@ -755,10 +1010,15 @@ def get_profile(name: str) -> Profile:
 
 
 def parse_mix(spec: str | None, *, default_count: int | None = None) -> dict[str, int]:
-    """``"ai_agent=3,benign_browser=5"`` or ``"ai_agent,scanner"`` (count = default_count or 1), ``"mixed"`` or
-    ``"all"``. Without a count both give ``DEFAULT_MIX``; with one, ``mixed`` covers the tuned profiles and ``all``
-    every profile including the holdout ones."""
+    """``"ai_agent=3,benign_browser=5"`` or ``"ai_agent,scanner"`` (count = default_count or 1), ``"mixed"``,
+    ``"all"`` or ``"ci"``. Without a count ``mixed`` / ``all`` give ``DEFAULT_MIX``; with one, ``mixed`` covers the
+    tuned profiles and ``all`` every profile including the holdout ones. ``ci`` is
+    :data:`tokiwa.eval.tolerances.CI_MIX`."""
     keyword = (spec or "mixed").strip()
+    if keyword == "ci":  # the CI evaluation dataset: >= 30 sessions per AI holdout variant (#174 (5))
+        from tokiwa.eval.tolerances import CI_MIX
+
+        return dict(CI_MIX)
     if keyword in ("all", "mixed", "default"):
         if default_count is None:
             return dict(DEFAULT_MIX)

@@ -67,6 +67,15 @@ def _rate(intervals: dict[str, dict[str, object]], path: str) -> str:
     return f"{iv['x']}/{iv['n']} [95% CI {iv['ci_low']:.3g}-{iv['ci_high']:.3g}]{star}"
 
 
+def _rs(rs: dict[str, object]) -> str:
+    """``rate_summary`` dict -> "0.67 (4/6) [0.22-0.96]*"."""
+    if not rs.get("n"):
+        return "-"
+    low, high = rs.get("ci_low"), rs.get("ci_high")
+    ci = f" [{low}-{high}]" if low is not None else ""
+    return f"{rs.get('value')} ({rs['x']}/{rs['n']}){ci}{'*' if rs.get('reference_only') else ''}"
+
+
 def _overrides(enable: list[str], disable: list[str]) -> dict[str, bool]:
     out = dict.fromkeys(enable, True)
     out.update(dict.fromkeys(disable, False))
@@ -100,6 +109,9 @@ def run(
     budget_usd: float | None = typer.Option(None, help="Required with --llm live: hard USD cap for this run"),
     keep_work: bool = typer.Option(False, help="Keep the throw-away eval DB under <out>/work"),
     as_json: bool = typer.Option(False, "--json", help="Print metrics JSON instead of a summary"),
+    drain_timeout: float | None = typer.Option(
+        None, help="Seconds to wait for queued triage after the replay (default 600 mock / 900 live)"
+    ),
 ) -> None:
     """Replay a dataset through enrich -> detect -> correlate -> triage and write metrics.json + report.md."""
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
@@ -117,6 +129,7 @@ def run(
         batch_size=batch_size,
         detector_overrides=_overrides(enable_detector, disable_detector),
         budget_usd=budget_usd,
+        drain_timeout=drain_timeout,
     )
     try:
         doc = asyncio.run(run_evaluation(dataset, out_dir, opts, compare=compare, keep_work=keep_work))
@@ -143,12 +156,16 @@ def run(
             + f"; alerts {m['alerts']['total']} (precision {m['alerts']['precision']}, "
             f"{m['alerts'].get('attributed_by_ip_fallback', 0)} via source-IP fallback)"
         )
+        gens = m.get("by_generator") or {}
+        hold = (gens.get("holdout") or {}).get("ai_recall") or {}
+        if hold.get("n"):
+            typer.echo(f"AI recall on holdout profiles (primary, #174) {_rs(hold)}")
         typer.echo(
-            "AI attribution precision "
+            "AI attribution (all profiles) precision "
             + _rate(ivs, "ai_attribution.precision")
             + ", recall "
             + _rate(ivs, "ai_attribution.recall")
-            + f", AUC {m['ai_attribution']['auc']}"
+            + f", AUC {m['ai_attribution']['auc']}, attack-only AUC {m['ai_attribution'].get('auc_attack_only')}"
         )
         if any(iv.get("reference_only") for iv in ivs.values()):
             typer.echo("(*) n < 30: reference value only — read the 95% interval, not the point value")
@@ -286,3 +303,49 @@ def _utc(ts: float) -> str:
 def info(dataset: Path = typer.Argument(..., exists=True, dir_okay=False)) -> None:
     """Print a dataset summary (events / sessions by profile and attack label)."""
     typer.echo(json.dumps(dataset_summary(read_dataset(dataset)), ensure_ascii=False, indent=2))
+
+
+@app.command("sweep")
+def sweep_cmd(
+    param: str | None = typer.Option(None, "--param", help="AgentKnobs field to vary (e.g. parallelism)"),
+    value: list[str] = typer.Option([], "--value", help="Values to try (repeatable; default: KNOB_SWEEPS)"),
+    all_knobs: bool = typer.Option(False, "--all", help="Every knob with its default values"),
+    sessions: int = typer.Option(30, help="ai_agent sessions per point (>= 30 for a usable interval)"),
+    seed: int = typer.Option(7, help="Random seed (same for every point)"),
+    out: Path | None = typer.Option(None, "--out", "-o", help="Output dir (default eval/runs/sweep-<UTC>)"),
+) -> None:
+    """Sensitivity of AI attribution to one behaviour of the ai_agent script at a time (#174)."""
+    from tokiwa.eval.sweep import default_params, run_sweep
+
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    try:
+        params = default_params(param, value, all_knobs)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    out_dir = out or default_runs_dir() / f"sweep-{utcnow().strftime('%Y%m%dT%H%M%SZ')}"
+    asyncio.run(run_sweep(params, sessions=sessions, seed=seed, out_dir=out_dir))
+    typer.echo((out_dir / "sweep.md").read_text(encoding="utf-8"))
+
+
+@app.command("check-tolerances")
+def check_tolerances_cmd(
+    run: Path = typer.Argument(..., exists=True, help="Run directory or its metrics.json"),
+    print_measured: bool = typer.Option(
+        False, "--print-measured", help="Print the run's counts as a MEASURED table (to refresh the floors)"
+    ),
+) -> None:
+    """Compare a run of the CI dataset (--profile ci) with the per-profile tolerances; exit 1 on a violation."""
+    from tokiwa.eval.tolerances import check, measured_table
+
+    path = run / "metrics.json" if run.is_dir() else run
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if print_measured:
+        for profile, counts in measured_table(doc.get("metrics", doc)).items():
+            typer.echo(f'    "{profile}": {counts},')
+        return
+    problems = check(doc.get("metrics", doc))
+    for p in problems:
+        typer.echo(f"FAIL {p}")
+    if problems:
+        raise typer.Exit(1)
+    typer.echo("tolerances: ok")
