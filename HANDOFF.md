@@ -13,9 +13,10 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
 
 - **重要: #110（PR #241）の退行を見つけて直した**。deploy compose のサーバーの許可リストは値なしのキー（`NAME:`）で、`.env` に無い変数は
   `null` になり、Compose は**イメージの ENV を消す**。`TOKIWA_ENV` / `TOKIWA_CONFIG` 以外のイメージ既定値が消え、`deploy/compose.yaml` で起動すると
-  DB・`secret.key`・`deception.key` が `/data/data/` に作られ（WORKDIR `/data` + 既定 `./data`）、UI が出ず、同梱の Sigma ルールも読まれなかった。
-  PR #241 のマージ後に `deploy/compose.yaml` で入れ替えた環境は、**空の DB・新しい鍵で動いていて、元のデータは `/data/tokiwa.db` に残っている**
-  （新しい版で起動し直せば元の DB に戻る。その間に `/data/data/` に入ったデータは移らない）。Dockerfile の `TOKIWA_*` ENV 8 個すべてを
+  `secret.key`・`deception.key`（SQLite なら DB も）が `/data/data/` に作られ（WORKDIR `/data` + 既定 `./data`）、UI が出ず、同梱の Sigma ルールも
+  読まれなかった。PR #241 のマージ後に `deploy/compose.yaml` で入れ替えた環境は**新しい鍵で動いていて、SQLite なら DB も空、元のデータは
+  `/data/tokiwa.db` に残っている**（PostgreSQL は `.env` の URL で DB は元のまま。新しい版で起動し直せば元の鍵・DB に戻る。その間に
+  `/data/data/` に入ったデータは移らない）。Dockerfile の `TOKIWA_*` ENV 8 個すべてを
   `NAME: '${NAME:-既定値}'` で出すよう `deploy_env.IMAGE_DEFAULTS` を直し、Dockerfile の ENV と一致することをテストで、起動したコンテナで
   イメージの全 `TOKIWA_*` が保たれ UI が `/` で出ることを compose スモークで確認（CI 緑）。#111 の「DB が 600」のスモーク確認で見つかった。
 - **#111**: エントリポイントで `umask 077`、既存の DB（`*.db` / `-wal` / `-shm`）を `chmod 600`。スモークで `/data/tokiwa.db`・`secret.key` が 600。
@@ -42,7 +43,10 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   判断待ちの #208 / #211 / #215。
 - **要判断事項**: (1) #207 の上限を既定で付けるか（今は opt-in）。(2) #232 `server.expose_docs` の既定値。(3) #206 の strict 既定化。
   (4) tests/core の CLI テストを PostgreSQL でも回すか（`db` フィクスチャ化が必要。8 件が DB を消さない前提）。
-- **次の一手**: ドラフト PR の CI（特に新しい `backend (pytest on PostgreSQL)`）を確認 → ユーザーのレビュー → マージ。
+- **Issue の扱い**: PR で閉じるのは #111 #82 #113 #214 #229。#207・#206・#232 は実装済みだが要判断が残るので開けたまま（コメント済み）、
+  #189 は (5) だけ実装（(4) のエージェント側の二分割が残る）。
+- **次の一手**: ドラフト PR の CI（特に新しい `backend (pytest on PostgreSQL)`）を確認 → ユーザーのレビュー → マージ → 要判断 (1)〜(3) を決めて
+  #207・#206・#232 を閉じる。
 
 ## 開けたままだった 7 件の実装（2026-12-03、PR JUCK-Kurohasu/TOKIWA#241）— #162 #40 #110 #105 #109 #127 #174
 
