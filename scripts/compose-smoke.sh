@@ -97,6 +97,7 @@ TOKIWA_LOG_LEVEL=INFO
 POSTGRES_PASSWORD=superuser-secret-not-for-the-server
 TOKIWA_GATE__INGEST_TOKEN=tkw_gate_token_not_for_the_server
 COMPOSE_PROJECT_NAME=ignored-by-smoke
+TOKIWA_MEM_LIMIT=1g
 ENV
 use_project tokiwa-smoke-sqlite -f "$ROOT/deploy/compose.yaml" --env-file "$WORK/sqlite.env"
 TOKIWA_IMAGE="$IMAGE" TOKIWA_PORT=18788 "${COMPOSE[@]}" up -d --no-build tokiwa
@@ -110,6 +111,9 @@ for name in POSTGRES_PASSWORD TOKIWA_GATE__INGEST_TOKEN COMPOSE_PROJECT_NAME; do
 	fi
 done
 [ "$(in_server printenv TOKIWA_ENV)" = "prod" ] || fail "the image default TOKIWA_ENV was lost"
+# Opt-in resource limit from .env (#207): applied to the container, and it is not a server setting.
+[ "$(docker inspect -f '{{.HostConfig.Memory}}' "$("${COMPOSE[@]}" ps -q tokiwa)")" = "1073741824" ] ||
+	fail "TOKIWA_MEM_LIMIT=1g was not applied"
 in_server tokiwa db status >/dev/null || fail "tokiwa db status: schema not current"
 # The database is readable by its owner only (audit #111: it was 0644 while secret.key was 0600).
 for f in /data/tokiwa.db /data/secret.key; do
@@ -161,6 +165,8 @@ foreign="$(psql_tokiwa "SELECT count(*) FROM pg_tables WHERE schemaname = 'publi
 [ -n "$(psql_tokiwa "SELECT version_num FROM alembic_version")" ] || fail "schema not stamped"
 [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$("${COMPOSE[@]}" ps -q postgres)")" = "true" ] ||
 	fail "postgres root filesystem is writable"
+[ "$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}' "$("${COMPOSE[@]}" ps -q tokiwa)")" = "0 0" ] ||
+	fail "the server has a resource limit although none was set (#207: opt-in)"
 if in_server printenv POSTGRES_PASSWORD >/dev/null; then
 	fail "POSTGRES_PASSWORD reached the server"
 fi

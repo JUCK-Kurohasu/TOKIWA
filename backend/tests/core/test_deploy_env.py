@@ -72,6 +72,18 @@ def test_check_env_reports_typos_and_names_the_server_never_gets() -> None:
     assert "Gate" in findings["TOKIWA_GATE__INGEST_TOKEN"]
 
 
+def test_compose_interpolation_variables_are_not_reported_as_typos() -> None:
+    # A new ${VAR} in deploy/compose.yaml must be registered (deploy_env.COMPOSE_ONLY and
+    # config_diagnostics.OPERATIONAL_ENV_VARS), otherwise `tokiwa config check-env .env` calls it a typo.
+    import re
+
+    text = (REPO / "deploy" / "compose.yaml").read_text(encoding="utf-8")
+    names = set(re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)", text))
+    assert {"TOKIWA_MEM_LIMIT", "TOKIWA_GATE_CPUS", "POSTGRES_MEM_LIMIT"} <= names
+    findings = check_env(dict.fromkeys(names, "x"))
+    assert findings == [], [(f.name, f.problem) for f in findings]
+
+
 def test_env_example_is_clean_and_cli_exit_codes(tmp_path: Path) -> None:
     from tokiwa.cli import app
 

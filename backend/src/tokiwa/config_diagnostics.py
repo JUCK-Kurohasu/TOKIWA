@@ -58,6 +58,10 @@ OPERATIONAL_ENV_VARS: frozenset[str] = frozenset(
         "TOKIWA_PORT",
         "TOKIWA_GATE_BIND",
         "TOKIWA_GATE_PORT",
+        "TOKIWA_MEM_LIMIT",  # deploy/compose.yaml resource limits (audit #207)
+        "TOKIWA_CPUS",
+        "TOKIWA_GATE_MEM_LIMIT",
+        "TOKIWA_GATE_CPUS",
         "TOKIWA_DB_APP_USER",  # deploy/compose.yaml postgres service -> deploy/postgres-init (audit #110)
         "TOKIWA_DB_APP_PASSWORD",
         "TOKIWA_DB_APP_PASSWORD_FILE",

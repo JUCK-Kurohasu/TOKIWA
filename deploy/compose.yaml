@@ -306,6 +306,11 @@ services:
         condition: service_healthy
         required: false # only when the postgres profile is enabled
     stop_grace_period: 30s
+    # Resource limits (audit #207), opt-in: set TOKIWA_MEM_LIMIT (e.g. 2g) / TOKIWA_CPUS (e.g. 2) in .env. 0 = none,
+    # the default, because a server killed by the OOM killer during an attack stops detecting silently; size the
+    # limit to the host (docs/deploy.md §2) rather than guessing one here.
+    mem_limit: ${TOKIWA_MEM_LIMIT:-0}
+    cpus: ${TOKIWA_CPUS:-0}
 
   postgres:
     image: postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
@@ -410,6 +415,10 @@ services:
     depends_on:
       tokiwa:
         condition: service_healthy
+    # Resource limits (audit #207), opt-in like the server's (0 = none). The Gate is on the request path of the
+    # protected site: a CPU limit throttles real traffic too, and memory holds buffered bodies / tarpit requests.
+    mem_limit: ${TOKIWA_GATE_MEM_LIMIT:-0}
+    cpus: ${TOKIWA_GATE_CPUS:-0}
 
 volumes:
   gate-state:

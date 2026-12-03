@@ -1,5 +1,5 @@
 # TOKIWA CI: backend (ruff + pytest), frontend (typecheck + lint + build), Docker image (build + smoke test),
-# and infra lint (actionlint / hadolint / shellcheck). Needs no secrets: the LLM is always the mock provider.
+# infra lint (actionlint / hadolint / shellcheck) and a secret scan of the whole history (gitleaks). Needs no secrets: the LLM is always the mock provider.
 # Third-party actions are pinned to commit SHAs (version in the trailing comment), tool images to tag + digest.
 # Dependency vulnerability audit: dependency-audit.yml. Dependabot is off for this repository; a ready-made config is
 # kept at deploy/ci/dependabot.yml.disabled.
@@ -151,3 +151,24 @@ jobs:
         run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d scripts/*.sh deploy/*.sh
       - name: wiki consistency (docs/wiki, all languages)
         run: python3 scripts/check_wiki.py docs/wiki
+
+  secrets:
+    # Committed secrets (audit #207, from #104): every commit of the history, not just the tree. Findings are
+    # printed redacted. A false positive goes into .gitleaks.toml as a narrow allowlist entry, never a rule removal.
+    name: secret scan (gitleaks, full history)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks git
+        # Digest of the v8.30.1 multi-arch index, read from ghcr.io on 2026-12-03. safe.directory is given as
+        # command-scope config (GIT_CONFIG_*), so the scan works whatever uid the image runs as.
+        run: >-
+          docker run --rm -v "$PWD:/repo"
+          -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo
+          --entrypoint gitleaks
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git --redact --verbose --no-banner /repo

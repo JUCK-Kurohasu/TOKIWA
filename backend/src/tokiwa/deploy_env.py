@@ -85,6 +85,10 @@ COMPOSE_ONLY: frozenset[str] = frozenset(
         "TOKIWA_PORT",
         "TOKIWA_GATE_BIND",
         "TOKIWA_GATE_PORT",
+        "TOKIWA_MEM_LIMIT",
+        "TOKIWA_CPUS",
+        "TOKIWA_GATE_MEM_LIMIT",
+        "TOKIWA_GATE_CPUS",
     }
 )
 
