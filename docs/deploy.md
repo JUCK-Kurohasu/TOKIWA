@@ -140,6 +140,8 @@ docker run --rm --network <lab-net> -e TOKIWA_HEALTHCHECK_URL=none tokiwa:local 
   `--db` で画面からの LLM 上書き、`--check` で問題があれば終了コード 1）。秘密は `<set>` と表示する。
 - `.env` は compose の変数展開（`--env-file .env`）に使う。`.env` 内で `${TOKIWA_DB_APP_PASSWORD}` のような参照が使える。
   **どのコンテナにも `.env` 全体は渡さない**（監査 #71 / #110）。
+  - **必ず `--env-file .env` を付ける**（`make up` は付ける）。値は Compose がこのファイルから読む。付けないと Compose は
+    `deploy/.env` を探し、サーバーは `.env` の設定を何も受け取らずに起動する（以前は `env_file: ../.env` で付けなくても届いた）。
   - **tokiwa サーバー**: `deploy/compose.yaml` の `tokiwa.environment` に列挙した変数（サーバーが読む全設定 `TOKIWA_*` と
     秘密の `*_FILE`、`ANTHROPIC_API_KEY`、`FORWARDED_ALLOW_IPS`、`HTTPS_PROXY` / `NO_PROXY` / `SSL_CERT_FILE` など）のうち、
     `.env` で設定したものだけが渡る（値の無いキーは `.env` に無ければ渡らないので、イメージの既定値が残る）。PostgreSQL の
@@ -149,7 +151,8 @@ docker run --rm --network <lab-net> -e TOKIWA_HEALTHCHECK_URL=none tokiwa:local 
     直下の **`server.env`**（任意。無ければ読まない）に書く。
   - **`.env` の確認**: `tokiwa config check-env .env` が、綴りの誤り（`TOKIWA_LLM_PROVIDER` など）と、サーバーに渡らない変数を
     報告する（問題があれば終了コード 1）。サーバーに渡らない変数はサーバー自身の起動時の警告（#161）にも出ないので、
-    `.env` を変えたら実行する。イメージがあれば `docker run --rm -v "$PWD/.env:/tmp/.env:ro" tokiwa:local config check-env /tmp/.env`。
+    `.env` を変えたら実行する。イメージがあれば `docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/.env:/tmp/.env:ro" tokiwa:local config check-env /tmp/.env`
+    （`--user` は権限 600 の `.env` を読むため）。
   - **Gate** に渡るのは `gate.environment` に列挙した変数（`TOKIWA_GATE__*`、`TOKIWA_LLM__REDACTION__*`、
     `TOKIWA_DECEPTION__CANARY_HEADER`、`TOKIWA_ENV`、`TOKIWA_LOG_LEVEL`）のうち `.env` で設定したものだけ。
 

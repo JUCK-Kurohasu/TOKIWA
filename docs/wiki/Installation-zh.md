@@ -32,7 +32,7 @@ make up                  # = docker compose -f deploy/compose.yaml --env-file .e
 编写 `.env` 后请检查（报告拼写错误和不会传给服务器的变量；没有问题时显示 `ok`）：
 
 ```bash
-docker run --rm -v "$PWD/.env:/tmp/.env:ro" tokiwa:local config check-env /tmp/.env   # make up 之后（镜像已存在）
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/.env:/tmp/.env:ro" tokiwa:local config check-env /tmp/.env   # make up 之后（镜像已存在）
 ```
 
 ### 单独用 docker 运行

@@ -434,6 +434,10 @@ async def _low_trust_basis(alert_id: str | None, incident_id: str | None) -> lis
     ``ingest.trust=low`` marks ``gate.*`` / ``deception.*`` events sent with a token that lacks the ``gate`` scope
     (:mod:`tokiwa.api.routes.ingest`): anyone holding an ordinary ingest token can write them with any source IP
     (audit #40). An alert without evidence, or whose evidence is gone, is not called low-trust.
+
+    A proposal without ``alert_id`` / ``incident_id`` is not checked. The only automated producer, triage
+    (``TriageService._propose_actions``), always passes one of them; keep it that way for any new producer.
+    End to end: tests/api/test_framing_end_to_end.py.
     """
     rows, events = await _evidence(alert_id, incident_id)
     if not rows:

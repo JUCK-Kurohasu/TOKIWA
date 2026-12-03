@@ -32,7 +32,7 @@ make up                  # = docker compose -f deploy/compose.yaml --env-file .e
 `.env` を書いたら確認します（綴りの誤り・サーバーに渡らない変数を報告。問題が無ければ `ok`）:
 
 ```bash
-docker run --rm -v "$PWD/.env:/tmp/.env:ro" tokiwa:local config check-env /tmp/.env   # make up の後（イメージがある）
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/.env:/tmp/.env:ro" tokiwa:local config check-env /tmp/.env   # make up の後（イメージがある）
 ```
 
 ### docker 単体で動かす

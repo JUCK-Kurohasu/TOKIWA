@@ -110,7 +110,23 @@ for name in POSTGRES_PASSWORD TOKIWA_GATE__INGEST_TOKEN COMPOSE_PROJECT_NAME; do
 done
 [ "$(in_server printenv TOKIWA_ENV)" = "prod" ] || fail "the image default TOKIWA_ENV was lost"
 in_server tokiwa db status >/dev/null || fail "tokiwa db status: schema not current"
-echo "ok: allowlisted environment, healthy, schema current"
+# The documented upgrade procedure (docs/deploy.md §6): stop, migrate in a one-off container, start again.
+"${COMPOSE[@]}" stop tokiwa >/dev/null
+TOKIWA_IMAGE="$IMAGE" "${COMPOSE[@]}" run --rm --no-deps tokiwa db upgrade | grep -q "now at" ||
+	fail "tokiwa db upgrade in a one-off container"
+TOKIWA_IMAGE="$IMAGE" TOKIWA_PORT=18788 "${COMPOSE[@]}" up -d --no-build tokiwa
+wait_healthy tokiwa
+# The documented .env check (a mode-600 file, read with the caller's uid).
+printf 'TOKIWA_SERVER__BASE_URL=http://x\nTOKIWA_LLM_PROVIDER=mock\n' >"$WORK/check.env"
+chmod 600 "$WORK/check.env"
+set +e
+out="$(docker run --rm --user "$(id -u):$(id -g)" -v "$WORK/check.env:/tmp/.env:ro" "$IMAGE" config check-env /tmp/.env 2>&1)"
+rc=$?
+set -e
+if [ "$rc" != "1" ] || ! grep -q "TOKIWA_LLM_PROVIDER" <<<"$out"; then
+	fail "config check-env did not report the typo (rc=$rc): $out"
+fi
+echo "ok: allowlisted environment, healthy, schema current, db upgrade and check-env run in the image"
 stop_project
 
 # --------------------------------------------------------------------------------------------- 2. deploy, postgres

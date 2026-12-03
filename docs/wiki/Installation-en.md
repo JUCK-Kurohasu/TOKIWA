@@ -32,7 +32,7 @@ make up                  # = docker compose -f deploy/compose.yaml --env-file .e
 Check `.env` after editing it (reports typos and variables the server would not get; prints `ok` when clean):
 
 ```bash
-docker run --rm -v "$PWD/.env:/tmp/.env:ro" tokiwa:local config check-env /tmp/.env   # after make up (the image exists)
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/.env:/tmp/.env:ro" tokiwa:local config check-env /tmp/.env   # after make up (the image exists)
 ```
 
 ### Running with plain docker

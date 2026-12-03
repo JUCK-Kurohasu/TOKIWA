@@ -24,6 +24,9 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   (3) トークンごとの監視 `respond/token_monitor.py`（ジョブ `sensor.token_monitor`、`detection.token_monitor_*`）: 学習期間のあと、
   量の急増・初めての dataset（Gate スコープ無しの `gate.*` / `deception.*` は high）・初めてのセンサー ID で `sensor.token_anomaly`
   （送信元 IP なし）。メモリ上・ワーカーごと・再起動で学習し直し。
+  監査の筋書きを通しで確認するテスト `tests/api/test_framing_end_to_end.py`（ingest-only トークンの偽造 `gate.http` → 提案 0 件・
+  対照の Gate トークンでは提案あり。修正を外すと被害者 IP に 2 件の提案が出て落ちることを確認済み）。`alert_id` / `incident_id` の
+  無い自動の提案は確認しない（唯一の作り手 triage は常にどちらかを渡す。新しい作り手を足すときの規則として docstring に明記）。
 - **#110 #105 #109 compose**: サーバーに `.env` 全体を渡さず、サーバーが読む変数の許可リスト（設定から生成、`tokiwa config server-env
   [--write]`、テストで同期を保証）。逃げ道は `server.env`。許可リストで #161 の警告に出なくなる綴り誤りは `tokiwa config check-env .env`
   で確認。postgres はアプリ用ロール `tokiwa_app`（新しいボリュームで `deploy/postgres-init/` が作成。DB 所有者・非 superuser）、
@@ -47,8 +50,11 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   frontend の型検査（`format.test.ts` の `process`）で落ちていた。react-router を 7.18.7 に、テストはグローバルの宣言で対応。
 - **既定動作の変更（要判断）**: (1) 証拠が低信頼だけなら自動の提案を作らない。(2) deploy compose のサーバーは許可リストの変数だけを受け取る
   （`.env` の未知の名前は届かない → `check-env`）。(3) スキーマが古い DB では起動しない（`database.auto_upgrade` は既定 false）。
-  (4) 評価のモック LLM の待ち時間 60 → 600 秒（大きな実行の数値が変わる）。
-- **残り・限界**: トークン監視はメモリ上（複数ワーカーでは分断、再起動で学習し直し）。既存の postgres ボリュームのロール分離は手作業
+  (4) 評価のモック LLM の待ち時間 60 → 600 秒（大きな実行の数値が変わる）。(5) `docker compose -f deploy/compose.yaml` には
+  **`--env-file .env` が必須**（`make up` は付ける）。以前は `env_file: ../.env` で付けなくても設定が届いたが、今は付けないと Compose が
+  `deploy/.env` を探し、サーバーは設定を何も受け取らない（compose の冒頭・`docs/deploy.md` §5 に明記）。
+- **残り・限界**: 侵害されたログ送信元は、許可された dataset・センサー ID の範囲では今もログの内容（送信元 IP）を偽れる（縛り・
+  監視・低信頼の除外で狭めただけ）。トークン監視はメモリ上（複数ワーカーでは分断、再起動で学習し直し）。既存の postgres ボリュームのロール分離は手作業
   （`docs/deploy.md` §8）。`headless_browser_agent` を AI と判定できない点は検知の課題として残る（許容範囲は 0 を下限に記録）。
   感度の掃引の結果は下（取れた分）。
 

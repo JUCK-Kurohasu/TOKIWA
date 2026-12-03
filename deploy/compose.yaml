@@ -2,6 +2,10 @@
 #
 #   cp .env.example .env                                         # at the repository root, then edit
 #   docker compose -f deploy/compose.yaml --env-file .env up -d --build
+#
+# Always pass `--env-file .env` (`make up` does). The server takes its settings from the variables Compose reads
+# from that file (audit #110: no env_file with the whole .env any more); without it Compose looks for deploy/.env and
+# the server starts with none of your settings. Check a .env with `tokiwa config check-env .env`.
 #   open http://localhost:8788  ->  create the first admin on /setup
 #
 # Optional profiles (enable with --profile <name> or COMPOSE_PROFILES=<a>,<b> in .env):

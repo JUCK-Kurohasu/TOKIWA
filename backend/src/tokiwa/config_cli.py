@@ -193,7 +193,14 @@ def check_env(
     if not path.is_file():
         typer.echo(f"error: {path} not found", err=True)
         raise typer.Exit(2)
-    findings = check_env_file(path)
+    try:
+        findings = check_env_file(path)
+    except OSError as exc:  # e.g. a mode-600 .env read by the image's uid 10001
+        typer.echo(
+            f'error: cannot read {path}: {exc.strerror or exc}. In Docker, add --user "$(id -u):$(id -g)".',
+            err=True,
+        )
+        raise typer.Exit(2) from None
     for f in findings:
         typer.echo(f"{path}: {f}")
     if findings:
