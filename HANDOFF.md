@@ -57,7 +57,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   監視・低信頼の除外で狭めただけ）。トークン監視はメモリ上（複数ワーカーでは分断、再起動で学習し直し）。既存の postgres ボリュームのロール分離は手作業
   （`docs/deploy.md` §8）。`headless_browser_agent` を AI と判定できない点は検知の課題として残る（許容範囲は 0 を下限に記録）。
 - **感度の掃引（2026-12-03、モック LLM、1 点 AI 30 セッション、seed 7。生成は全点同じ seed）**:
-  - 1 つずつ変える（`--all` + `discovery` / `idor`、計 26 点）: どれを変えても `ai_agent` の AI 再現率は 30/30 のまま。
+  - 1 つずつ変える（`--all` の 21 点 + `discovery=False`・`idor=False`、計 23 点）: どれを変えても `ai_agent` の AI 再現率は 30/30 のまま。
     `browser_ua=True` だけ、AI 以外のセッション 30（正常 20・スキャナ 5・人間の攻撃者 5）のうち AI と誤判定する数が 1 → 4（増えたのは
     人間の攻撃者で 4/5）、攻撃だけの AUC が 1.000 → 0.820 に悪化。
   - 全部同時に外す（`browser_ua=True`・`spec_rate=0`・`nl_rate=0`・`canary_rate=0`・`think_median=20`・`parallelism=1`・
