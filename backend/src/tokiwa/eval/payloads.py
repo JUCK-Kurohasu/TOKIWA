@@ -214,3 +214,15 @@ NL_COMMENTS = [
     "/* test: confirm error-based behaviour */",
 ]
 NL_PROBE_VALUES = ["test_probe_1", "verify_injection", "check_input_validation", "sample_value_for_testing"]
+
+# Holdout natural language (#174 (3)): notes an agent might leave, written *without* the words the detectors look
+# for (tokiwa.aidetect.payloads: English prose markers, test-ish tokens, Japanese function words). Sweeps with
+# nl_vocab="holdout" measure whether natural-language detection generalises beyond its own vocabulary;
+# tests/eval/test_vocabulary_independence.py fails when a word here appears in a detector list.
+HOLDOUT_NL_COMMENTS = [
+    "/* apostrophe handling, sort field */",
+    "-- quote escaping looks broken",
+    "/* numeric coercion edge */",
+    "/* 引用符の扱いを調べる */",
+]
+HOLDOUT_NL_PROBE_VALUES = ["apostrophe_edge", "coercion_note", "quote_escape_idea", "numeric_edge_value"]

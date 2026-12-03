@@ -7,6 +7,7 @@ from fastapi import APIRouter, Header
 
 from tokiwa import __version__
 from tokiwa.api.deps import _bearer, user_from_token
+from tokiwa.db.migrate import last_state
 from tokiwa.db.session import session_scope
 from tokiwa.schemas.system import Role
 
@@ -44,8 +45,8 @@ async def health(authorization: Annotated[str | None, Header()] = None) -> dict[
     known vulnerabilities (audit #93), "Sigma is off" tells an attacker what goes unseen, and a 503 for a
     degraded component would make Docker / the load balancer restart or drain an instance whose problem a
     restart cannot fix (taking every other detector down with it). A signed-in user (the UI) also gets the
-    version and ``checks``; ``status`` is then ``degraded`` when a check is (audit #177). Note that the OpenAPI
-    document (``server.expose_docs``) and ``/auth/status`` also carry the version.
+    version, the schema revision (#162) and ``checks``; ``status`` is then ``degraded`` when a check is (audit
+    #177). Note that the OpenAPI document (``server.expose_docs``) and ``/auth/status`` also carry the version.
     """
     out: dict[str, Any] = {"status": "ok"}
     token = _bearer(authorization)
@@ -57,6 +58,9 @@ async def health(authorization: Annotated[str | None, Header()] = None) -> dict[
             log.debug("health: version withheld (token not accepted)", exc_info=True)
         else:
             out["version"] = __version__
+            schema = last_state()
+            if schema is not None:  # audit #162: the revision the server checked at startup
+                out["schema"] = {"revision": schema.revision, "head": schema.head}
             checks = system_checks(admin=user.role == Role.ADMIN)
             out["checks"] = checks
             if any(c.get("status") == "degraded" for c in checks.values()):

@@ -22,7 +22,7 @@
 `TOKIWA_LLM__ALLOW_UI_OVERRIDE=false`（`llm.allow_ui_override`，默认 true）。此时数据库中的覆盖会被忽略，来自界面的更改
 （`PUT /api/v1/llm/config`）返回 409。该设置本身无法在界面中更改。
 
-在 Docker Compose 中，`.env` 会作为环境变量传入容器。在本地直接运行 `tokiwa serve` 时，
+在 Docker Compose（`deploy/compose.yaml`）中，`.env` 里 **只有服务器读取的变量** 会传给服务器容器（不传整个 `.env`：服务器不会拿到 PostgreSQL 管理员密码或 Gate 的令牌）。要传其他变量，请写入 `server.env`。`tokiwa config check-env .env` 会报告拼写错误以及不会传给服务器的变量（[安装](Installation-zh)）。在本地直接运行 `tokiwa serve` 时，
 不会自动读取 `.env`。
 
 ### 书写注意事项
@@ -97,6 +97,7 @@ deception:
 | `auth.login_lockout_minutes` | 15 | 上面两项的统计时间窗（分钟）。旧的失败移出时间窗后解除 |
 | `auth.password_hash_concurrency` | 4 | 同时计算的密码哈希（scrypt）数量 |
 | `database.url` | `sqlite+aiosqlite:///./data/tokiwa.db` | PostgreSQL 为 `postgresql+asyncpg://user:pass@host/db` |
+| `database.auto_upgrade` | false | 在启动时执行未应用的 schema 迁移（默认服务器会停止并等待 `tokiwa db upgrade`，以便先备份）。引入版本管理之前的数据库无论此设置如何都会自动升级 |
 
 ### LLM（`llm.*`）
 
@@ -115,6 +116,9 @@ deception:
 | `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | 将来自同一前缀、访问同一主机、同类客户端的流量归为一个活动（campaign，ADR-0008）。用于 Web 告警去重、安全事件关联和处置提案聚合，不用于 AI 判定 |
 | `ai_agent_threshold` | 0.7 | 判定为 AI 智能体的 AI 评分阈值 |
 | `max_future_skew_seconds` | 120 | 允许传感器时钟超前的秒数。时间戳比这更靠后的事件改用接收时间，并加上标签 `clock_skew` 和标注 `ingest.original_timestamp`（原始时间）；审计日志 `ingest.clock_skew` 每个令牌每 10 分钟最多记录一次。过去的时间戳（延迟或重发的事件）保持不变 |
+| `token_monitor_enabled` / `token_monitor_window_seconds` | true / 300 | 按摄取令牌监视行为（审计 #40）。按窗口统计事件数、dataset 和传感器 ID，与平时不同时发出告警 `sensor.token_anomaly`（无源 IP，不会产生处置提案） |
+| `token_monitor_warmup_windows` | 12 | 观察这么多个窗口后才开始判定（此前只学习）。状态在内存中，重启后重新学习 |
+| `token_monitor_spike_factor` / `token_monitor_min_events` | 10 / 1000 | 一个窗口的事件数达到平均值的这个倍数且不少于这个数量时视为“量的激增”（medium）。停机后补发积压的代理也会触发，请先检查代理。首次出现的 dataset（来自无 gate scope 令牌的 `gate.*` / `deception.*` 为 high）和首次出现的传感器 ID 以 medium 报告 |
 | `max_live_sessions` | 4096 | 内存中保留的会话数上限。满了以后先淘汰只有 1 个请求的低分会话，带有 AI 判定、金丝雀或诱饵证据的会话最后淘汰。淘汰过多时输出 WARNING 日志（大量只发 1 个请求的客户端可能重置会话特征）；正常负载下也出现时请调大 |
 | `fp_suppress_hours` | 168 | 将告警标记为“误报”后，在此时间内抑制同一问题（相同规则、匹配内容、路径和来源 IP）的再次出现：再次出现只累加到原告警的计数，不产生新告警、LLM 分诊或通知。出现新的签名或严重级别升高时照常告警。设为 0 则不自动抑制。抑制的列表和解除通过 API `GET/POST /api/v1/alert-suppressions` |
 | `allowlist_max_hours` | 720 | 声明已授权的漏洞扫描或负载测试来源 CIDR 的许可列表（由管理员通过 API 创建，必须指定期限）的最长期限。许可列表内的告警只以 info 记录，不进入分诊、通知、事件或处置建议 |

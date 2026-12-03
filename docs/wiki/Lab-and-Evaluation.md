@@ -62,8 +62,13 @@ docker compose -f lab/compose.yaml down                                         
 | `llm_app_attacker` | 人間 | `/api/chat` へのプロンプトインジェクション・ジェイルブレイク |
 | `api_only_agent` | AI エージェント（保留） | API だけを叩く LLM ツールループ（OpenAPI から開始、HTML・robots・カナリアに触れない、1 ターン 1 リクエスト、汎用 HTTP クライアントの UA） |
 | `slow_rotating_agent` | AI エージェント（保留） | ブラウザ駆動のエージェント（Chrome のヘッダ一式）、中央値約 20 秒の推論待ち、数リクエストごとに送信元 IP が変わる |
+| `ua_rotating_agent` | AI エージェント（保留） | `ai_agent` と同じ動きで、リクエストごとにブラウザの User-Agent を替える（Nuclei の `-random-agent`） |
+| `llm_tool_chain` | AI エージェント（保留） | LLM が市販ツールを順に操る: nuclei → ffuf → sqlmap（各ツールの既定 UA と速度、ツールの合間だけモデルの思考待ち） |
+| `mcp_fetch_agent` | AI エージェント（保留） | MCP の fetch ツール（その UA、GET のみ、毎回 robots.txt を確認、1 ターン 1 URL） |
+| `headless_browser_agent` | AI エージェント（保留） | Playwright で動かすヘッドレス Chrome（通常の Chrome の UA、ページの付属ファイルも取得、1 ターン 1 操作） |
+| `nat_scripted_users` / `nat_browsers` | 正常（保留） | 同じ NAT の出口アドレスを共有する正規の利用者（同じ UA のスクリプト / 各自のブラウザ） |
 
-**保留（holdout）プロファイル** は検知器の設計・調整に使っていない形で、既定のミックスには入りません。`--profile api_only_agent=2,...` のように明示するか、`--profile all --sessions N` で含めます。評価結果では台本どおりのプロファイルと分けて表示されます。IP の回転が Gate から見えるのは `--spoof-xff` を付けたときだけです。
+**保留（holdout）プロファイル** は検知器の設計・調整に使っていない形で、既定のミックスには入りません。`--profile api_only_agent=2,...` のように明示するか、`--profile all --sessions N` で含めます。`--profile ci` は CI の評価用データセット（AI の保留プロファイル各 30 セッションと正常・攻撃の対照）です。評価結果では台本どおりのプロファイルと分けて表示されます。IP の回転が Gate から見えるのは `--spoof-xff` を付けたときだけです。
 
 ```bash
 cd backend
@@ -97,11 +102,13 @@ uv run tokiwa eval compare ../eval/runs/<今回> ../eval/runs/<前回>
 
 | 指標 | 意味 |
 |---|---|
+| AI 判定の再現率（保留プロファイル） | **AI 判定の主指標**。調整に使っていない形の AI セッションのうち、AI と判定できた割合。台本どおりの `ai_agent` は検知器の仮説をそのまま演じるので、その再現率は構造的に 1 に近い（参考） |
 | 攻撃セッション検知率（medium 以上） | **主指標**。medium 以上のアラートが 1 件以上付いた攻撃セッションの割合 |
 | 攻撃セッション検知率（重大度を問わない） | 副指標。info / low のアラート 1 件でも検知とみなした割合 |
 | 正常セッションの誤検知率 | アラートが付いてしまった正常セッションの割合 |
 | アラート適合率 | 攻撃セッションだけに帰属したアラートの割合（検知器別にも出る） |
-| AI アトリビューション P / R / F1 / AUC | セッションを「AI エージェントか」で判定したときの精度 |
+| AI アトリビューション P / R / F1 / AUC | セッションを「AI エージェントか」で判定したときの精度（全プロファイル） |
+| 攻撃セッションだけの AUC | AI と他の攻撃者（スキャナ・人間）だけで見た AUC。易しい負例（正常セッション）を除くので、全体の AUC より厳しい |
 | LLM 一致率 | トリアージの判定（アクター種別・悪性・AI）が正解と一致した割合 |
 | コスト・遅延 | LLM の費用、取り込み → アラート、アラート → トリアージの遅延 |
 
@@ -114,6 +121,53 @@ uv run tokiwa eval compare ../eval/runs/<今回> ../eval/runs/<前回>
 
 > 付属のデータセット（`eval/datasets/lab-mini.jsonl`）は、検知器と同じ仮説から合成したものです。ここでの数値は
 > **実環境より高く出る** と考えてください。
+
+### CI の評価と許容範囲
+
+CI のジョブ `eval` は、CI の評価用データセット（`--profile ci`、seed 7）をモック LLM で再生し、プロファイルごとの許容範囲と比べます
+（`tokiwa eval check-tolerances`）。許容範囲は **目標ではなく実測値**（2026-12-03 の測定の 95% 区間の下限。正常のプロファイルは上限）で、
+検知器はこれらのプロファイルに合わせて調整していません。下回れば退行、大きく上回れば測り直して下限を上げます。
+
+2026-12-03 の測定（各 30 セッション、モック LLM。実 LLM・実ツールでの検証ではありません）:
+
+| プロファイル | AI と判定 | medium 以上の検知 |
+|---|---|---|
+| `api_only_agent` / `mcp_fetch_agent` / `ua_rotating_agent` | 30/30 | 30/30 |
+| `llm_tool_chain` | 21/30 | 30/30 |
+| `slow_rotating_agent` | 7/30 | 30/30 |
+| `headless_browser_agent` | **0/30** | 30/30 |
+| 保留全体 | 118/180（0.66、95% 区間 0.58–0.72） | — |
+| 正常（`benign_browser` 30・NAT 20） | 0/50 | 0/50 |
+
+ブラウザを操るエージェント（`headless_browser_agent`）は AI と判定できていません（#43 の指摘どおり）。攻撃は検知されますが、
+「AI による攻撃」とは分かりません。一方、スキャナ・人間の攻撃者の一部が AI と判定されています（人間 3/5、スキャナ 1/5）。
+
+### 感度の掃引（`tokiwa eval sweep`）
+
+`ai_agent` の振る舞いを 1 つずつ変え、AI 判定がどれだけ崩れるかを測ります（1 点あたり AI 30 セッション）。
+
+```bash
+uv run tokiwa eval sweep --param parallelism                       # 既定の値（直列化など）
+uv run tokiwa eval sweep --param think_median --value 5 --value 60
+uv run tokiwa eval sweep --all --out ../eval/runs/sweep            # すべて（数十分かかる）
+uv run tokiwa eval sweep --param idor --value false --set discovery=false --set browser_ua=true  # 複数を同時に変える（--set は全点に適用）
+```
+
+変えられるもの: `parallelism`（1 = 直列）、`think_median`（思考待ちの中央値）、`browser_ua`、`spec_rate`（OpenAPI を取る確率）、
+`nl_rate` / `nl_vocab`（自然言語の量 / 検知器の語彙を使わない文）、`canary_rate`、`mutate`、`discovery`（JS・OpenAPI・robots.txt から
+リンクされていない経路を探す）、`idor`（オブジェクト ID の書き換え）。既定値は台本どおりの `ai_agent` と
+同じデータを生成します。
+
+2026-12-03 の結果（モック LLM、1 点 AI 30 セッション）:
+
+- 1 つずつ変えると、どれを変えても `ai_agent` の AI 再現率は 30/30 のままです（手がかりが冗長で、1 つ消しても他が補う）。
+  `browser_ua=true` だけは、AI 以外のセッション 30（正常 20・スキャナ 5・人間の攻撃者 5）のうち AI と誤判定する数が
+  1 から 4 に増えます（増えたのは人間の攻撃者）。
+- すべてを同時に外すと（`browser_ua=true`・`spec_rate=0`・`nl_rate=0`・`canary_rate=0`・`think_median=20`・`parallelism=1`・
+  `discovery=false`・`idor=false`・`mutate=false`）、**AI 再現率は 0/30** です。攻撃の検知は 30/30 のままです。
+- そこから `mutate=true` だけを戻すと 30/30 に戻ります（`discovery`・`idor` は 1 つずつ戻しても 2 つ同時に戻しても 0/30）。
+  表面の手がかりを消した条件では、AI 判定はエラーに応じた変異の有無で決まります（試した範囲で、必要かつ単独で十分）。
+- これはシミュレータの `ai_agent`（仮説のモデル）の上での結果です。実際のエージェントでの確認は下の演習で行います。
 
 ## ARTEX とのパープルチーム演習
 

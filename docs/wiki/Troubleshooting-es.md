@@ -61,6 +61,12 @@ Es posible que el comando y el servidor estén usando bases de datos distintas. 
 así que ejecute el comando en el mismo directorio que el servidor (`backend/`) y con las mismas variables de entorno. Con Docker, use
 `docker compose ... exec tokiwa tokiwa token create ...`.
 
+**La ingesta recibe 403 "API token is not allowed from this address"**
+El token tiene una restricción de origen (`--allowed-cidr`) y la dirección de cliente de la petición está fuera de ella. Detrás de un proxy inverso, el cliente que ve el servidor es el proxy: añada la dirección del proxy o haga que `FORWARDED_ALLOW_IPS` confíe en él para comprobar el cliente de `X-Forwarded-For`. La última dirección aceptada es `LAST_IP` en `tokiwa token list` (UI: **Ajustes → Tokens de API**).
+
+**Alerta "Ingest token '…' started sending …" (`sensor.token_anomaly`)**
+Un token de ingesta envió un volumen inusual, un dataset que nunca había enviado o un ID de sensor nuevo. Un token robado puede escribir eventos con cualquier IP de origen (y hacer bloquear una dirección inocente): revise el sensor que lo tiene y rótelo con `tokiwa token rotate` si no hay explicación. Un agente que envía lo acumulado justo tras reiniciarse también cuenta como "pico de volumen". Restringir el token con `--sensor-id` / `--dataset` / `--allowed-cidr` impide que esos eventos se acepten.
+
 **Todos los accesos parecen venir de la misma IP (la del balanceador de carga)**
 Si Gate está detrás de un balanceador de carga, configure `--trust-forwarded-for` (`TOKIWA_GATE__TRUST_FORWARDED_FOR=true`). Enumere las direcciones del LB en `gate.trusted_proxies` (`TOKIWA_GATE__TRUSTED_PROXIES='["10.0.0.0/8"]'`). Si no, un cliente que llegue directamente a Gate también puede declarar una IP de origen.
 Úselo **solo detrás de un balanceador de carga de confianza**. En otros entornos, permitiría suplantar la IP de origen.
@@ -78,6 +84,9 @@ Busque en el registro de arranque un ERROR `sigma rule dir ... not found` o `sig
 - Compruebe que el estado de la acción de respuesta no sea `failed`. Si se solapa con los objetivos protegidos (`response.protected_cidrs`) o con las IP del propio servidor,
   falla en la revalidación que se hace justo antes de la ejecución.
 - Compruebe que la IP bloqueada coincida con la IP de origen que ve Gate (si está detrás de un balanceador de carga, consulte el punto anterior).
+
+**Algo se detecta pero no se propone ninguna respuesta**
+Cuando todos los eventos de evidencia son de baja confianza (`ingest.trust=low`: `gate.*` / `deception.*` desde un token sin el ámbito gate), no se crean propuestas de reglas, LLM ni políticas (auditoría #40: un token de ingesta normal puede escribir cualquier IP de origen). El registro de auditoría guarda `response.propose_dropped_low_trust`. Dé al Gate un token con `--scope ingest --scope gate`. Una persona puede proponer la acción, pero nunca se aprueba automáticamente.
 
 **Hay demasiadas acciones de respuesta pendientes de aprobación**
 Las propuestas del mismo tipo y para el mismo objetivo se agrupan en una sola, pero se crea una por cada origen. Suba la severidad mínima que se envía al LLM
@@ -145,6 +154,16 @@ Los datos de inicio de sesión antiguos que queden en el navegador dejan de ser 
 v0.1 no tiene migración automática del esquema. Revise los cambios de esquema en las notas de la versión o en `HANDOFF.md` y,
 si es necesario, restaure desde una copia de seguridad.
 
+
+## El arranque se detiene con "the database schema is at revision …"
+
+La revisión del esquema de la base de datos no coincide con este TOKIWA (auditoría #162). El mensaje indica el caso:
+
+- **`this TOKIWA needs …`** (la base de datos es más antigua): haga una copia de seguridad, ejecute `tokiwa db upgrade` y arranque (con Docker: `docker compose -f deploy/compose.yaml --env-file .env run --rm --no-deps tokiwa db upgrade`). Para migrar al arrancar, ponga `TOKIWA_DATABASE__AUTO_UPGRADE=true`.
+- **`which this TOKIWA does not know`** (la base de datos es más nueva): un TOKIWA anterior abre una base migrada por uno más nuevo. Ejecute la versión nueva o restaure la copia hecha antes de la migración (no hay downgrade).
+- **`missing parts of the schema`**: faltan tablas, columnas o índices: una base editada a mano o un fallo de migración. Restaure una copia y notifíquelo en un Issue.
+
+`tokiwa db status` (no cambia nada) muestra la revisión actual y las migraciones pendientes.
 
 ## El arranque se detiene con "database ... has no users"
 

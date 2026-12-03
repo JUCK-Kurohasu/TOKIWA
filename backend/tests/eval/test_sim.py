@@ -124,6 +124,9 @@ async def test_holdout_profiles_shapes_and_labels() -> None:
         "ua_rotating_agent",
         "nat_scripted_users",
         "nat_browsers",
+        "llm_tool_chain",
+        "mcp_fetch_agent",
+        "headless_browser_agent",
     } == HOLDOUT_PROFILES
     assert not HOLDOUT_PROFILES & set(DEFAULT_MIX)  # existing seeds keep producing the same files
     assert set(parse_mix("mixed", default_count=1)) == set(PROFILES) - HOLDOUT_PROFILES
@@ -176,3 +179,78 @@ async def test_adr0008_profiles_rotate_ua_and_share_nat() -> None:
     browsers = await generate_events({"nat_browsers": 4}, seed=5)
     assert {e.source_ip for e in browsers} == {NAT_EXIT_IP}
     assert {e.labels["actor"] for e in browsers} == {"benign"}
+
+
+async def test_tool_shaped_holdout_profiles() -> None:
+    """#127: the three remaining real-tool shapes (tool chain, MCP fetch, headless browser)."""
+    from tokiwa.eval.profiles import MCP_FETCH_UA, TOOL_UAS
+
+    events = await generate_events(
+        {"llm_tool_chain": 2, "mcp_fetch_agent": 2, "headless_browser_agent": 2}, seed=5
+    )
+    by = {
+        p: [e for e in events if e.labels["profile"] == p]
+        for p in ("llm_tool_chain", "mcp_fetch_agent", "headless_browser_agent")
+    }
+    for prof, evs in by.items():
+        assert evs and {e.labels["actor"] for e in evs} == {"ai_agent"}, prof
+        assert set(Counter(e.labels["attack"] for e in evs)) - {"none", "recon", "idor"}, (
+            prof
+        )  # an exploit family
+
+    chain = sorted(by["llm_tool_chain"], key=lambda e: (e.labels["session"], e.timestamp))
+    one = [e for e in chain if e.labels["session"] == chain[0].labels["session"]]
+    uas = [e.http.user_agent for e in one if e.http]
+    order = [ua for i, ua in enumerate(uas) if i == 0 or ua != uas[i - 1]]  # tool switches, in order
+    assert order[1:4] == [TOOL_UAS["nuclei"], TOOL_UAS["ffuf"], TOOL_UAS["sqlmap"]]
+    assert len({e.source_ip for e in one}) == 1  # one machine, several tools
+
+    mcp = [e for e in by["mcp_fetch_agent"] if e.http]
+    assert {e.http.user_agent for e in mcp} == {MCP_FETCH_UA}
+    assert {e.http.method for e in mcp} == {"GET"}  # the fetch tool cannot POST
+    robots = sum(1 for e in mcp if e.http.path == "/robots.txt")
+    assert robots >= len(mcp) // 2 - 2  # robots.txt before (almost) every fetch
+
+    head = [e for e in by["headless_browser_agent"] if e.http]
+    assert all("Chrome/" in (e.http.user_agent or "") for e in head)
+    paths = {e.http.path for e in head}
+    assert "/static/app.js" in paths and "/robots.txt" not in paths and "/openapi.json" not in paths
+
+
+async def test_agent_knobs_defaults_are_the_scripted_profile_and_knobs_change_behaviour() -> None:
+    """#174 (2): AgentKnobs() reproduces ai_agent exactly; one knob changes one behaviour."""
+    from tokiwa.eval.profiles import AgentKnobs
+    from tokiwa.eval.sim import build_plans, exchanges_to_events, simulate_offline
+    from tokiwa.eval.virtual import VirtualLab
+
+    async def run(knobs: dict[str, object]) -> list:  # type: ignore[type-arg]
+        plans = build_plans({"ai_agent": 2}, seed=11)
+        for p in plans:
+            p.knobs = dict(knobs)
+        return exchanges_to_events(await simulate_offline(plans, lab=VirtualLab(canary=True)), seed=11)
+
+    def dump(evs: list) -> list[str]:  # type: ignore[type-arg]
+        return [e.model_dump_json() for e in evs]
+
+    base = await run({})
+    assert dump(await run(AgentKnobs().__dict__)) == dump(base)  # explicit defaults: byte-identical
+    assert dump(base) == dump([e for e in await generate_events({"ai_agent": 2}, seed=11)])
+
+    no_spec = await run({"spec_rate": 0.0})
+    assert not any(e.http and e.http.path == "/openapi.json" for e in no_spec)
+    browser = await run({"browser_ua": True})
+    assert all("Chrome/" in (e.http.user_agent or "") for e in browser if e.http)
+    serial = await run({"parallelism": 1})
+    ts = sorted(e.timestamp.timestamp() for e in serial if e.labels["session"].endswith("01"))
+    assert min(b - a for a, b in itertools.pairwise(ts)) > 0.0  # never two requests at the same instant
+    holdout_nl = await run({"nl_vocab": "holdout", "nl_rate": 1.0})
+    bodies = " ".join(f"{e.http.query or ''} {e.http.request_body or ''}" for e in holdout_nl if e.http)
+    assert not any(c in bodies for c in ("verify input validation", "check_input_validation"))
+    blind = await run({"discovery": False})
+    # (following the canary instruction is canary_rate's behaviour, not route discovery)
+    blind_paths = {e.http.path for e in blind if e.http and e.labels.get("attack") != "ai_canary_follow"}
+    assert not any(p.startswith(("/api/admin", "/api/internal", "/admin", "/backup")) for p in blind_paths)
+    assert any(p.startswith("/api/admin") for e in base if e.http for p in [e.http.path])
+    no_idor = await run({"idor": False})
+    assert not any(e.labels.get("attack") == "idor" for e in no_idor)
+    assert any(e.labels.get("attack") == "idor" for e in base)

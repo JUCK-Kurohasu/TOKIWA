@@ -11,6 +11,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
@@ -18,6 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from tokiwa.config import get_settings
 from tokiwa.db import sanitize
 from tokiwa.db.base import Base
+
+if TYPE_CHECKING:
+    from tokiwa.db.migrate import SchemaState
 
 sanitize.install()  # NUL / lone surrogates / VARCHAR overflow never fail a flush (audit #25)
 
@@ -73,18 +77,23 @@ def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
     return _sessionmaker
 
 
-async def create_all() -> None:
-    """Create tables, then add any new nullable columns / indexes to tables that already exist.
+async def create_all(*, auto_upgrade: bool | None = None) -> SchemaState:
+    """Create, stamp or check the schema before anything uses the database (audit #162).
 
-    Alembic migrations are planned before v1.0 (ADR-0002, audit #162); until then
-    :func:`tokiwa.db.schema_sync.sync_additive` keeps an upgraded database usable.
+    A new database is created from the models and stamped at the newest migration; a database from before
+    schema versioning is brought up to date and stamped; a stamped one must already be at the newest revision,
+    unless ``auto_upgrade`` (default ``database.auto_upgrade``) lets this call run the pending migrations.
+    Raises :class:`tokiwa.db.migrate.SchemaError` when the server must not start on this database.
     """
     from tokiwa.db import models  # noqa: F401  - registers all model modules
-    from tokiwa.db.schema_sync import sync_additive
+    from tokiwa.db.migrate import ensure_schema, remember
 
+    if auto_upgrade is None:
+        auto_upgrade = get_settings().database.auto_upgrade
     async with get_engine().begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-        await conn.run_sync(sync_additive, Base.metadata)
+        state = await conn.run_sync(ensure_schema, Base.metadata, auto_upgrade=auto_upgrade)
+    remember(state)
+    return state
 
 
 async def dispose_engine() -> None:

@@ -81,12 +81,17 @@ async def _reset_test_database() -> None:
     """Drop every table of the opt-in ``TOKIWA_TEST_DATABASE_URL`` database (a fresh SQLite file needs nothing)."""
     if not TEST_DATABASE_URL:
         return
+    from sqlalchemy import text
+
     from tokiwa.db import models  # noqa: F401  - registers all model modules
     from tokiwa.db.base import Base
 
     engine = dbsession.init_engine()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
+        await conn.execute(
+            text("DROP TABLE IF EXISTS alembic_version")
+        )  # else "stamped, but no tables" (#162)
     await dbsession.dispose_engine()
 
 

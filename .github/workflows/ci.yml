@@ -53,6 +53,39 @@ jobs:
         run: uv run mypy src
         continue-on-error: true
 
+  eval:
+    # #127 / #174: the CI evaluation dataset (>= 30 sessions per AI holdout variant, seed 7, mock LLM) against the
+    # measured per-profile tolerances (tokiwa/eval/tolerances.py). Separate from pytest, which stays fast.
+    name: eval (holdout profiles, tolerances)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@18d369b23da25a81e9458561248e1aafff6a70fa # v10.3.1
+        with:
+          version: "0.11.32"
+          python-version: "3.12"
+          working-directory: backend
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Generate the CI dataset
+        run: uv run tokiwa sim generate --out "$RUNNER_TEMP/ci.jsonl" --profile ci --seed 7
+      - name: Replay it (mock LLM)
+        run: uv run tokiwa eval run --dataset "$RUNNER_TEMP/ci.jsonl" --out "$RUNNER_TEMP/ci-run"
+      - name: Report summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/ci-run/report.md" ]; then
+            sed -n '1,40p' "$RUNNER_TEMP/ci-run/report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Per-profile tolerances
+        run: uv run tokiwa eval check-tolerances "$RUNNER_TEMP/ci-run"
+
   frontend:
     name: frontend (typecheck + lint + build)
     runs-on: ubuntu-24.04
@@ -79,7 +112,7 @@ jobs:
   docker:
     name: docker image (build + smoke test)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,6 +130,10 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Smoke test
         run: scripts/docker-smoke.sh tokiwa:ci
+      # The Compose stacks with this image: deploy (SQLite, PostgreSQL) and the lab with the agent profile. Checks
+      # the server's environment allowlist, the hardened postgres / nginx and the app DB role (#105 #109 #110).
+      - name: Compose smoke test
+        run: scripts/compose-smoke.sh tokiwa:ci
 
   infra-lint:
     name: infra lint (actionlint, hadolint, shellcheck)

@@ -161,3 +161,48 @@ def show(
             typer.echo("# no problems found")
     if check and issues:
         raise typer.Exit(1)
+
+
+@app.command("server-env")
+def server_env(
+    write: bool = typer.Option(
+        False, "--write", help="Replace the block in deploy/compose.yaml (source checkout)"
+    ),
+) -> None:
+    """Print the server's environment allowlist for deploy/compose.yaml (audit #110)."""
+    from tokiwa.deploy_env import COMPOSE_FILE, compose_block, rewrite_compose
+
+    if write:
+        COMPOSE_FILE.write_text(rewrite_compose(COMPOSE_FILE.read_text(encoding="utf-8")), encoding="utf-8")
+        typer.echo(f"updated {COMPOSE_FILE}")
+        return
+    typer.echo(compose_block())
+
+
+@app.command("check-env")
+def check_env(
+    path: Path = typer.Argument(Path(".env"), help="The .env file used with deploy/compose.yaml"),
+) -> None:
+    """Report names in a .env that the server would not see: typos, and variables not passed to the container.
+
+    deploy/compose.yaml passes the server only the variables it reads (audit #110), so a misspelt name in .env
+    never reaches the server's own startup warning. Exit code 1 when something is reported.
+    """
+    from tokiwa.deploy_env import check_env_file
+
+    if not path.is_file():
+        typer.echo(f"error: {path} not found", err=True)
+        raise typer.Exit(2)
+    try:
+        findings = check_env_file(path)
+    except OSError as exc:  # e.g. a mode-600 .env read by the image's uid 10001
+        typer.echo(
+            f'error: cannot read {path}: {exc.strerror or exc}. In Docker, add --user "$(id -u):$(id -g)".',
+            err=True,
+        )
+        raise typer.Exit(2) from None
+    for f in findings:
+        typer.echo(f"{path}: {f}")
+    if findings:
+        raise typer.Exit(1)
+    typer.echo(f"{path}: ok")

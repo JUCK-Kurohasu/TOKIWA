@@ -33,9 +33,16 @@ uv run tokiwa token create agent-web01            # 既定のスコープ: inges
 - `--sensor-id` / `--dataset` でトークンを特定のセンサー ID・dataset に **縛れます**（省略時は無制限）。縛ったトークンが
   範囲外の dataset を送るとバッチごと 403、別のセンサー ID を名乗ると許可された ID に置き換えられます。Gate 以外のセンサーの
   トークンは縛っておくのがおすすめです（例: `--sensor-id web01 --dataset nginx.access --dataset 'host.*'`）。
+- `--allowed-cidr`（繰り返し可）でトークンを使える **接続元** を縛れます（例: `--allowed-cidr 10.0.4.0/24`）。範囲外からの要求は 403。
+  接続元はサーバーから見た相手で、リバースプロキシの背後ではプロキシです（`FORWARDED_ALLOW_IPS` でプロキシを信頼したときだけ
+  `X-Forwarded-For` のクライアント）。盗まれたトークンを別の場所から使えなくなります。最後に受け付けた接続元は **設定 → API トークン**
+  と `tokiwa token list` に出ます。
 - サーバーはすべてのイベントに、送ってきたトークンを `ingest.token` / `ingest.token_id` ラベルとして記録します。
-  `gate` スコープの無いトークンから来た Gate 由来のデータ（`gate.*` / `deception.*`）には `ingest.trust=low` が付きます。
+  `gate` スコープの無いトークンから来た Gate 由来のデータ（`gate.*` / `deception.*`）には `ingest.trust=low` が付き、
+  **証拠がそれだけのときは自動の対処提案を作りません**（[対処](Response)）。
   偽造イベントで無実の IP を遮断させられないよう、取引先・CDN・自社の出口 IP は `response.protected_cidrs` に入れておいてください。
+- サーバーはトークンごとの振る舞いを監視し、いつもより大幅に多い量・初めての dataset・初めてのセンサー ID を送ってきたら
+  アラート `sensor.token_anomaly` を出します（送信元 IP なし。設定は `detection.token_monitor_*`、[設定リファレンス](Configuration)）。
 
 ## TOKIWA Gate（リバースプロキシ型センサー）
 

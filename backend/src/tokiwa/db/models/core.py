@@ -41,6 +41,11 @@ class ApiTokenRow(IdMixin, Base):
     expires_at: Mapped[datetime | None] = mapped_column(default=None)
     created_by: Mapped[str | None] = mapped_column(String(128), default=None)  # username or "cli"
     rotated_from: Mapped[str | None] = mapped_column(String(64), default=None)  # id of the token it replaced
+    # Source binding (audit #40 / #33): the request's client address must be inside one of these networks. NULL =
+    # any address. The address is the TCP peer unless the server trusts a proxy's X-Forwarded-For
+    # (FORWARDED_ALLOW_IPS), so behind a reverse proxy bind to the proxy or configure that.
+    allowed_cidrs: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True), default=None)
+    last_used_ip: Mapped[str | None] = mapped_column(String(64), default=None)
 
 
 class SettingRow(Base):

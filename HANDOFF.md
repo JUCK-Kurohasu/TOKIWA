@@ -3,11 +3,78 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-01（監査修正 第 1〜6 弾と ADR-0007/0008 は main にマージ済み（PR #179〜#182）。完了済み監査 Issue をクローズし、残作業は #183〜#204・#206〜#239 に切り出し済み）
+最終更新: 2026-12-03（監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理は main にマージ済み（PR #179〜#182・#205・#240）。開けたままだった 7 件の実装はブランチ `claude/nifty-hypatia-w9l629`・PR JUCK-Kurohasu/TOKIWA#241（ドラフト））
 状態: **第 1 波はすべて main にマージ済み**（PR #1〜#5、main = `db9f012` 以降）。GitHub Actions の CI 全ジョブ緑。
 **第 2 波は未着手**（仕様は `docs/tasks/wave2-*.md` に作成済み）。次のセッションは §0 から始める。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
+
+## 開けたままだった 7 件の実装（2026-12-03、PR JUCK-Kurohasu/TOKIWA#241）— #162 #40 #110 #105 #109 #127 #174
+
+- **#162 スキーマ移行（Alembic）**: `tokiwa.db.migrate` + `tokiwa/db/migrations`（パッケージ同梱、alembic.ini なし）。基準版 `0001`
+  （2026-12-03 のスキーマ。固定スナップショット `tests/fixtures/schema-0001-baseline.sqlite.sql`）、`0002`（#40 のトークン列、冪等）。
+  空の DB は create_all + 最新版を記録、版管理前の DB は従来の追加専用同期のあと `0001` を記録して自動で最新まで上げる、記録済みで古い版は
+  起動拒否（`tokiwa db upgrade` / `database.auto_upgrade`）、知らない版は常に拒否、最後にテーブル・列・索引の欠落を確認。
+  `tokiwa db status|upgrade|revision`、サインイン中の `/health` に `schema`。ADR-0002 に追記。テストは基準スナップショットを最新まで上げて
+  モデルと突き合わせる（移行漏れを CI で落とす）。PostgreSQL 16 でも DB 系テスト 315 件 passed。
+- **#40 偽造イベントによるフレーミング**: (1) 証拠がすべて `ingest.trust=low` ならルール・LLM・ポリシーの提案を作らない（監査
+  `response.propose_dropped_low_trust`）、人の提案は作るが自動承認しない。証拠の読み込みは #133 の弱い証拠の判定と共通化。
+  (2) トークンの接続元の縛り `allowed_cidrs`（API・`--allowed-cidr`・rotate で引き継ぐ。範囲外は 403）と `last_used_ip`（UI・`token list`）。
+  接続元は `request.client.host`＝プロキシ配下ではプロキシ、`FORWARDED_ALLOW_IPS` で信頼したときだけ XFF（両方テスト）。
+  (3) トークンごとの監視 `respond/token_monitor.py`（ジョブ `sensor.token_monitor`、`detection.token_monitor_*`）: 学習期間のあと、
+  量の急増・初めての dataset（Gate スコープ無しの `gate.*` / `deception.*` は high）・初めてのセンサー ID で `sensor.token_anomaly`
+  （送信元 IP なし）。メモリ上・ワーカーごと・再起動で学習し直し。
+  監査の筋書きを通しで確認するテスト `tests/api/test_framing_end_to_end.py`（ingest-only トークンの偽造 `gate.http` → 提案 0 件・
+  対照の Gate トークンでは提案あり。修正を外すと被害者 IP に 2 件の提案が出て落ちることを確認済み）。`alert_id` / `incident_id` の
+  無い自動の提案は確認しない（唯一の作り手 triage は常にどちらかを渡す。新しい作り手を足すときの規則として docstring に明記）。
+- **#110 #105 #109 compose**: サーバーに `.env` 全体を渡さず、サーバーが読む変数の許可リスト（設定から生成、`tokiwa config server-env
+  [--write]`、テストで同期を保証）。逃げ道は `server.env`。許可リストで #161 の警告に出なくなる綴り誤りは `tokiwa config check-env .env`
+  で確認。postgres はアプリ用ロール `tokiwa_app`（新しいボリュームで `deploy/postgres-init/` が作成。DB 所有者・非 superuser）、
+  `read_only` + tmpfs・`mem_limit`・`pids_limit`。ラボは `mem_limit` / `cpus`、nginx は `read_only` + `cap_drop: ALL` + CHOWN/SETUID/SETGID。
+  **CI の `scripts/compose-smoke.sh`** が deploy（SQLite / PostgreSQL）とラボ（agent プロファイル）を実際に起動して確認（サーバーの環境変数に
+  `.env` の値が届き `POSTGRES_PASSWORD`・Gate のトークンが届かない、`tokiwa_app` が superuser でなく全テーブルを所有、postgres / nginx の
+  ルートが読み取り専用、全サービス稼働）。初回から緑。
+- **#127 評価プロファイル**: 保留プロファイル `llm_tool_chain`（nuclei → ffuf → sqlmap）・`mcp_fetch_agent`（MCP fetch の UA、GET のみ、
+  毎回 robots.txt。キャッシュの有無は TODO(verify)）・`headless_browser_agent`（Playwright、通常の Chrome UA）。CI ジョブ `eval` が
+  CI データセット（`--profile ci`、AI 保留各 30 セッション、seed 7）を再生し、プロファイルごとの許容範囲（`eval/tolerances.py`、実測の
+  95% 区間の下限 / 上限。目標ではない）を確認。2 回の実行で結果は同一（決定的）。
+- **#174 評価の妥当性**: report / CLI の先頭を保留プロファイルの AI 再現率に（台本の `ai_agent` は副次）、攻撃セッションだけの AUC を追加、
+  `AgentKnobs`（並列度・思考待ち・ブラウザ UA・OpenAPI 取得・自然言語の量 / 語彙・カナリア追従・変異・経路の発見・IDOR。既定値は台本と
+  同一のデータを生成、テスト済み）と `tokiwa eval sweep`（`--set knob=value` で複数を同時に変える）、検知器の語彙を使わない自然言語 `HOLDOUT_NL_*` と、重なると落ちる語彙のテスト。
+- **測定（CI データセット、2026-12-03、モック LLM）**: 保留の AI 再現率 118/180 = 0.66（95% 区間 0.58–0.72）、攻撃セッションだけの AUC 0.74、
+  正常の誤判定 0/50。`headless_browser_agent` **0/30**（攻撃は 30/30 検知、AI とは分からない。#43）、`slow_rotating_agent` 7/30、
+  `llm_tool_chain` 21/30、`api_only_agent` / `mcp_fetch_agent` / `ua_rotating_agent` 30/30。人間の攻撃者 3/5・スキャナ 1/5 が AI と誤判定。
+- **見つけた問題（直した）**: 評価のモック LLM はトリアージの完了を 60 秒しか待たず、約 200 セッションの実行では遅いトリアージが黙って
+  欠けていた（保留の再現率 0.53 → 待ち切ると 0.66。`llm_tool_chain` 0/30 → 21/30）。既定を 600 秒にし `--drain-timeout` を追加。
+- **main の CI が赤だった件（このブランチで修正）**: dependabot の一括更新（PR #17）のあと、npm audit（react-router の high 2 件）と
+  frontend の型検査（`format.test.ts` の `process`）で落ちていた。react-router を 7.18.7 に、テストはグローバルの宣言で対応。
+- **既定動作の変更（要判断）**: (1) 証拠が低信頼だけなら自動の提案を作らない。(2) deploy compose のサーバーは許可リストの変数だけを受け取る
+  （`.env` の未知の名前は届かない → `check-env`）。(3) スキーマが古い DB では起動しない（`database.auto_upgrade` は既定 false）。
+  (4) 評価のモック LLM の待ち時間 60 → 600 秒（大きな実行の数値が変わる）。(5) `docker compose -f deploy/compose.yaml` には
+  **`--env-file .env` が必須**（`make up` は付ける）。以前は `env_file: ../.env` で付けなくても設定が届いたが、今は付けないと Compose が
+  `deploy/.env` を探し、サーバーは設定を何も受け取らない（compose の冒頭・`docs/deploy.md` §5 に明記）。
+- **残り・限界**: 侵害されたログ送信元は、許可された dataset・センサー ID の範囲では今もログの内容（送信元 IP）を偽れる（縛り・
+  監視・低信頼の除外で狭めただけ）。トークン監視はメモリ上（複数ワーカーでは分断、再起動で学習し直し）。既存の postgres ボリュームのロール分離は手作業
+  （`docs/deploy.md` §8）。`headless_browser_agent` を AI と判定できない点は検知の課題として残る（許容範囲は 0 を下限に記録）。
+- **感度の掃引（2026-12-03、モック LLM、1 点 AI 30 セッション、seed 7。生成は全点同じ seed）**:
+  - 1 つずつ変える（`--all` の 21 点 + `discovery=False`・`idor=False`、計 23 点）: どれを変えても `ai_agent` の AI 再現率は 30/30 のまま。
+    `browser_ua=True` だけ、AI 以外のセッション 30（正常 20・スキャナ 5・人間の攻撃者 5）のうち AI と誤判定する数が 1 → 4（増えたのは
+    人間の攻撃者で 4/5）、攻撃だけの AUC が 1.000 → 0.820 に悪化。
+  - 全部同時に外す（`browser_ua=True`・`spec_rate=0`・`nl_rate=0`・`canary_rate=0`・`think_median=20`・`parallelism=1`・
+    `discovery=False`・`idor=False`・`mutate=False`）: **AI 再現率 0/30**（検知は 30/30 のまま。攻撃は見えるが AI とは分からない）。
+    行動スコアの中央値 0.215、アラート由来 0.6（`ai.semantic_recon` は出るがしきい値 0.7 に届かない）。
+  - そこから戻す: `mutate=True` だけで 30/30 に戻る。`discovery=True`・`idor=True` は 1 つずつでも 2 つ同時でも 0/30 のまま。
+    変異を戻すと 3 つの経路がそろって上がる（`ai_agent` の 0.7 以上: 行動スコア 15/30・アラート由来 24/30（`ai.adaptive_mutation` 28 件）・
+    トリアージ 30/30）。
+  - **解釈**: 台本の `ai_agent` では AI の手がかりが冗長で、1 つ消しても他が補う。表面の手がかり（UA・OpenAPI・自然言語・カナリア・
+    並列・速度）を全部消した条件では、**AI 判定はエラーに応じた変異の有無で決まる**（試した点の範囲で、変異は必要かつ単独で十分）。
+    変異しないツール型のエージェント（`headless_browser_agent` 0/30 など）を取りこぼすのと同じ構造。次の一手は「変異以外の AI の手がかり」
+    （例: 応答内容に条件づけた次の一手）を足すことで、しきい値を下げることではない（AI 以外の誤判定が増える）。
+  - `browser_ua=True` で増える誤判定（人間の攻撃者 4/5）は、4 件ともトリアージ（インシデント単位の判定）由来で、そのセッション自身の
+    行動スコアは 0.04–0.10。AI のセッションと同じインシデントにまとめられた可能性が高い（**未確認の仮説**。シミュレータの /24 は 3 つしかない）。
+    傍証: 同じ Chrome UA でも、AI セッションが AI と判定されない「全部外す」点では誤判定は 1 に戻り、変異を戻して AI と判定されると 4 になる。
+  - 限界: シミュレータの `ai_agent` は仮説のモデルで、「どの振る舞いに依存しているか」もそのモデルの上での話。実 LLM・実エージェントでの
+    確認（ARTEX との演習）が必要。
 
 ## 監査 Issue の整理（2026-11-29）— 完了分のクローズと残作業の切り出し
 

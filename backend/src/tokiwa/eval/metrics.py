@@ -299,9 +299,14 @@ def _ai_attribution(truth: Truth, att: _Attribution, threshold: float) -> dict[s
     }
     confusion: dict[str, Counter[str]] = defaultdict(Counter)
     per_session = []
+    attack_only: dict[str, list[float]] = {"pos": [], "neg": []}
     for st in sorted(truth.sessions.values(), key=lambda s: s.session):
         sc = _session_scores(st, att)
         predicted = sc["combined"] >= threshold or "ai_agent" in sc["classifications"]
+        if st.is_ai:
+            attack_only["pos"].append(float(sc["combined"] or 0.0))
+        elif st.is_attack:
+            attack_only["neg"].append(float(sc["combined"] or 0.0))
         if st.is_ai:
             tp, fn = tp + int(predicted), fn + int(not predicted)
         else:
@@ -328,6 +333,9 @@ def _ai_attribution(truth: Truth, att: _Attribution, threshold: float) -> dict[s
     out["auc_positives"] = len(scores["combined"]["pos"])
     out["auc_negatives"] = len(scores["combined"]["neg"])
     out["auc_by_source"] = {k: roc_auc(v["pos"], v["neg"]) for k, v in scores.items() if k != "combined"}
+    # #174 (4): AI vs other *attackers* only. Benign sessions are easy negatives that inflate the AUC above.
+    out["auc_attack_only"] = roc_auc(attack_only["pos"], attack_only["neg"])
+    out["auc_attack_only_negatives"] = len(attack_only["neg"])
     out["confusion"] = {actor: dict(sorted(c.items())) for actor, c in sorted(confusion.items())}
     per_profile: dict[str, dict[str, Any]] = {}
     for row in per_session:

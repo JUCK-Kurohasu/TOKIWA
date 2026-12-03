@@ -1,0 +1,83 @@
+"""The server container's environment allowlist in deploy/compose.yaml (audit #110) and `tokiwa config check-env`."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+from tokiwa.config import Settings
+from tokiwa.deploy_env import (
+    COMPOSE_FILE,
+    EXCLUDED,
+    IMAGE_DEFAULTS,
+    _leaf_names,
+    check_env,
+    compose_names,
+    parse_dotenv,
+    server_env_names,
+)
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+def test_compose_allowlist_matches_the_settings() -> None:
+    names = compose_names(COMPOSE_FILE.read_text(encoding="utf-8"))
+    expected = list(IMAGE_DEFAULTS) + server_env_names()
+    assert names == expected, "regenerate the block with `uv run tokiwa config server-env`"
+
+
+def test_every_setting_reaches_the_server_except_other_components_secrets() -> None:
+    allowed = set(server_env_names()) | set(IMAGE_DEFAULTS)
+    leaves = {name for name, _ in _leaf_names(Settings, "")}
+    assert leaves - allowed == set(EXCLUDED)
+    assert not allowed & {"POSTGRES_PASSWORD", "TOKIWA_GATE__INGEST_TOKEN", "TOKIWA_AGENT__INGEST_TOKEN"}
+    assert {
+        "ANTHROPIC_API_KEY",
+        "TOKIWA_SERVER__SECRET_KEY_FILE",
+        "TOKIWA_DATABASE__URL_FILE",
+        "HTTPS_PROXY",
+    } <= allowed
+
+
+def test_server_service_has_no_env_file_with_the_whole_dotenv() -> None:
+    text = COMPOSE_FILE.read_text(encoding="utf-8")
+    server = text[text.index("\n  tokiwa:\n") : text.index("\n  postgres:\n")]
+    assert "../.env" not in server
+    assert "../server.env" in server  # the explicit escape hatch
+
+
+def test_parse_dotenv() -> None:
+    text = "# c\nexport A=1\nB='two words'\nC=\"x\"\nD=v # comment\n\nnot a line\n"
+    assert parse_dotenv(text) == {"A": "1", "B": "two words", "C": "x", "D": "v"}
+
+
+def test_check_env_reports_typos_and_names_the_server_never_gets() -> None:
+    findings = {
+        f.name: f.problem
+        for f in check_env(
+            {
+                "TOKIWA_SERVR__BASE_URL": "x",  # typo
+                "TOKIWA_SERVER__BASE_URL": "x",
+                "TOKIWA_GATE__INGEST_TOKEN": "tkw_x",  # belongs to the gate
+                "TOKIWA_NOTIFY_SMTP_OPS": "pw",  # allowed password name, but not passed
+                "POSTGRES_PASSWORD": "pw",  # compose interpolation only: fine
+                "TOKIWA_DB_APP_PASSWORD": "pw",
+                "COMPOSE_PROFILES": "postgres",
+                "UNRELATED": "1",
+            }
+        )
+    }
+    assert set(findings) == {"TOKIWA_SERVR__BASE_URL", "TOKIWA_GATE__INGEST_TOKEN", "TOKIWA_NOTIFY_SMTP_OPS"}
+    assert "Gate" in findings["TOKIWA_GATE__INGEST_TOKEN"]
+
+
+def test_env_example_is_clean_and_cli_exit_codes(tmp_path: Path) -> None:
+    from tokiwa.cli import app
+
+    ok = CliRunner().invoke(app, ["config", "check-env", str(REPO / ".env.example")])
+    assert ok.exit_code == 0, ok.output
+    bad = tmp_path / ".env"
+    bad.write_text("TOKIWA_LLM_PROVIDER=mock\n")
+    res = CliRunner().invoke(app, ["config", "check-env", str(bad)])
+    assert res.exit_code == 1 and "TOKIWA_LLM_PROVIDER" in res.output

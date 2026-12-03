@@ -358,6 +358,8 @@ class SessionContext:
         # Per-request User-Agent rotation (Nuclei's -random-agent, audit #18): when set, every request picks a UA
         # from this pool with its own generator, so the profile's script draws the same numbers as without it.
         self.ua_pool: Sequence[str] = ()
+        # Behaviour parameters for sweeps (tokiwa.eval.profiles.AgentKnobs, #174); empty = the scripted defaults.
+        self.knobs: dict[str, Any] = {}
         self._ua_rng = random.Random(
             self._port
         )  # seeded from an existing draw: other profiles stay bit-identical
@@ -532,6 +534,7 @@ class SessionPlan:
     seed: int
     start_offset: float
     identity: ClientIdentity
+    knobs: dict[str, Any] = field(default_factory=dict)  # AgentKnobs overrides (sweeps)
 
 
 _IP_POOLS = [
@@ -604,6 +607,7 @@ async def simulate_offline(
             labels=_labels_for(plan),
             max_requests=max_requests_per_session,
         )
+        ctx.knobs = dict(plan.knobs)
         await _run_profile(ctx, get_profile(plan.profile).run)
         out.extend(ctx.exchanges)
     out.sort(key=lambda e: e.timestamp)

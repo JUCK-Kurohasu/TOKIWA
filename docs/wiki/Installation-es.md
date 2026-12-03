@@ -29,6 +29,12 @@ make up                  # = docker compose -f deploy/compose.yaml --env-file .e
 > ⚠️ **No habilite ajustes con un valor vacío** (lo que significa una cadena vacía depende del ajuste). Deje comentadas las opciones que no use.
 > La clave de firma `TOKIWA_SERVER__SECRET_KEY` se genera automáticamente en el primer arranque si no se define (o está vacía); una clave definida necesita al menos 32 caracteres.
 
+Compruebe `.env` tras editarlo (informa de erratas y de variables que el servidor no recibiría; muestra `ok` si está bien):
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/.env:/tmp/.env:ro" tokiwa:local config check-env /tmp/.env   # tras make up (la imagen existe)
+```
+
 ### Ejecutar solo con docker
 
 ```bash
@@ -46,8 +52,8 @@ Los servicios de TOKIWA y el victim del laboratorio (`lab/compose.yaml`) tienen 
 
 ### Cómo pasar los secretos
 
-El contenido de `.env` solo llega al contenedor del servidor tokiwa. El contenedor del Gate, que recibe el tráfico de ataque, solo recibe
-las variables que usa, como `TOKIWA_GATE__*` (no tiene la clave de firma JWT, la clave de la API del LLM ni la contraseña de la base de datos).
+Ningún contenedor recibe todo `.env`. El servidor tokiwa solo recibe **las variables que lee** (ajustes `TOKIWA_*`, `ANTHROPIC_API_KEY`, `*_FILE`, variables de proxy...) que haya definido en `.env`; la contraseña del superusuario de PostgreSQL, el token del Gate y las variables propias de Compose no le llegan. Las variables fuera de esa lista (p. ej. una contraseña de correo con nombre propio) van en `server.env`, en la raíz del repositorio.
+El contenedor del Gate, que recibe el tráfico de ataque, solo recibe las variables que usa, como `TOKIWA_GATE__*` (no tiene la clave de firma JWT, la clave de la API del LLM ni la contraseña de la base de datos).
 
 Las variables de entorno se ven con `docker inspect`, así que las claves de API y similares también pueden pasarse como archivos.
 `TOKIWA_<AJUSTE>_FILE=<ruta>` (por ejemplo `TOKIWA_LLM__ANTHROPIC_API_KEY_FILE`, `TOKIWA_DATABASE__URL_FILE` o `ANTHROPIC_API_KEY_FILE`)
@@ -95,9 +101,11 @@ SQLite está pensado para laboratorios y entornos pequeños. Con volúmenes de e
 COMPOSE_PROFILES=postgres
 POSTGRES_USER=tokiwa
 POSTGRES_PASSWORD=<salida de openssl rand -hex 24>
-TOKIWA_DATABASE__URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/tokiwa
+TOKIWA_DB_APP_PASSWORD=<otro valor>
+TOKIWA_DATABASE__URL=postgresql+asyncpg://tokiwa_app:${TOKIWA_DB_APP_PASSWORD}@postgres:5432/tokiwa
 ```
 
+- El servidor se conecta con su propio rol `tokiwa_app`: propietario de la base de datos pero no superusuario (se crea automáticamente al inicializar un volumen nuevo; `POSTGRES_USER` es el administrador y no se pasa al servidor). Para un volumen ya inicializado, vea `docs/deploy.md` §8.
 - Las tablas se crean automáticamente al arrancar. PostgreSQL no se expone al host (solo dentro de la red de compose).
 - **Todavía no existe una herramienta de migración de datos** de SQLite a PostgreSQL (se empieza con una base de datos nueva).
 
@@ -189,9 +197,19 @@ git pull
 make up                  # Recompila y reemplaza (se conserva el volumen /data)
 ```
 
-> ⚠️ **Todavía no hay migración automática del esquema**. Al arrancar solo se "crean las tablas que faltan";
-> no se añaden ni se modifican columnas de las tablas existentes. Haga siempre una copia de seguridad antes de actualizar.
-> Está previsto introducir una herramienta de migración (Alembic) en la próxima fase de desarrollo.
+La base de datos lleva una revisión del esquema. Cuando hace falta un esquema más nuevo, el servidor **no arranca** y lo indica:
+`the database schema is at revision 0001, this TOKIWA needs 0002 ... run tokiwa db upgrade`. Entonces:
+
+```bash
+# primero una copia de seguridad (ver "Copia de seguridad y restauración")
+docker compose -f deploy/compose.yaml --env-file .env stop tokiwa
+docker compose -f deploy/compose.yaml --env-file .env run --rm --no-deps tokiwa db upgrade
+make up
+```
+
+- Para migrar automáticamente al arrancar, ponga `TOKIWA_DATABASE__AUTO_UPGRADE=true` en `.env`.
+- Una base de datos anterior al versionado del esquema (TOKIWA anterior a esta versión) se actualiza automáticamente en el primer arranque (sin pasos manuales).
+- **No se puede hacer downgrade**. Para volver a un TOKIWA anterior, restaure la copia hecha antes de la migración (un TOKIWA anterior rechaza una base migrada por uno más nuevo).
 
 ## Comandos auxiliares de desarrollo y operación (make)
 

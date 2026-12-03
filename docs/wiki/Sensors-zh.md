@@ -33,9 +33,11 @@ uv run tokiwa token create agent-web01            # 默认作用域：仅 ingest
 - 可以用 `--sensor-id` / `--dataset` 把令牌 **绑定** 到特定的传感器 ID 和 dataset（省略时不限制）。已绑定的令牌发送
   范围外的 dataset 时整批返回 403；冒充其他传感器 ID 时会被替换为允许的 ID。建议为 Gate 以外的传感器令牌设置绑定
   （例：`--sensor-id web01 --dataset nginx.access --dataset 'host.*'`）。
+- 可用 `--allowed-cidr`（可重复）限制能使用该令牌的 **客户端地址**（例：`--allowed-cidr 10.0.4.0/24`），范围外的请求返回 403。客户端是服务器看到的对端——在反向代理之后即代理本身（只有当 `FORWARDED_ALLOW_IPS` 信任该代理时才使用 `X-Forwarded-For` 中的客户端）。这样被盗的令牌无法在别处使用。最后一次被接受的地址显示在 **设置 → API 令牌** 和 `tokiwa token list` 中。
 - 服务器会在每个事件上以 `ingest.token` / `ingest.token_id` 标签记录发送它的令牌。没有 `gate` 作用域的令牌发送的
-  Gate 专属数据（`gate.*` / `deception.*`）会带上 `ingest.trust=low`。
+  Gate 专属数据（`gate.*` / `deception.*`）会带上 `ingest.trust=low`。证据只有这些时，**不会自动生成处置提案**（[处置](Response-zh)）。
   为避免伪造事件导致无辜 IP 被封禁，请把合作方、CDN 和自身出口 IP 加入 `response.protected_cidrs`。
+- 服务器会监视每个令牌的行为，当某个令牌发送的量远超平时、发送从未发送过的 dataset 或新的传感器 ID 时，发出告警 `sensor.token_anomaly`（无源 IP；设置为 `detection.token_monitor_*`，见 [配置参考](Configuration-zh)）。
 
 ## TOKIWA Gate（反向代理型传感器）
 

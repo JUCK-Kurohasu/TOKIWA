@@ -67,6 +67,11 @@ MAX_REASON_CHARS = 8000
 MAX_NOTES = 50
 MAX_NOTE_CHARS = 2000
 MAX_AUDIT_REASON_CHARS = 1000
+# Audit #40: evidence labels set at ingest (tokiwa.api.routes.ingest.LABEL_TRUST / TRUST_LOW).
+TRUST_LABEL = "ingest.trust"
+TRUST_LOW = "low"
+# Proposers that are not a person: their proposals are dropped when the evidence is only low-trust.
+AUTOMATED_PROPOSERS = frozenset({ActionProposer.RULE, ActionProposer.LLM, ActionProposer.POLICY})
 
 __all__ = [
     "ActionExecutionError",
@@ -74,6 +79,7 @@ __all__ = [
     "ActionStateError",
     "ActionSuppressed",
     "ActionValidationError",
+    "LowTrustEvidence",
     "approve_action",
     "create_proposal",
     "expire_due_actions",
@@ -88,6 +94,18 @@ __all__ = [
 
 class ActionNotFound(LookupError):
     pass
+
+
+class LowTrustEvidence(Exception):
+    """An automated proposal rests only on ``ingest.trust=low`` events; it was not stored (audit #40)."""
+
+    def __init__(self, action_type: str, target: str, alerts: list[str]) -> None:
+        super().__init__(
+            f"{action_type} {target}: every evidence event is low-trust (alerts {', '.join(alerts)})"
+        )
+        self.action_type = action_type
+        self.target = target
+        self.alerts = alerts
 
 
 class ActionStateError(RuntimeError):
@@ -162,6 +180,15 @@ async def propose_action(proposal: ActionProposal) -> ResponseAction | None:
         log.info("response proposal suppressed (%s %r): %s", proposal.action_type, proposal.target, exc)
         await suppress.note_dropped(exc, actor=proposal.proposed_by.value)
         return None
+    except LowTrustEvidence as exc:
+        log.warning("response proposal dropped (%s %r): %s", proposal.action_type, proposal.target, exc)
+        await record_audit(
+            proposal.proposed_by.value,
+            "response.propose_dropped_low_trust",
+            target=proposal.target[:256],
+            details={"action_type": proposal.action_type.value, "alerts": exc.alerts[:20]},
+        )
+        return None
     except ActionValidationError as exc:
         log.info("response proposal rejected (%s %r): %s", proposal.action_type, proposal.target, exc)
         await record_audit(
@@ -191,6 +218,11 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
     )
     who = actor or proposal.proposed_by.value
     reason = _clean_reason(proposal.reason)
+    # Audit #40: gate.* / deception.* events from a token without the gate scope can carry any source IP. An
+    # automated proposal founded only on them is not stored; a person may still propose (and must approve).
+    low_trust = await _low_trust_basis(v.alert_id, v.incident_id)
+    if low_trust and proposal.proposed_by in AUTOMATED_PROPOSERS:
+        raise LowTrustEvidence(v.action_type.value, v.target, low_trust)
     # Audit #23: a target many people share (CGNAT, corporate NAT, an internal proxy) waits for a human.
     shared = shared_network(v.target, settings) if v.action_type in NETWORK_ACTIONS else None
     now = utcnow()
@@ -294,6 +326,14 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
                 details={"reason": "range_target", "target": v.target},
             )
             return created
+        if low_trust:  # only a person's proposal gets here: it still waits for a person's approval
+            await record_audit(
+                POLICY_ACTOR,
+                "response.auto_approve_withheld",
+                target=created.id,
+                details={"reason": "low_trust_evidence", "alerts": low_trust[:20]},
+            )
+            return created
         weak = await _weak_deception_basis(v.alert_id, v.incident_id)
         if weak:
             # Audit #133: a passive / browser-induced canary trip can be caused by a third party (an <img> on
@@ -321,6 +361,38 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
 _WEAK_DECEPTION_PROVENANCE = frozenset({"passive", "induced"})
 
 
+async def _evidence(
+    alert_id: str | None, incident_id: str | None
+) -> tuple[list[tuple[str, str, dict[str, Any] | None, list[str]]], dict[str, dict[str, Any]]]:
+    """The proposal's alerts (its alert, or every alert of its incident) and their stored evidence events.
+
+    Returns ``(alerts, events)``: ``alerts`` = ``[(id, detector, details, evidence_ids)]`` (at most 500, evidence
+    ids capped at 200 per alert), ``events`` = ``{event id: stored Event JSON}`` for the ids that still exist.
+    """
+    from tokiwa.db.models.detection import AlertRow
+    from tokiwa.db.models.telemetry import EventRow
+
+    if alert_id is None and incident_id is None:
+        return [], {}
+    async with session_scope() as session:
+        stmt = select(AlertRow.id, AlertRow.detector, AlertRow.details, AlertRow.evidence_event_ids)
+        stmt = (
+            stmt.where(AlertRow.id == alert_id)
+            if alert_id
+            else stmt.where(AlertRow.incident_id == incident_id)
+        )
+        rows = [
+            (str(aid), str(detector), details, [str(i) for i in (evidence or [])][:200])
+            for aid, detector, details, evidence in (await session.execute(stmt.limit(500))).all()
+        ]
+        wanted = {i for *_, ids in rows for i in ids}
+        events: dict[str, dict[str, Any]] = {}
+        if wanted:
+            found = await session.execute(select(EventRow.id, EventRow.data).where(EventRow.id.in_(wanted)))
+            events = {str(eid): data for eid, data in found.all() if isinstance(data, dict)}
+    return rows, events
+
+
 async def _weak_deception_basis(alert_id: str | None, incident_id: str | None) -> list[str]:
     """Alert ids, if the proposal rests *only* on evidence a third party can trigger (else ``[]``).
 
@@ -333,47 +405,50 @@ async def _weak_deception_basis(alert_id: str | None, incident_id: str | None) -
     This only withholds *auto*-approval. A client can send ``Sec-Fetch-Site: cross-site`` itself, so it must never
     lower severity or drop the proposal - a human still decides.
     """
-    from tokiwa.db.models.detection import AlertRow
-    from tokiwa.db.models.telemetry import EventRow
     from tokiwa.deception.provenance import induced_by
     from tokiwa.schemas.events import Event
 
-    if alert_id is None and incident_id is None:
+    rows, events = await _evidence(alert_id, incident_id)
+    if not rows:
         return []
-    async with session_scope() as session:
-        stmt = select(AlertRow.id, AlertRow.detector, AlertRow.details, AlertRow.evidence_event_ids)
-        stmt = (
-            stmt.where(AlertRow.id == alert_id)
-            if alert_id
-            else stmt.where(AlertRow.incident_id == incident_id)
-        )
-        rows = (await session.execute(stmt.limit(500))).all()
-        if not rows:
+    for _aid, detector, details, ids in rows:
+        provenance = (details or {}).get("provenance")
+        if detector.startswith("deception.") and provenance in _WEAK_DECEPTION_PROVENANCE:
+            continue
+        if not ids:
             return []
-        pending: dict[str, list[str]] = {}
-        for aid, detector, details, evidence in rows:
-            provenance = (details or {}).get("provenance")
-            if str(detector).startswith("deception.") and provenance in _WEAK_DECEPTION_PROVENANCE:
-                continue
-            ids = [str(i) for i in (evidence or [])][:200]
-            if not ids:
-                return []
-            pending[aid] = ids
-        if pending:
-            wanted = {i for ids in pending.values() for i in ids}
-            found = (
-                await session.execute(select(EventRow.id, EventRow.data).where(EventRow.id.in_(wanted)))
-            ).all()
-            induced: set[str] = set()
-            for eid, data in found:
-                try:
-                    if induced_by(Event.model_validate(data)):
-                        induced.add(eid)
-                except Exception:  # a malformed stored event is not evidence of anything
-                    log.debug("could not re-read event %s for provenance", eid, exc_info=True)
-            for ids in pending.values():
-                if not all(i in induced for i in ids):
+        for eid in ids:
+            data = events.get(eid)
+            try:
+                if data is None or not induced_by(Event.model_validate(data)):
                     return []
+            except Exception:  # a malformed stored event is not evidence of anything
+                log.debug("could not re-read event %s for provenance", eid, exc_info=True)
+                return []
+    return [r[0] for r in rows]
+
+
+async def _low_trust_basis(alert_id: str | None, incident_id: str | None) -> list[str]:
+    """Alert ids, if **every** evidence event of the proposal's alerts is ``ingest.trust=low`` (else ``[]``).
+
+    ``ingest.trust=low`` marks ``gate.*`` / ``deception.*`` events sent with a token that lacks the ``gate`` scope
+    (:mod:`tokiwa.api.routes.ingest`): anyone holding an ordinary ingest token can write them with any source IP
+    (audit #40). An alert without evidence, or whose evidence is gone, is not called low-trust.
+
+    A proposal without ``alert_id`` / ``incident_id`` is not checked. The only automated producer, triage
+    (``TriageService._propose_actions``), always passes one of them; keep it that way for any new producer.
+    End to end: tests/api/test_framing_end_to_end.py.
+    """
+    rows, events = await _evidence(alert_id, incident_id)
+    if not rows:
+        return []
+    for *_, ids in rows:
+        if not ids:
+            return []
+        for eid in ids:
+            labels = (events.get(eid) or {}).get("labels") or {}
+            if labels.get(TRUST_LABEL) != TRUST_LOW:
+                return []
     return [r[0] for r in rows]
 
 

@@ -29,6 +29,12 @@ make up                  # = docker compose -f deploy/compose.yaml --env-file .e
 > ⚠️ **Do not enable a setting with an empty value** (what an empty string means differs per setting). Leave settings you don't use commented out.
 > The signing key `TOKIWA_SERVER__SECRET_KEY` is generated automatically on first start when unset (or empty); a key you set needs at least 32 characters.
 
+Check `.env` after editing it (reports typos and variables the server would not get; prints `ok` when clean):
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/.env:/tmp/.env:ro" tokiwa:local config check-env /tmp/.env   # after make up (the image exists)
+```
+
 ### Running with plain docker
 
 ```bash
@@ -46,8 +52,8 @@ The TOKIWA services and the victim in the lab (`lab/compose.yaml`) have the same
 
 ### Passing secrets
 
-The contents of `.env` go to the tokiwa server container only. The Gate container, which receives attack traffic, gets only the
-variables it uses, such as `TOKIWA_GATE__*` (it holds no JWT signing key, LLM API key or database password).
+The whole `.env` goes to no container. The tokiwa server gets only **the variables it reads** (`TOKIWA_*` settings, `ANTHROPIC_API_KEY`, `*_FILE`, proxy variables...) that you set in `.env`; the PostgreSQL superuser password, the Gate's token and Compose's own variables do not reach it. Put variables outside that list (e.g. an e-mail password under a custom name) into `server.env` at the repository root.
+The Gate container, which receives attack traffic, gets only the variables it uses, such as `TOKIWA_GATE__*` (it holds no JWT signing key, LLM API key or database password).
 
 Environment variables are visible in `docker inspect`, so API keys and the like can also be passed as files. `TOKIWA_<SETTING>_FILE=<path>`
 (for example `TOKIWA_LLM__ANTHROPIC_API_KEY_FILE`, `TOKIWA_DATABASE__URL_FILE`, or `ANTHROPIC_API_KEY_FILE`) reads the value from a file.
@@ -94,9 +100,11 @@ SQLite is meant for labs and small deployments. If your event volume is large, u
 COMPOSE_PROFILES=postgres
 POSTGRES_USER=tokiwa
 POSTGRES_PASSWORD=<output of openssl rand -hex 24>
-TOKIWA_DATABASE__URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/tokiwa
+TOKIWA_DB_APP_PASSWORD=<another value>
+TOKIWA_DATABASE__URL=postgresql+asyncpg://tokiwa_app:${TOKIWA_DB_APP_PASSWORD}@postgres:5432/tokiwa
 ```
 
+- The server connects as its own role `tokiwa_app`: owner of the database but not a superuser (created automatically when a new volume is initialised; `POSTGRES_USER` is the administrator and is not passed to the server). For a volume that is already initialised, see `docs/deploy.md` §8.
 - Tables are created automatically at startup. PostgreSQL is not exposed to the host (only inside the compose network).
 - **There is no data migration tool from SQLite to PostgreSQL yet** (you start with a new DB).
 
@@ -188,9 +196,19 @@ git pull
 make up                  # Rebuild and replace (the /data volume is kept)
 ```
 
-> ⚠️ **There is no automatic schema migration yet**. At startup, TOKIWA only "creates tables that don't exist";
-> it does not add or change columns in existing tables. Always take a backup before upgrading.
-> A migration tool (Alembic) is planned for the next development phase.
+The database carries a schema revision. When a newer schema is needed, the server **does not start** and says so:
+`the database schema is at revision 0001, this TOKIWA needs 0002 ... run tokiwa db upgrade`. Then:
+
+```bash
+# take a backup first ("Backup and restore" above)
+docker compose -f deploy/compose.yaml --env-file .env stop tokiwa
+docker compose -f deploy/compose.yaml --env-file .env run --rm --no-deps tokiwa db upgrade
+make up
+```
+
+- To migrate automatically at startup, set `TOKIWA_DATABASE__AUTO_UPGRADE=true` in `.env`.
+- A database from before schema versioning (TOKIWA older than this release) is brought up to date automatically on the first start (no manual steps).
+- **Downgrades are not possible**. To go back to an older TOKIWA, restore the backup taken before the migration (an older TOKIWA refuses a database a newer one migrated).
 
 ## Helper commands for development and operations (make)
 

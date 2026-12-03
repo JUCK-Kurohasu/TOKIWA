@@ -32,6 +32,7 @@ from tokiwa.api.deps import IngestToken
 from tokiwa.audit import record_audit
 from tokiwa.config import get_settings
 from tokiwa.pipeline.service import process_events
+from tokiwa.respond import token_monitor
 from tokiwa.schemas.events import Event, EventKind, IngestBatch, IngestResult
 from tokiwa.schemas.system import ApiToken, ApiTokenScope
 from tokiwa.util import ensure_utc, utcnow
@@ -159,4 +160,12 @@ async def ingest_events(batch: IngestBatch, token: IngestToken) -> IngestResult:
             clamped.append((e, lead))
     if clamped:
         await _report_clock_skew(token, clamped)
+    token_monitor.record(  # audit #40 (4): a token that suddenly behaves unlike itself is raised as an alert
+        token.id,
+        token.name,
+        token.scopes,
+        events=len(batch.events),
+        datasets={e.dataset for e in batch.events},
+        sensor_ids={e.sensor_id for e in batch.events},
+    )
     return await process_events(batch.events)

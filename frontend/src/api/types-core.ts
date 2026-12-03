@@ -40,6 +40,8 @@ export interface ApiTokenCreate {
   allowed_datasets?: string[];
   /** 1..3650; omit for a token that never expires. */
   expires_in_days?: number;
+  /** Client networks (CIDR or single address); omit for any address. */
+  allowed_cidrs?: string[];
 }
 
 /** POST /tokens/{id}/rotate -> ApiTokenCreated */
@@ -62,6 +64,8 @@ export interface ApiTokenCreated {
   expires_at?: string | null;
   created_by?: string | null;
   rotated_from?: string | null;
+  allowed_cidrs?: string[] | null;
+  last_used_ip?: string | null;
   /** Plain-text secret. Returned exactly once, on creation. */
   token: string;
 }

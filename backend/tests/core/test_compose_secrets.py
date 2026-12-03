@@ -25,7 +25,9 @@ def test_gate_does_not_get_the_whole_env_file() -> None:
     gate, server = doc["services"]["gate"], doc["services"]["tokiwa"]
     assert "env_file" not in gate
     assert "env_file" not in doc["x-tokiwa-image"]
-    assert server["env_file"][0]["path"] == "../.env"
+    # #110: the server no longer reads the whole .env either; only server.env (opt-in) plus its allowlist.
+    assert [f["path"] for f in server["env_file"]] == ["../server.env"]
+    assert "POSTGRES_PASSWORD" not in server["environment"]
     env = gate["environment"]
     for forbidden in ("SECRET_KEY", "ANTHROPIC", "OPENAI", "POSTGRES", "DATABASE", "INTEL", "NOTIFY"):
         assert not [k for k in env if forbidden in k], forbidden

@@ -60,12 +60,14 @@ Prompts for a new password (twice, with input hidden) and sets it. All existing 
 ## tokiwa token create
 
 ```bash
-tokiwa token create <name> [--scope ingest] [--scope gate] [--sensor-id ID ...] [--dataset PATTERN ...]
+tokiwa token create <name> [--scope ingest] [--scope gate] [--sensor-id ID ...] [--dataset PATTERN ...] \
+                    [--allowed-cidr CIDR ...] [--expires-in-days N]
 ```
 
 The default scope is `ingest` **only**. For a Gate token pass `--scope ingest --scope gate` explicitly (the `gate` scope can read the Gate policy, including decoy paths, canary values and the block list, so give it to Gates only). The token (`tkw_...`) is shown **only once**.
 `--sensor-id` / `--dataset` (repeatable) bind the token to sensor ids and datasets ([Connecting sensors](Sensors-en)).
 `--expires-in-days N` sets an expiry (default: never). An expired token gets 401.
+`--allowed-cidr` (repeatable; `10.0.4.0/24`, `192.0.2.7` ...) restricts the client addresses the token may be used from; requests from elsewhere get 403. The client is the peer the server sees (the proxy, behind a reverse proxy); it is the `X-Forwarded-For` client only when `FORWARDED_ALLOW_IPS` trusts that proxy.
 
 ## tokiwa token list / revoke / rotate
 
@@ -74,6 +76,8 @@ tokiwa token list [--all]                                  # list (never shows s
 tokiwa token revoke <id|name>                              # revoke now
 tokiwa token rotate <id|name> [--grace-hours 24] [--expires-in-days N]   # issue a new token (printed once on stdout)
 ```
+
+`list` also shows the last accepted client address (`LAST_IP`) and the source restriction (`SOURCES`, `any` when none).
 
 These work on the server host without an admin login (lost password, incident in progress). Each operation is recorded
 in the audit log with actor `cli`. `rotate` issues a new token with the same name, scopes and binding and keeps the old
@@ -87,6 +91,22 @@ tokiwa config show [--changed] [-s SECTION] [--db] [--json] [--check]
 ```
 
 Prints the effective settings with their source (secrets shown as `<set>`). Details: [Configuration reference](Configuration-en).
+
+```bash
+tokiwa config check-env .env          # typos in .env and variables Compose does not pass to the server (exit 1 if any)
+tokiwa config server-env [--write]    # the variables deploy/compose.yaml passes to the server (--write updates the file)
+```
+
+`deploy/compose.yaml` does not pass the whole `.env` to the server, only the variables it reads. A name outside that list never reaches the server and does not show up in its startup warnings either, so run `check-env` after editing `.env` ([Installation](Installation-en)).
+
+## tokiwa db status / upgrade
+
+```bash
+tokiwa db status [--json]      # schema revision of the database and pending migrations (changes nothing)
+tokiwa db upgrade              # run pending migrations (back up first)
+```
+
+The database carries a schema revision and the server refuses to start on an older one (back up, then `db upgrade`). A database from before schema versioning is brought up to date automatically at startup. A database migrated by a newer TOKIWA always refuses (no downgrades). `status` exits 0 (current / empty), 1 (pending / unversioned) or 2 (too new / missing parts). `tokiwa db revision -m "..."` is for developers (creates a migration script).
 
 ## tokiwa data purge / export
 
@@ -172,7 +192,7 @@ tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--prof
 | `generate` | Generate a labeled dataset without using the network (the same seed gives an identical file) |
 | `ingest` | Send synthetic events directly to the ingest API (no Gate needed) |
 
-Specify `--profile` like `ai_agent`, `ai_agent,scanner`, `ai_agent=2,benign_browser=5`, or `mixed`.
+Specify `--profile` like `ai_agent`, `ai_agent,scanner`, `ai_agent=2,benign_browser=5`, `mixed`, or `ci` (the CI evaluation dataset: 30 sessions per AI holdout profile).
 Setting `--time-scale` below 1 makes the run finish faster, but it changes the request rhythm and also affects the features used for the AI verdict.
 
 ## tokiwa eval
@@ -184,6 +204,8 @@ tokiwa eval compare <current> <previous> [--fail-on-regression] [--allow-mismatc
 tokiwa eval import-artex <source> --out FILE.jsonl [--host HOST] [--session LABEL] [--source-ip IP] \
                          [--since T] [--until T] [--split-gap-minutes N]
 tokiwa eval info FILE.jsonl
+tokiwa eval sweep --param KNOB [--value V ...] | --all  [--set KNOB=V ...] [--sessions 30] [--seed 7] [--out DIR]
+tokiwa eval check-tolerances RUN_DIR [--print-measured]
 ```
 
 | Option | Description |
@@ -198,3 +220,6 @@ tokiwa eval info FILE.jsonl
 | `--keep-work` | Keep the temporary DB used for the evaluation |
 | `import-artex --since` / `--until` | Import only ARTEX records in this time window (unix seconds or ISO 8601; UTC if no offset) |
 | `import-artex --split-gap-minutes` | Per host, start a new session (with its own source IP) wherever the recording pauses for N minutes or more. No splitting by default |
+| `--drain-timeout` | Seconds to wait for queued triage after the replay (default 600 mock / 900 live) |
+| `sweep` | Sensitivity of AI attribution to one behaviour of `ai_agent` at a time (`parallelism`, `think_median`, `browser_ua`, `spec_rate`, `nl_rate`, `nl_vocab`, `canary_rate`, `mutate`, `discovery`, `idor`; `--set` adds fixed knobs to every point). See [Lab and Evaluation](Lab-and-Evaluation-en) |
+| `check-tolerances` | Compare a run of the CI dataset (`--profile ci`) with the per-profile tolerances (exit 1 on a violation) |

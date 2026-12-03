@@ -64,8 +64,13 @@ To run with a real LLM, start it with variables such as `TOKIWA_LLM_PROVIDER=aut
 | `llm_app_attacker` | Human | Prompt injection and jailbreaks against `/api/chat` |
 | `api_only_agent` | AI agent (holdout) | An LLM tool loop that only calls the API (starts from OpenAPI, never touches HTML, robots or canaries, one request per turn, generic HTTP-client UA) |
 | `slow_rotating_agent` | AI agent (holdout) | A browser-driven agent (full Chrome headers), reasoning pauses with a median of about 20 seconds, source IP changing every few requests |
+| `ua_rotating_agent` | AI agent (holdout) | The `ai_agent` script with a different browser User-Agent on every request (Nuclei's `-random-agent`) |
+| `llm_tool_chain` | AI agent (holdout) | An LLM driving off-the-shelf tools in turn: nuclei → ffuf → sqlmap (each tool's default UA and pace; the model pauses only between tools) |
+| `mcp_fetch_agent` | AI agent (holdout) | The MCP fetch tool (its UA, GET only, robots.txt checked before every fetch, one URL per turn) |
+| `headless_browser_agent` | AI agent (holdout) | Playwright-driven headless Chrome (stock Chrome UA, page assets loaded, one action per model turn) |
+| `nat_scripted_users` / `nat_browsers` | Benign (holdout) | Legitimate users sharing one NAT exit address (a script with one UA / their own browsers) |
 
-**Holdout profiles** have shapes that were not used to design or tune the detectors, and they are not in the default mix. Name them explicitly (`--profile api_only_agent=2,...`) or include them with `--profile all --sessions N`. Evaluation results report them separately from the scripted profiles. IP rotation is visible to the Gate only with `--spoof-xff`.
+**Holdout profiles** have shapes that were not used to design or tune the detectors, and they are not in the default mix. Name them explicitly (`--profile api_only_agent=2,...`) or include them with `--profile all --sessions N`. `--profile ci` is the CI evaluation dataset (30 sessions per AI holdout profile plus benign and attack references). Evaluation results report them separately from the scripted profiles. IP rotation is visible to the Gate only with `--spoof-xff`.
 
 ```bash
 cd backend
@@ -99,11 +104,13 @@ Results are written to `eval/runs/<UTC time>/` as `metrics.json` and `report.md`
 
 | Metric | Meaning |
 |---|---|
+| AI attribution recall (holdout profiles) | **Primary AI metric**. Share of AI sessions of shapes not used for tuning that are judged AI. The scripted `ai_agent` acts out the detectors' hypotheses, so its recall is close to 1 by construction (reference only) |
 | Attack session detection rate (medium or higher) | **Primary metric**. Share of attack sessions with at least one alert of medium severity or higher |
 | Attack session detection rate (any severity) | Secondary metric. Counts a session as detected even with a single info / low alert |
 | False positive rate on benign sessions | Share of benign sessions that got an alert |
 | Alert precision | Share of alerts attributed only to attack sessions (also reported per detector) |
-| AI attribution P / R / F1 / AUC | Accuracy when classifying sessions as "AI agent or not" |
+| AI attribution P / R / F1 / AUC | Accuracy when classifying sessions as "AI agent or not" (all profiles) |
+| AUC, attack sessions only | AUC over AI vs other attackers (scanners, humans) only. It leaves out the easy negatives (benign sessions), so it is stricter than the overall AUC |
 | LLM agreement rate | Share of triage verdicts (actor type, malicious, AI) that match the ground truth |
 | Cost and latency | LLM cost; ingest → alert and alert → triage latency |
 
@@ -117,6 +124,47 @@ for an intended comparison). The total alert count and the count per detector ar
 
 > The bundled dataset (`eval/datasets/lab-mini.jsonl`) is synthesized from the same hypotheses as the detectors. Expect the numbers here to
 > **come out higher than in a real environment**.
+
+### CI evaluation and tolerances
+
+The CI job `eval` replays the CI evaluation dataset (`--profile ci`, seed 7) with the mock LLM and compares it with per-profile tolerances (`tokiwa eval check-tolerances`). The tolerances are **measured values, not targets** (the lower end of the 95% interval of the 2026-12-03 measurement; the upper end for benign profiles), and the detectors were not tuned to these profiles. Below a floor is a regression; far above it, re-measure and raise the floor.
+
+Measurement of 2026-12-03 (30 sessions each, mock LLM; not verified with a real LLM or real tools):
+
+| Profile | Judged AI | Detected (medium+) |
+|---|---|---|
+| `api_only_agent` / `mcp_fetch_agent` / `ua_rotating_agent` | 30/30 | 30/30 |
+| `llm_tool_chain` | 21/30 | 30/30 |
+| `slow_rotating_agent` | 7/30 | 30/30 |
+| `headless_browser_agent` | **0/30** | 30/30 |
+| All holdout | 118/180 (0.66, 95% interval 0.58–0.72) | — |
+| Benign (`benign_browser` 30, NAT 20) | 0/50 | 0/50 |
+
+The browser-driven agent (`headless_browser_agent`) is not recognised as AI (as #43 found): its attacks are detected, but not as an AI attack. Some scanner and human attackers are judged AI (human 3/5, scanner 1/5).
+
+### Sensitivity sweep (`tokiwa eval sweep`)
+
+Changes one behaviour of `ai_agent` at a time and measures how much AI attribution degrades (30 AI sessions per point).
+
+```bash
+uv run tokiwa eval sweep --param parallelism                       # default values (serial calls, ...)
+uv run tokiwa eval sweep --param think_median --value 5 --value 60
+uv run tokiwa eval sweep --all --out ../eval/runs/sweep            # everything (takes tens of minutes)
+uv run tokiwa eval sweep --param idor --value false --set discovery=false --set browser_ua=true  # change several at once (--set applies to every point)
+```
+
+Knobs: `parallelism` (1 = serial), `think_median` (median thinking pause), `browser_ua`, `spec_rate` (probability of fetching OpenAPI), `nl_rate` / `nl_vocab` (amount of natural language / text without the detectors' vocabulary), `canary_rate`, `mutate`, `discovery` (mine JS / OpenAPI / robots.txt for unlinked routes), `idor` (object-id tampering). The defaults generate the same data as the scripted `ai_agent`.
+
+Results on 2026-12-03 (mock LLM, 30 AI sessions per point):
+
+- Changing one knob at a time, `ai_agent` AI recall stays at 30/30 for every value (the cues are redundant; removing one, the others make up for it).
+  Only `browser_ua=true` raises the number of the 30 non-AI sessions (20 benign, 5 scanner, 5 human attacker) judged AI,
+  from 1 to 4 (the added ones are human attackers).
+- Removing everything at once (`browser_ua=true`, `spec_rate=0`, `nl_rate=0`, `canary_rate=0`, `think_median=20`, `parallelism=1`,
+  `discovery=false`, `idor=false`, `mutate=false`) gives **AI recall 0/30**. Attack detection stays at 30/30.
+- Restoring only `mutate=true` brings it back to 30/30 (restoring `discovery` and `idor`, one at a time or both, leaves it at 0/30).
+  With the surface cues gone, the AI attribution depends on error-conditioned mutation (in the points tried, it is necessary and sufficient on its own).
+- These results are on the simulator's `ai_agent`, which is a hypothetical model. Confirm with real agents in the exercise below.
 
 ## Purple-team exercise with ARTEX
 

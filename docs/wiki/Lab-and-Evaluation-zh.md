@@ -62,8 +62,13 @@ docker compose -f lab/compose.yaml down                                         
 | `llm_app_attacker` | 人类 | 针对 `/api/chat` 的提示注入、越狱 |
 | `api_only_agent` | AI 智能体（保留） | 只调用 API 的 LLM 工具循环（从 OpenAPI 开始，不接触 HTML、robots 和金丝雀，每轮 1 个请求，通用 HTTP 客户端的 UA） |
 | `slow_rotating_agent` | AI 智能体（保留） | 浏览器驱动的智能体（完整的 Chrome 请求头），推理等待中位数约 20 秒，每隔几个请求更换一次源 IP |
+| `ua_rotating_agent` | AI 智能体（保留） | 与 `ai_agent` 相同的行为，但每个请求更换浏览器 User-Agent（Nuclei 的 `-random-agent`） |
+| `llm_tool_chain` | AI 智能体（保留） | LLM 依次操作现成工具：nuclei → ffuf → sqlmap（各工具的默认 UA 和速度，仅在工具之间有模型的思考等待） |
+| `mcp_fetch_agent` | AI 智能体（保留） | MCP 的 fetch 工具（其 UA、仅 GET、每次获取前检查 robots.txt、每轮 1 个 URL） |
+| `headless_browser_agent` | AI 智能体（保留） | 由 Playwright 驱动的无头 Chrome（普通 Chrome UA，也加载页面附属资源，每轮 1 个操作） |
+| `nat_scripted_users` / `nat_browsers` | 正常（保留） | 共享同一 NAT 出口地址的正常用户（同一 UA 的脚本 / 各自的浏览器） |
 
-**保留（holdout）profile** 的形态未用于检测器的设计和调整，不包含在默认组合中。请显式指定（`--profile api_only_agent=2,...`），或用 `--profile all --sessions N` 包含它们。评估结果中会与按脚本行动的profile 分开显示。只有加上 `--spoof-xff` 时，Gate 才能看到 IP 的轮换。
+**保留（holdout）profile** 的形态未用于检测器的设计和调整，不包含在默认组合中。请显式指定（`--profile api_only_agent=2,...`），或用 `--profile all --sessions N` 包含它们。`--profile ci` 是 CI 评估用数据集（每个 AI 保留 profile 30 个会话，加上正常与攻击的对照）。评估结果中会与按脚本行动的profile 分开显示。只有加上 `--spoof-xff` 时，Gate 才能看到 IP 的轮换。
 
 ```bash
 cd backend
@@ -97,11 +102,13 @@ uv run tokiwa eval compare ../eval/runs/<本次> ../eval/runs/<上次>
 
 | 指标 | 含义 |
 |---|---|
+| AI 判定召回率（保留 profile） | **AI 判定的主要指标**。未用于调整的形态的 AI 会话中被判定为 AI 的比例。按剧本的 `ai_agent` 会照搬检测器的假设，其召回率在结构上接近 1（仅供参考） |
 | 攻击会话检测率（medium 及以上） | **主要指标**。至少带有 1 条 medium 及以上告警的攻击会话所占的比例 |
 | 攻击会话检测率（不限严重程度） | 次要指标。即使只有 1 条 info / low 告警也视为已检测 |
 | 正常会话误报率 | 被打上告警的正常会话所占的比例 |
 | 告警精确率 | 仅归属于攻击会话的告警所占的比例（也按检测器分别给出） |
-| AI 归因 P / R / F1 / AUC | 按“是否为 AI 智能体”判定会话时的精度 |
+| AI 归因 P / R / F1 / AUC | 按“是否为 AI 智能体”判定会话时的精度（全部 profile） |
+| 仅攻击会话的 AUC | 只在 AI 与其他攻击者（扫描器、人类）之间计算的 AUC。排除了容易的负例（正常会话），比整体 AUC 更严格 |
 | LLM 一致率 | 分诊的判定（行为者类型、是否恶意、是否 AI）与真实标签一致的比例 |
 | 成本与延迟 | LLM 的费用，摄取 → 告警、告警 → 分诊的延迟 |
 
@@ -113,6 +120,47 @@ uv run tokiwa eval compare ../eval/runs/<本次> ../eval/runs/<上次>
 
 > 附带的数据集（`eval/datasets/lab-mini.jsonl`）是基于与检测器相同的假设合成的。请认为此处的数值
 > **会高于真实环境**。
+
+### CI 评估与容许范围
+
+CI 作业 `eval` 用 mock LLM 回放 CI 评估用数据集（`--profile ci`，seed 7），并与各 profile 的容许范围比较（`tokiwa eval check-tolerances`）。容许范围是 **实测值而非目标**（2026-12-03 测量的 95% 区间下限；正常 profile 为上限），检测器并未针对这些 profile 调整。低于下限即为退化；远高于下限时请重新测量并提高下限。
+
+2026-12-03 的测量（各 30 个会话，mock LLM；未用真实 LLM 或真实工具验证）：
+
+| Profile | 判定为 AI | 检测（medium 及以上） |
+|---|---|---|
+| `api_only_agent` / `mcp_fetch_agent` / `ua_rotating_agent` | 30/30 | 30/30 |
+| `llm_tool_chain` | 21/30 | 30/30 |
+| `slow_rotating_agent` | 7/30 | 30/30 |
+| `headless_browser_agent` | **0/30** | 30/30 |
+| 保留整体 | 118/180（0.66，95% 区间 0.58–0.72） | — |
+| 正常（`benign_browser` 30、NAT 20） | 0/50 | 0/50 |
+
+操作浏览器的智能体（`headless_browser_agent`）未被判定为 AI（与 #43 的指出一致）：攻击会被检测到，但无法识别为“AI 发起的攻击”。另一方面，部分扫描器和人类攻击者被判定为 AI（人类 3/5，扫描器 1/5）。
+
+### 敏感度扫描（`tokiwa eval sweep`）
+
+每次只改变 `ai_agent` 的一个行为，测量 AI 判定的退化程度（每个点 30 个 AI 会话）。
+
+```bash
+uv run tokiwa eval sweep --param parallelism                       # 默认取值（串行化等）
+uv run tokiwa eval sweep --param think_median --value 5 --value 60
+uv run tokiwa eval sweep --all --out ../eval/runs/sweep            # 全部（需要几十分钟）
+uv run tokiwa eval sweep --param idor --value false --set discovery=false --set browser_ua=true  # 同时改变多个（--set 应用于每个点）
+```
+
+可调项：`parallelism`（1 = 串行）、`think_median`（思考等待的中位数）、`browser_ua`、`spec_rate`（获取 OpenAPI 的概率）、`nl_rate` / `nl_vocab`（自然语言的量 / 不使用检测器词汇的文本）、`canary_rate`、`mutate`、`discovery`（从 JS / OpenAPI / robots.txt 中寻找未链接的路径）、`idor`（篡改对象 ID）。默认值生成与按剧本的 `ai_agent` 相同的数据。
+
+2026-12-03 的结果（模拟 LLM，每个点 30 个 AI 会话）：
+
+- 每次只改变一项时，无论取什么值，`ai_agent` 的 AI 召回率都保持 30/30（线索是冗余的，去掉一个，其他会补上）。
+  只有 `browser_ua=true` 会使 30 个非 AI 会话（正常 20、扫描器 5、人类攻击者 5）中被误判为 AI 的数量
+  从 1 增加到 4（增加的是人类攻击者）。
+- 同时去掉全部（`browser_ua=true`、`spec_rate=0`、`nl_rate=0`、`canary_rate=0`、`think_median=20`、`parallelism=1`、
+  `discovery=false`、`idor=false`、`mutate=false`）时，**AI 召回率为 0/30**。攻击检测仍为 30/30。
+- 在此基础上只恢复 `mutate=true`，即回到 30/30（`discovery`、`idor` 逐个恢复或同时恢复都仍为 0/30）。
+  去掉表面线索后，AI 判定取决于是否根据错误进行变异（在所试的范围内，它是必要的，并且单独即足够）。
+- 这些结果基于模拟器的 `ai_agent`（一个假设模型）。请在下面的演练中用真实的代理确认。
 
 ## 与 ARTEX 的紫队演练
 

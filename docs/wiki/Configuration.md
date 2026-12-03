@@ -22,8 +22,10 @@
 強制する）は `TOKIWA_LLM__ALLOW_UI_OVERRIDE=false`（`llm.allow_ui_override`、既定 true）を設定してください。DB の上書きは無視され、
 画面からの変更（`PUT /api/v1/llm/config`）は 409 になります。この設定自体は画面からは変えられません。
 
-Docker Compose では `.env` が環境変数としてコンテナに渡されます。ローカルで `tokiwa serve` を直接動かす場合、
-`.env` は自動では読み込まれません。
+Docker Compose（`deploy/compose.yaml`）では、`.env` のうち **サーバーが読む変数だけ** がサーバーのコンテナに渡ります
+（`.env` 全体は渡しません。PostgreSQL の管理者パスワードや Gate のトークンを持たせないため）。一覧に無い変数を渡したいときは
+`server.env` に書きます。`tokiwa config check-env .env` で、綴りの誤りとサーバーに渡らない変数を確認できます（[インストール](Installation)）。
+ローカルで `tokiwa serve` を直接動かす場合、`.env` は自動では読み込まれません。
 
 ### 書き方の注意
 
@@ -97,6 +99,7 @@ deception:
 | `auth.login_lockout_minutes` | 15 | 上の 2 つを数える時間窓（分）。古い失敗が窓から外れると解除 |
 | `auth.password_hash_concurrency` | 4 | 同時に計算するパスワードハッシュ（scrypt）の数 |
 | `database.url` | `sqlite+aiosqlite:///./data/tokiwa.db` | PostgreSQL は `postgresql+asyncpg://user:pass@host/db` |
+| `database.auto_upgrade` | false | DB のスキーマが古い版のとき、起動時に移行を実行する（既定は起動を止め、`tokiwa db upgrade` を待つ。先にバックアップを取るため）。版管理の導入前の DB は設定に関係なく自動で上がる |
 
 ### LLM（`llm.*`）
 
@@ -115,6 +118,9 @@ deception:
 | `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | 同じ接頭辞・同じ宛先ホスト・同じ種類のクライアントのアクセスを 1 つのキャンペーンにまとめる（ADR-0008）。Web アラートの重複排除・インシデントの相関・対処提案の集約に使い、AI 判定には使わない |
 | `ai_agent_threshold` | 0.7 | AI エージェントと判定する AI スコアのしきい値 |
 | `max_future_skew_seconds` | 120 | センサーの時計が進んでいても許す秒数。これより未来の時刻のイベントは受信時刻に置き換え、タグ `clock_skew` とラベル `ingest.original_timestamp`（元の時刻）を付ける（監査ログ `ingest.clock_skew` はトークンごとに 10 分に 1 回）。過去の時刻（遅延・再送）はそのまま |
+| `token_monitor_enabled` / `token_monitor_window_seconds` | true / 300 | 取り込みトークンごとの振る舞いの監視（監査 #40）。ウィンドウごとに件数・dataset・センサー ID を数え、いつもと違えばアラート `sensor.token_anomaly`（送信元 IP なし = 対処の提案にはつながらない） |
+| `token_monitor_warmup_windows` | 12 | この数のウィンドウを見てから判定を始める（それまでは学習のみ）。状態はメモリ上で、再起動で学習し直す |
+| `token_monitor_spike_factor` / `token_monitor_min_events` | 10 / 1000 | 1 ウィンドウの件数が平均のこの倍以上、かつこの件数以上で「量の急増」（medium）。止まっていたエージェントが溜まった分を送ったときも鳴るので、まずエージェントを確認する。初めての dataset（Gate スコープの無いトークンの `gate.*` / `deception.*` は high）・初めてのセンサー ID も medium で報告 |
 | `max_live_sessions` | 4096 | メモリ上に保持するセッション数の上限。溢れたら 1 リクエストだけの低スコアのセッションから追い出し、AI 判定・カナリア・デコイの証拠があるセッションは最後に回す。追い出しが多いと WARNING ログ（1 リクエストのクライアントの大量送信でセッションの特徴量をリセットされる恐れ）。通常の負荷で出るなら上げる |
 | `fp_suppress_hours` | 168 | アラートを「誤検知」にしたとき、同じ指摘（同じルール・一致内容・パス・送信元 IP）の再発を抑制する時間。再発は元のアラートの件数に加算され、新しいアラート・LLM トリアージ・通知は起きない。新しい署名や重大度の上昇は通常どおり発報。0 で自動の抑制なし。抑制の一覧と解除は API `GET/POST /api/v1/alert-suppressions` |
 | `allowlist_max_hours` | 720 | 許可済みの脆弱性診断・負荷試験の送信元 CIDR を宣言する許可リスト（admin が API で作成。期間必須）の最長期間。許可リスト中のアラートは info で記録だけされ、トリアージ・通知・インシデント・対処提案には乗らない |

@@ -304,6 +304,33 @@ def _rate_row(m: dict[str, Any], label: str, path: str) -> str:
     return f"| {label} | {_pct(iv['value'])} | {iv['x']} / {iv['n']} | {_ci(iv)} | {_ref_note(iv)} |"
 
 
+def _summary_row(label: str, rs: dict[str, Any] | None) -> str:
+    """A summary row from a ``rate_summary`` dict (``by_generator.*``)."""
+    if not rs or not rs.get("n"):
+        return f"| {label} | – | 0 / 0 | – | no sessions of this kind in the dataset |"
+    return f"| {label} | {_pct(rs.get('value'))} | {rs['x']} / {rs['n']} | {_ci(rs)} | {_ref_note(rs)} |"
+
+
+def headline_rows(m: dict[str, Any]) -> list[str]:
+    """The first rows of the summary (#174 (1)): AI recall on the holdout profiles is the primary number.
+
+    The scripted profiles act out the hypotheses the detectors were written against, so their recall is close to 1
+    by construction; reading it as "the detection works" is what #174 warned about. Holdout recall comes first,
+    scripted recall and the all-profile aggregate after it.
+    """
+    gens = m.get("by_generator") or {}
+    hold, scripted = gens.get("holdout") or {}, gens.get("scripted") or {}
+    return [
+        _summary_row("**AI attribution recall — holdout profiles (primary)**", hold.get("ai_recall")),
+        _summary_row(
+            "attack session detection, medium+ — holdout profiles", hold.get("attack_detection_medium_plus")
+        ),
+        _summary_row(
+            "AI attribution recall — scripted profiles (tuned; ~1 by construction)", scripted.get("ai_recall")
+        ),
+    ]
+
+
 def render_by_generator(m: dict[str, Any]) -> list[str]:
     """Scripted vs holdout vs imported sessions (#174)."""
     gens = m.get("by_generator") or {}
@@ -378,10 +405,12 @@ def render_markdown(doc: dict[str, Any]) -> str:
         "## Summary",
         "",
         "Rates with numerator/denominator and a 95 % Clopper–Pearson interval. **参考値** = fewer than 30 trials:",
-        "the interval, not the point value, is what the data supports. The primary detection metric is medium+.",
+        "the interval, not the point value, is what the data supports. The primary detection metric is medium+;",
+        "the primary AI metric is recall on the holdout profiles (not tuned against, #174).",
         "",
         "| metric | value | x / n | 95% CI | note |",
         "|---|---|---|---|---|",
+        *headline_rows(m),
         _rate_row(
             m, "attack session detection, medium+ (primary)", "detection.attack_session_rate_medium_plus"
         ),
@@ -396,12 +425,15 @@ def render_markdown(doc: dict[str, Any]) -> str:
             f"{al.get('attributed_by_ip_fallback', '–')} via source-IP fallback)",
             "alerts.precision",
         ),
-        _rate_row(m, "AI attribution precision", "ai_attribution.precision"),
-        _rate_row(m, "AI attribution recall", "ai_attribution.recall"),
+        _rate_row(m, "AI attribution precision (all profiles)", "ai_attribution.precision"),
+        _rate_row(m, "AI attribution recall (all profiles)", "ai_attribution.recall"),
         _rate_row(m, "AI attribution FPR (non-AI sessions flagged AI)", "ai_attribution.fpr"),
         f"| AI attribution F1 / ROC-AUC | {_fmt(ai['f1'])} / {_fmt(ai['auc'])} | "
         f"{ai.get('auc_positives', '–')} AI / {ai.get('auc_negatives', '–')} non-AI sessions | – | "
         f"{'参考値 (n<30)' if min(ai.get('auc_positives') or 0, ai.get('auc_negatives') or 0) < 30 else ''} |",
+        f"| AI attribution ROC-AUC, attack sessions only (AI vs other attackers) | {_fmt(ai.get('auc_attack_only'))} | "
+        f"{ai.get('auc_positives', '–')} AI / {ai.get('auc_attack_only_negatives', '–')} non-AI attackers | – | "
+        "benign sessions left out: they are easy negatives |",
         _rate_row(m, f"LLM agreement: actor type{llm_tag}", "llm.actor_agreement"),
         _rate_row(m, f"LLM agreement: malicious verdict{llm_tag}", "llm.verdict_agreement"),
         _rate_row(m, f"LLM agreement: AI verdict{llm_tag}", "llm.ai_agreement"),

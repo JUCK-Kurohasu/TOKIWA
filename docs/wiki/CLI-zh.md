@@ -59,12 +59,14 @@ tokiwa user reset-password <username>
 ## tokiwa token create
 
 ```bash
-tokiwa token create <name> [--scope ingest] [--scope gate] [--sensor-id ID ...] [--dataset PATTERN ...]
+tokiwa token create <name> [--scope ingest] [--scope gate] [--sensor-id ID ...] [--dataset PATTERN ...] \
+                    [--allowed-cidr CIDR ...] [--expires-in-days N]
 ```
 
 默认作用域 **仅为** `ingest`。Gate 用的令牌需显式指定 `--scope ingest --scope gate`（`gate` 作用域可以读取包含诱饵路径、金丝雀值和封禁列表的 Gate 策略，只应授予 Gate）。令牌（`tkw_...`）**仅显示一次**。
 `--sensor-id` / `--dataset`（可重复）把令牌绑定到传感器 ID 和 dataset（[接入传感器](Sensors-zh)）。
 `--expires-in-days N` 可设置有效期（默认永不过期）。过期的令牌返回 401。
+`--allowed-cidr`（可重复。如 `10.0.4.0/24`、`192.0.2.7`）限制可使用该令牌的客户端地址；范围外的请求返回 403。客户端是服务器看到的对端（在反向代理之后即代理本身）；只有当 `FORWARDED_ALLOW_IPS` 信任该代理时，才使用 `X-Forwarded-For` 中的客户端。
 
 ## tokiwa token list / revoke / rotate
 
@@ -73,6 +75,8 @@ tokiwa token list [--all]                                  # 列表（不显示�
 tokiwa token revoke <id|name>                              # 立即吊销
 tokiwa token rotate <id|name> [--grace-hours 24] [--expires-in-days N]   # 签发新令牌（只在标准输出显示一次）
 ```
+
+`list` 还会显示最后一次被接受的客户端地址（`LAST_IP`）和来源限制（`SOURCES`，无限制时为 `any`）。
 
 无需管理员登录（忘记密码、事件处理中）也可以在服务器主机上停用令牌。每次操作都以 actor `cli` 记入审计日志。
 `rotate` 签发名称、作用域和绑定都相同的新令牌，并让旧令牌在 `--grace-hours`（默认 24 小时，0 表示立即吊销）内继续有效。
@@ -85,6 +89,22 @@ tokiwa config show [--changed] [-s SECTION] [--db] [--json] [--check]
 ```
 
 显示实际生效的设置及其来源（密钥显示为 `<set>`）。详见 [配置参考](Configuration-zh)。
+
+```bash
+tokiwa config check-env .env          # 报告 .env 中的拼写错误，以及 Compose 不会传给服务器的变量（有问题时退出码 1）
+tokiwa config server-env [--write]    # deploy/compose.yaml 传给服务器的变量列表（--write 更新该文件）
+```
+
+`deploy/compose.yaml` 不会把整个 `.env` 传给服务器，只传服务器读取的变量。列表之外的名称不会到达服务器，也不会出现在启动时的配置警告中，因此修改 `.env` 后请运行 `check-env`（[安装](Installation-zh)）。
+
+## tokiwa db status / upgrade
+
+```bash
+tokiwa db status [--json]      # 数据库的 schema 版本和未应用的迁移（不做任何修改）
+tokiwa db upgrade              # 执行未应用的迁移（请先备份）
+```
+
+数据库带有 schema 版本，版本较旧时服务器拒绝启动（先备份，再 `db upgrade`）。引入版本管理之前的数据库会在启动时自动升级到最新版本。由更新的 TOKIWA 迁移过的数据库始终拒绝启动（不支持降级）。`status` 的退出码为 0（最新/空）、1（有未应用迁移/未纳入版本管理）、2（过新/缺少部分）。`tokiwa db revision -m "..."` 面向开发者（创建迁移脚本）。
 
 ## tokiwa data purge / export
 
@@ -168,7 +188,7 @@ tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--prof
 | `generate` | 不使用网络，生成带标签的数据集（seed 相同则生成相同的文件） |
 | `ingest` | 将合成事件直接发送到摄取 API（无需 Gate） |
 
-`--profile` 的指定方式如 `ai_agent`、`ai_agent,scanner`、`ai_agent=2,benign_browser=5`、`mixed`。
+`--profile` 的指定方式如 `ai_agent`、`ai_agent,scanner`、`ai_agent=2,benign_browser=5`、`mixed`、`ci`（CI 评估用数据集：每个 AI 保留（holdout）配置 30 个会话）。
 `--time-scale` 小于 1 时会更快结束，但请求的节奏会改变，也会影响 AI 判定所用的特征。
 
 ## tokiwa eval
@@ -180,6 +200,8 @@ tokiwa eval compare <current> <previous> [--fail-on-regression] [--allow-mismatc
 tokiwa eval import-artex <source> --out FILE.jsonl [--host HOST] [--session LABEL] [--source-ip IP] \
                          [--since T] [--until T] [--split-gap-minutes N]
 tokiwa eval info FILE.jsonl
+tokiwa eval sweep --param KNOB [--value V ...] | --all  [--set KNOB=V ...] [--sessions 30] [--seed 7] [--out DIR]
+tokiwa eval check-tolerances RUN_DIR [--print-measured]
 ```
 
 | 选项 | 说明 |
@@ -194,3 +216,6 @@ tokiwa eval info FILE.jsonl
 | `--keep-work` | 保留评估用的临时数据库 |
 | `import-artex --since` / `--until` | 只导入该时间段内的 ARTEX 记录（unix 秒或 ISO 8601；无时区偏移时视为 UTC） |
 | `import-artex --split-gap-minutes` | 按主机，在记录中断 N 分钟以上处拆分为新的会话（使用不同的源 IP）。默认不拆分 |
+| `--drain-timeout` | 回放结束后等待排队中的分诊的秒数（默认 mock 600 / live 900） |
+| `sweep` | 每次只改变 `ai_agent` 的一个行为，测量 AI 判定的敏感度（`parallelism`、`think_median`、`browser_ua`、`spec_rate`、`nl_rate`、`nl_vocab`、`canary_rate`、`mutate`、`discovery`、`idor`；`--set` 为每个点追加固定的项）。见 [实验环境与评估](Lab-and-Evaluation-zh) |
+| `check-tolerances` | 将 CI 评估数据集（`--profile ci`）的运行结果与各配置的容许范围比较（越界时退出码 1） |

@@ -42,6 +42,7 @@ async def create_token(body: ApiTokenCreate, session: DbSession, admin: AdminUse
         expires_in_days=body.expires_in_days,
         allowed_sensor_ids=body.allowed_sensor_ids,
         allowed_datasets=body.allowed_datasets,
+        allowed_cidrs=body.allowed_cidrs,
     )
     return _created(issued.row, issued.plaintext)
 

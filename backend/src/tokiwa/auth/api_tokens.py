@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tokiwa.audit import record_audit
 from tokiwa.auth.security import generate_api_token
 from tokiwa.db.models.core import ApiTokenRow
+from tokiwa.schemas.system import normalize_cidrs
 from tokiwa.util import ensure_utc, new_id, utcnow
 
 
@@ -60,6 +61,7 @@ async def issue_token(
     expires_in_days: int | None = None,
     allowed_sensor_ids: list[str] | None = None,
     allowed_datasets: list[str] | None = None,
+    allowed_cidrs: list[str] | None = None,
     rotated_from: str | None = None,
     now: datetime | None = None,
 ) -> IssuedToken:
@@ -74,6 +76,7 @@ async def issue_token(
         created_at=now,
         allowed_sensor_ids=_dedupe(allowed_sensor_ids),
         allowed_datasets=_dedupe(allowed_datasets),
+        allowed_cidrs=normalize_cidrs(allowed_cidrs) if allowed_cidrs else None,
         expires_at=now + timedelta(days=expires_in_days) if expires_in_days else None,
         created_by=actor[:128],
         rotated_from=rotated_from,
@@ -90,6 +93,7 @@ async def issue_token(
             "prefix": prefix,
             "allowed_sensor_ids": row.allowed_sensor_ids,
             "allowed_datasets": row.allowed_datasets,
+            "allowed_cidrs": row.allowed_cidrs,
             "expires_at": row.expires_at.isoformat() if row.expires_at else None,
             "rotated_from": rotated_from,
         },
@@ -132,6 +136,7 @@ async def rotate_token(
         expires_in_days=expires_in_days,
         allowed_sensor_ids=row.allowed_sensor_ids,
         allowed_datasets=row.allowed_datasets,
+        allowed_cidrs=row.allowed_cidrs,
         rotated_from=row.id,
         now=now,
     )

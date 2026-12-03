@@ -14,6 +14,7 @@ Sub-command groups are provided by modules (created by their owners) and attache
     tokiwa sim run ...           lab traffic simulator              (tokiwa.eval.sim_cli)
     tokiwa data purge|export     subject-level delete / export      (tokiwa.data_cli)
     tokiwa config show           effective settings, secrets masked (tokiwa.config_cli)
+    tokiwa db status|upgrade     schema revision / migrations       (tokiwa.db_cli)
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ _SUBCOMMANDS = {
     "sim": "tokiwa.eval.sim_cli",
     "data": "tokiwa.data_cli",
     "config": "tokiwa.config_cli",
+    "db": "tokiwa.db_cli",
 }
 for _name, _mod in _SUBCOMMANDS.items():
     try:
@@ -245,6 +247,7 @@ async def _create_token(
     *,
     allowed_sensor_ids: list[str] | None = None,
     allowed_datasets: list[str] | None = None,
+    allowed_cidrs: list[str] | None = None,
     expires_in_days: int | None = None,
 ) -> str:
     from tokiwa.auth.api_tokens import issue_token
@@ -261,13 +264,18 @@ async def _create_token(
             expires_in_days=expires_in_days,
             allowed_sensor_ids=allowed_sensor_ids,
             allowed_datasets=allowed_datasets,
+            allowed_cidrs=allowed_cidrs,
         )
     return issued.plaintext
 
 
 def _validate_token_options(
-    scopes: list[str], sensor_ids: list[str], datasets: list[str], expires_in_days: int | None = None
-) -> tuple[list[str], list[str] | None, list[str] | None]:
+    scopes: list[str],
+    sensor_ids: list[str],
+    datasets: list[str],
+    expires_in_days: int | None = None,
+    cidrs: list[str] | None = None,
+) -> tuple[list[str], list[str] | None, list[str] | None, list[str] | None]:
     """Same rules as the API (schemas.system.ApiTokenCreate), so the CLI cannot create what the API refuses."""
     from pydantic import ValidationError
 
@@ -283,6 +291,7 @@ def _validate_token_options(
             allowed_sensor_ids=sensor_ids or None,
             allowed_datasets=datasets or None,
             expires_in_days=expires_in_days,
+            allowed_cidrs=cidrs or None,
         )
     except ValidationError as exc:
         raise typer.BadParameter(
@@ -292,6 +301,7 @@ def _validate_token_options(
         list(dict.fromkeys(str(s) for s in body.scopes)),
         body.allowed_sensor_ids,
         body.allowed_datasets,
+        body.allowed_cidrs,
     )
 
 
@@ -311,9 +321,17 @@ def token_create(
     expires_in_days: int | None = typer.Option(
         None, "--expires-in-days", help="Expire after N days (1-3650). Default: never"
     ),
+    allowed_cidr: list[str] = typer.Option(
+        [],
+        "--allowed-cidr",
+        help="Only accept the token from these client networks, e.g. 10.0.4.0/24 or 192.0.2.7 (repeatable). "
+        "Behind a reverse proxy the client is the proxy unless FORWARDED_ALLOW_IPS trusts it",
+    ),
 ) -> None:
     """Create an API token (printed once)."""
-    scopes, sensor_ids, datasets = _validate_token_options(scope, sensor_id, dataset, expires_in_days)
+    scopes, sensor_ids, datasets, cidrs = _validate_token_options(
+        scope, sensor_id, dataset, expires_in_days, allowed_cidr
+    )
     typer.echo(
         asyncio.run(
             _create_token(
@@ -321,6 +339,7 @@ def token_create(
                 scopes,
                 allowed_sensor_ids=sensor_ids,
                 allowed_datasets=datasets,
+                allowed_cidrs=cidrs,
                 expires_in_days=expires_in_days,
             )
         )
@@ -363,7 +382,18 @@ def token_list(
         return list((await session.execute(stmt)).scalars())
 
     rows = asyncio.run(_with_db(_list))
-    header = ("ID", "NAME", "PREFIX", "SCOPES", "STATUS", "EXPIRES", "LAST_USED", "CREATED_BY")
+    header = (
+        "ID",
+        "NAME",
+        "PREFIX",
+        "SCOPES",
+        "STATUS",
+        "EXPIRES",
+        "LAST_USED",
+        "LAST_IP",
+        "SOURCES",
+        "CREATED_BY",
+    )
     table = [header] + [
         (
             r.id,
@@ -373,6 +403,8 @@ def token_list(
             status_of(r),
             _fmt_time(r.expires_at),
             _fmt_time(r.last_used),
+            r.last_used_ip or "-",
+            ",".join(r.allowed_cidrs) if r.allowed_cidrs else "any",
             r.created_by or "-",
         )
         for r in rows

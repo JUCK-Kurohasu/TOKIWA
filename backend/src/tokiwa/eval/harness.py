@@ -57,7 +57,9 @@ class ReplayOptions:
     speed: float = 0.0
     batch_window_seconds: float = 1.0
     batch_size: int = 100
-    drain_timeout: float | None = None  # default: 60 s (mock) / 900 s (live)
+    # Default 600 s (mock) / 900 s (live). The mock used to stop after 60 s, which cut late triage results out of
+    # larger runs (~200 sessions) and made the numbers depend on machine speed (#174 CI tolerances).
+    drain_timeout: float | None = None
     detector_overrides: dict[str, bool] = field(default_factory=dict)
     budget_usd: float | None = None
     max_sleep_seconds: float = 30.0
@@ -360,7 +362,7 @@ async def _run_pipeline(events: list[Event], opts: ReplayOptions, res: RunResult
             res.batch_sizes.append(len(batch))
             await asyncio.sleep(0)  # let bus subscribers make progress, like a live server would
         res.replay_seconds = time.perf_counter() - started
-        timeout = opts.drain_timeout or (900.0 if opts.llm == "live" else 60.0)
+        timeout = opts.drain_timeout or (900.0 if opts.llm == "live" else 600.0)
         t0 = time.perf_counter()
         try:
             await bus.drain(timeout=timeout)
