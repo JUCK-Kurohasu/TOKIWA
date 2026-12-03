@@ -163,8 +163,8 @@ Resultados del 2026-12-03 (LLM simulado, 30 sesiones de IA por punto):
   5 atacantes humanos); las añadidas son atacantes humanos.
 - Quitando todo a la vez (`browser_ua=true`, `spec_rate=0`, `nl_rate=0`, `canary_rate=0`, `think_median=20`, `parallelism=1`,
   `discovery=false`, `idor=false`, `mutate=false`), el **recall de IA es 0/30**. La detección del ataque sigue en 30/30.
-- Restaurando solo `mutate=true` vuelve a 30/30 (restaurar `discovery` o `idor` lo deja en 0/30). Sin las pistas superficiales,
-  solo la mutación según los errores (`ai.adaptive_mutation`) sostiene la atribución a IA.
+- Restaurando solo `mutate=true` vuelve a 30/30 (restaurar `discovery` e `idor`, uno a uno o ambos, lo deja en 0/30).
+  Sin las pistas superficiales, la atribución a IA depende de la mutación según los errores (en los puntos probados, es necesaria y suficiente por sí sola).
 - Estos resultados son sobre el `ai_agent` del simulador, que es un modelo hipotético. Confírmelos con agentes reales en el ejercicio de abajo.
 
 ## Ejercicio de purple team con ARTEX

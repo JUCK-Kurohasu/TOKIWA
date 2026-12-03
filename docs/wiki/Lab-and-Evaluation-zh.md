@@ -158,8 +158,8 @@ uv run tokiwa eval sweep --param idor --value false --set discovery=false --set 
   从 1 增加到 4（增加的是人类攻击者）。
 - 同时去掉全部（`browser_ua=true`、`spec_rate=0`、`nl_rate=0`、`canary_rate=0`、`think_median=20`、`parallelism=1`、
   `discovery=false`、`idor=false`、`mutate=false`）时，**AI 召回率为 0/30**。攻击检测仍为 30/30。
-- 在此基础上只恢复 `mutate=true`，即回到 30/30（恢复 `discovery` 或 `idor` 仍为 0/30）。去掉表面线索后，
-  只有根据错误进行的变异（`ai.adaptive_mutation`）在支撑 AI 判定。
+- 在此基础上只恢复 `mutate=true`，即回到 30/30（`discovery`、`idor` 逐个恢复或同时恢复都仍为 0/30）。
+  去掉表面线索后，AI 判定取决于是否根据错误进行变异（在所试的范围内，它是必要的，并且单独即足够）。
 - 这些结果基于模拟器的 `ai_agent`（一个假设模型）。请在下面的演练中用真实的代理确认。
 
 ## 与 ARTEX 的紫队演练

@@ -66,6 +66,14 @@ def parse_fixed(items: list[str]) -> dict[str, object]:
     return out
 
 
+def point_knobs(
+    param: str, value: object, fixed: dict[str, object] | None
+) -> tuple[dict[str, object], dict[str, object]]:
+    """(knobs the point is generated with, the other fixed knobs to report). The varied knob wins over ``--set``."""
+    others = {k: v for k, v in (fixed or {}).items() if k != param}
+    return {**others, param: value}, others
+
+
 async def _dataset(knobs: dict[str, object], *, sessions: int, seed: int, path: Path) -> None:
     mix = {"ai_agent": sessions, **NEGATIVES}
     plans = build_plans(mix, seed=seed)
@@ -89,7 +97,7 @@ async def sweep_point(
     out_dir: Path,
     fixed: dict[str, object] | None = None,
 ) -> dict[str, Any]:
-    knobs = {**(fixed or {}), param: value}
+    knobs, others = point_knobs(param, value, fixed)
     name = ",".join(f"{k}={v}" for k, v in sorted(knobs.items()))
     ds = out_dir / f"{name}.jsonl"
     await _dataset(knobs, sessions=sessions, seed=seed, path=ds)
@@ -102,8 +110,8 @@ async def sweep_point(
     return {
         "param": param,
         "value": value,
-        "fixed": dict(fixed or {}),
-        "default": value == getattr(AgentKnobs(), param) and not fixed,
+        "fixed": others,
+        "default": value == getattr(AgentKnobs(), param) and not others,
         "ai_recall": rate_summary(int(ai.get("predicted_ai") or 0), int(ai.get("sessions") or 0)),
         "detection_medium_plus": rate_summary(
             int(det.get("detected_medium_plus") or 0), int(det.get("sessions") or 0)

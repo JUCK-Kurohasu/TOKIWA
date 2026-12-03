@@ -10,7 +10,7 @@ from tokiwa.eval.metrics import roc_auc
 from tokiwa.eval.profiles import HOLDOUT_PROFILES, PROFILES, parse_mix
 from tokiwa.eval.report import headline_rows
 from tokiwa.eval.stats import rate_summary
-from tokiwa.eval.sweep import default_params, parse_fixed, parse_value
+from tokiwa.eval.sweep import default_params, parse_fixed, parse_value, point_knobs
 from tokiwa.eval.tolerances import CI_MIX, MEASURED, TOLERANCES, Tolerance, check, derive
 
 
@@ -96,3 +96,6 @@ def test_sweep_fixed_knobs_are_typed_and_validated() -> None:
         parse_fixed(["browser_ua"])  # no "="
     with pytest.raises(ValueError):
         parse_fixed(["no_such_knob=1"])
+    # the varied knob wins over --set, and the report does not list it again as a fixed knob
+    knobs, others = point_knobs("mutate", True, {"mutate": False, "browser_ua": True})
+    assert knobs == {"mutate": True, "browser_ua": True} and others == {"browser_ua": True}

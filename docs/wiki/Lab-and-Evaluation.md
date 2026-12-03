@@ -165,8 +165,8 @@ uv run tokiwa eval sweep --param idor --value false --set discovery=false --set 
   1 から 4 に増えます（増えたのは人間の攻撃者）。
 - すべてを同時に外すと（`browser_ua=true`・`spec_rate=0`・`nl_rate=0`・`canary_rate=0`・`think_median=20`・`parallelism=1`・
   `discovery=false`・`idor=false`・`mutate=false`）、**AI 再現率は 0/30** です。攻撃の検知は 30/30 のままです。
-- そこから `mutate=true` だけを戻すと 30/30 に戻ります（`discovery`・`idor` を戻しても 0/30）。表面の手がかりを消すと、
-  エラーに応じた変異（`ai.adaptive_mutation`）だけが AI 判定を支えています。
+- そこから `mutate=true` だけを戻すと 30/30 に戻ります（`discovery`・`idor` は 1 つずつ戻しても 2 つ同時に戻しても 0/30）。
+  表面の手がかりを消した条件では、AI 判定はエラーに応じた変異の有無で決まります（試した範囲で、必要かつ単独で十分）。
 - これはシミュレータの `ai_agent`（仮説のモデル）の上での結果です。実際のエージェントでの確認は下の演習で行います。
 
 ## ARTEX とのパープルチーム演習

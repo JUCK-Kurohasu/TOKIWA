@@ -162,8 +162,8 @@ Results on 2026-12-03 (mock LLM, 30 AI sessions per point):
   from 1 to 4 (the added ones are human attackers).
 - Removing everything at once (`browser_ua=true`, `spec_rate=0`, `nl_rate=0`, `canary_rate=0`, `think_median=20`, `parallelism=1`,
   `discovery=false`, `idor=false`, `mutate=false`) gives **AI recall 0/30**. Attack detection stays at 30/30.
-- Restoring only `mutate=true` brings it back to 30/30 (restoring `discovery` or `idor` leaves it at 0/30). With the surface cues gone,
-  error-conditioned mutation (`ai.adaptive_mutation`) alone carries the AI attribution.
+- Restoring only `mutate=true` brings it back to 30/30 (restoring `discovery` and `idor`, one at a time or both, leaves it at 0/30).
+  With the surface cues gone, the AI attribution depends on error-conditioned mutation (in the points tried, it is necessary and sufficient on its own).
 - These results are on the simulator's `ai_agent`, which is a hypothetical model. Confirm with real agents in the exercise below.
 
 ## Purple-team exercise with ARTEX
