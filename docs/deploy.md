@@ -11,7 +11,7 @@
 | イメージ | 1 つのイメージで全ロールを実行。既定は `tokiwa serve`（API + Web UI + バックグラウンドジョブ、:8788） |
 | ビルド | ① node 22 で `frontend/dist` をビルド → ② python 3.12-slim + uv で `uv sync --frozen --no-dev --no-editable`（`postgres` extra = asyncpg 同梱）→ ③ ランタイムに venv と UI だけコピー |
 | 実行ユーザー | uid/gid `10001`（`tokiwa`）。root では動かない |
-| 状態 | すべて `/data`（ボリューム）: SQLite `tokiwa.db`（+ `-wal`/`-shm`）、JWT 署名鍵 `secret.key`、デセプションの鍵リング `deception.key` |
+| 状態 | すべて `/data`（ボリューム）: SQLite `tokiwa.db`（+ `-wal`/`-shm`）、JWT 署名鍵 `secret.key`、デセプションの鍵リング `deception.key`。エントリポイントが `umask 077` で動くので、作るファイルは所有者だけが読める（600。監査 #111。以前の版で作られた `*.db` / `-wal` / `-shm` も起動時に 600 に直す） |
 | 設定 | 環境変数 `TOKIWA_*`（ネストは `__`、`backend/src/tokiwa/config.py`）。任意で `/etc/tokiwa/tokiwa.yaml` |
 | ヘルスチェック | `GET /api/v1/health`（`tokiwa-healthcheck`、30 秒間隔・起動中は 2 秒間隔） |
 | Sigma ルール | ビルド時に `rules/` があれば `/app/rules` にコピー（`TOKIWA_DETECTION__SIGMA_RULE_DIRS=["/app/rules/sigma"]`） |
@@ -220,6 +220,7 @@ docker image prune -f      # 古いイメージの掃除（任意）
 `secret.key` を失うと発行済みのログインセッション（JWT）が無効になる（API トークンは DB 内のハッシュなので影響なし）。
 `deception.key`（デセプションの鍵リング、監査 #68）を失うと、デコイ内の派生値（偽 AWS シークレット・DB パスワード・
 デコイ内のカナリア値）が変わり、**既に攻撃者の手に渡った値が検知されなくなる**（警告は出ない）。どちらも DB と一緒に保存すること。
+バックアップの保存先でも、DB と鍵は所有者だけが読める権限（600）のままにする（DB にはアラート・ユーザー・トークンのハッシュが入っている）。
 
 **鍵のローテーション**:
 - `secret.key`（JWT）は単独で入れ替えてよい（全員ログアウトされる）。#68 以降、デセプションの派生値は `deception.key` に

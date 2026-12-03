@@ -2,7 +2,8 @@
 # Start the Compose stacks with an already built image and check what unit tests cannot (audits #105 #109 #110):
 #
 #   1. deploy/compose.yaml (SQLite): the server becomes healthy and gets only its allowlisted variables — a value set
-#      only in .env arrives, while POSTGRES_PASSWORD and the Gate's token from the same .env do not.
+#      only in .env arrives, while POSTGRES_PASSWORD and the Gate's token from the same .env do not. The database
+#      file is mode 600 (#111).
 #   2. deploy/compose.yaml --profile postgres: the hardened (read-only) postgres starts, the server connects as the
 #      separate application role, which is not a superuser and owns the tables.
 #   3. lab/compose.yaml --profile agent: server, gate, victim and the hardened nginx start and answer.
@@ -110,6 +111,11 @@ for name in POSTGRES_PASSWORD TOKIWA_GATE__INGEST_TOKEN COMPOSE_PROJECT_NAME; do
 done
 [ "$(in_server printenv TOKIWA_ENV)" = "prod" ] || fail "the image default TOKIWA_ENV was lost"
 in_server tokiwa db status >/dev/null || fail "tokiwa db status: schema not current"
+# The database is readable by its owner only (audit #111: it was 0644 while secret.key was 0600).
+for f in /data/tokiwa.db /data/secret.key; do
+	mode="$(in_server stat -c %a "$f")"
+	[ "$mode" = "600" ] || fail "$f has mode $mode (expected 600)"
+done
 # The documented upgrade procedure (docs/deploy.md §6): stop, migrate in a one-off container, start again.
 "${COMPOSE[@]}" stop tokiwa >/dev/null
 TOKIWA_IMAGE="$IMAGE" "${COMPOSE[@]}" run --rm --no-deps tokiwa db upgrade | grep -q "now at" ||
@@ -126,7 +132,7 @@ set -e
 if [ "$rc" != "1" ] || ! grep -q "TOKIWA_LLM_PROVIDER" <<<"$out"; then
 	fail "config check-env did not report the typo (rc=$rc): $out"
 fi
-echo "ok: allowlisted environment, healthy, schema current, db upgrade and check-env run in the image"
+echo "ok: allowlisted environment, healthy, schema current, DB mode 600, db upgrade and check-env run in the image"
 stop_project
 
 # --------------------------------------------------------------------------------------------- 2. deploy, postgres
