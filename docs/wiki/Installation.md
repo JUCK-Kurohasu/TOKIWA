@@ -29,6 +29,12 @@ make up                  # = docker compose -f deploy/compose.yaml --env-file .e
 > ⚠️ **空の値で有効化しないでください**（空文字の意味は項目によって違います）。使わない項目はコメントアウトのままにします。
 > 署名鍵 `TOKIWA_SERVER__SECRET_KEY` は未設定（または空）なら初回起動時に自動生成され、設定する場合は 32 文字以上が必要です。
 
+`.env` を書いたら確認します（綴りの誤り・サーバーに渡らない変数を報告。問題が無ければ `ok`）:
+
+```bash
+docker run --rm -v "$PWD/.env:/tmp/.env:ro" tokiwa:local config check-env /tmp/.env   # make up の後（イメージがある）
+```
+
 ### docker 単体で動かす
 
 ```bash
@@ -46,8 +52,11 @@ docker run -d --name tokiwa --init -p 127.0.0.1:8788:8788 -v tokiwa-data:/data t
 
 ### 秘密の渡し方
 
-`.env` の内容は tokiwa サーバーのコンテナにだけ渡ります。攻撃トラフィックを受ける Gate のコンテナには、Gate が使う
-`TOKIWA_GATE__*` などの変数だけが渡ります（JWT 署名鍵・LLM の API キー・DB のパスワードは持たせません）。
+`.env` 全体はどのコンテナにも渡りません。tokiwa サーバーには **サーバーが読む変数**（`TOKIWA_*` の設定、`ANTHROPIC_API_KEY`、
+`*_FILE`、プロキシの変数など）のうち `.env` で設定したものだけが渡ります。PostgreSQL の管理者パスワード・Gate のトークン・
+Compose 自身の変数は渡りません。一覧に無い変数（独自名のメール用パスワードなど）はリポジトリ直下の `server.env` に書きます。
+攻撃トラフィックを受ける Gate のコンテナには、Gate が使う `TOKIWA_GATE__*` などの変数だけが渡ります（JWT 署名鍵・LLM の
+API キー・DB のパスワードは持たせません）。
 
 環境変数は `docker inspect` で見えるため、API キーなどはファイルで渡すこともできます。`TOKIWA_<設定>_FILE=<パス>`
 （例 `TOKIWA_LLM__ANTHROPIC_API_KEY_FILE`・`TOKIWA_DATABASE__URL_FILE`、`ANTHROPIC_API_KEY_FILE`）でファイルから読みます。
@@ -94,9 +103,12 @@ SQLite はラボ〜小規模向けです。イベント量が多い場合は Pos
 COMPOSE_PROFILES=postgres
 POSTGRES_USER=tokiwa
 POSTGRES_PASSWORD=<openssl rand -hex 24 の出力>
-TOKIWA_DATABASE__URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/tokiwa
+TOKIWA_DB_APP_PASSWORD=<もう一つ別の値>
+TOKIWA_DATABASE__URL=postgresql+asyncpg://tokiwa_app:${TOKIWA_DB_APP_PASSWORD}@postgres:5432/tokiwa
 ```
 
+- サーバーは専用のロール `tokiwa_app` で接続します。DB の所有者ですが superuser ではありません（新しいボリュームの初期化時に
+  自動で作成。`POSTGRES_USER` は管理者用で、サーバーには渡りません）。初期化済みのボリュームでロールを作る手順は `docs/deploy.md` §8。
 - テーブルは起動時に自動作成されます。PostgreSQL はホストに公開されません（compose ネットワーク内のみ）。
 - SQLite から PostgreSQL への **データ移行ツールはまだありません**（新しい DB から始めます）。
 
@@ -188,9 +200,20 @@ git pull
 make up                  # 再ビルドして入れ替え（/data ボリュームは保持）
 ```
 
-> ⚠️ **スキーマの自動移行（マイグレーション）はまだありません**。起動時には「無いテーブルを作る」だけで、
-> 既存テーブルの列の追加・変更は行いません。アップグレード前に必ずバックアップを取ってください。
-> 移行ツール（Alembic）は次の開発フェーズで導入予定です。
+DB はスキーマの版を持っています。新しい版のスキーマが必要なとき、サーバーは **起動せず** 次のように案内します:
+`the database schema is at revision 0001, this TOKIWA needs 0002 ... run tokiwa db upgrade`。その場合:
+
+```bash
+# 先にバックアップ（上の「バックアップとリストア」）
+docker compose -f deploy/compose.yaml --env-file .env stop tokiwa
+docker compose -f deploy/compose.yaml --env-file .env run --rm --no-deps tokiwa db upgrade
+make up
+```
+
+- 起動時に自動で移行したい場合は `.env` に `TOKIWA_DATABASE__AUTO_UPGRADE=true`。
+- 版管理の導入前の DB（このリリースより前の TOKIWA）は、初回起動時に自動で最新版まで上がります（手作業は不要）。
+- **ダウングレードはできません**。古い TOKIWA に戻すときは移行前のバックアップから戻します（新しい TOKIWA が上げた DB では、古い
+  TOKIWA は起動しません）。
 
 ## 開発・運用の補助コマンド（make）
 

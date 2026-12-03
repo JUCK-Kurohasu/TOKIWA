@@ -60,12 +60,16 @@ tokiwa user reset-password <username>
 ## tokiwa token create
 
 ```bash
-tokiwa token create <name> [--scope ingest] [--scope gate] [--sensor-id ID ...] [--dataset PATTERN ...]
+tokiwa token create <name> [--scope ingest] [--scope gate] [--sensor-id ID ...] [--dataset PATTERN ...] \
+                    [--allowed-cidr CIDR ...] [--expires-in-days N]
 ```
 
 既定のスコープは `ingest` **のみ**。Gate 用のトークンは `--scope ingest --scope gate` を明示します（`gate` スコープはデコイ経路・カナリア値・ブロックリストを含む Gate ポリシーを読めるため、Gate 以外に付けない）。トークン（`tkw_...`）は **一度だけ** 表示されます。
 `--sensor-id` / `--dataset`（繰り返し可）はトークンをセンサー ID・dataset に縛ります（[センサーの接続](Sensors)）。
 `--expires-in-days N` で有効期限を付けられます（既定は無期限）。期限切れのトークンは 401 になります。
+`--allowed-cidr`（繰り返し可。`10.0.4.0/24`・`192.0.2.7` など）でトークンを使える接続元を縛ります。範囲外からの要求は 403 です。
+接続元はサーバーから見た相手（リバースプロキシ配下ではプロキシ）で、`FORWARDED_ALLOW_IPS` でプロキシを信頼したときだけ
+`X-Forwarded-For` のクライアントになります。
 
 ## tokiwa token list / revoke / rotate
 
@@ -75,6 +79,7 @@ tokiwa token revoke <id|name>                              # 即時失効
 tokiwa token rotate <id|name> [--grace-hours 24] [--expires-in-days N]   # 新トークンを発行（標準出力に一度だけ）
 ```
 
+`list` には最後に使われた接続元（`LAST_IP`）と接続元の縛り（`SOURCES`、無ければ `any`）も出ます。
 管理者ログインが無くても（パスワード紛失・インシデント対応中でも）サーバーのホストでトークンを止められます。
 操作は監査ログに actor `cli` で記録されます。`rotate` は同じ名前・スコープ・縛りの新トークンを発行し、旧トークンを
 `--grace-hours`（既定 24 時間、0 で即時失効）だけ有効のまま残します。Gate はトークンファイルの変更を自動で読み直すので、
@@ -87,6 +92,25 @@ tokiwa config show [--changed] [-s SECTION] [--db] [--json] [--check]
 ```
 
 効いている設定を出所つきで表示します（秘密は `<set>`）。詳しくは [設定リファレンス](Configuration)。
+
+```bash
+tokiwa config check-env .env          # .env の綴り誤りと、Compose でサーバーに渡らない変数を報告（あれば終了コード 1）
+tokiwa config server-env [--write]    # deploy/compose.yaml でサーバーに渡す変数の一覧（--write で compose を更新）
+```
+
+`deploy/compose.yaml` はサーバーに `.env` 全体を渡さず、サーバーが読む変数だけを渡します。一覧に無い名前はサーバーに届かず、
+起動時の設定の警告にも出ないので、`.env` を変えたら `check-env` を実行してください（[インストール](Installation)）。
+
+## tokiwa db status / upgrade
+
+```bash
+tokiwa db status [--json]      # DB のスキーマの版・未適用の移行（何も変更しない）
+tokiwa db upgrade              # 未適用の移行を実行（先にバックアップ）
+```
+
+DB はスキーマの版を持ち、サーバーは古い版の DB では起動しません（バックアップを取ってから `db upgrade`）。版管理の導入前の DB は
+起動時に自動で最新版まで上げます。新しい TOKIWA が上げた DB では常に起動しません（ダウングレードは非対応）。`status` の終了コードは
+0（最新・空）/ 1（未適用・版管理前）/ 2（新しすぎる・欠落）。`tokiwa db revision -m "..."` は開発者向け（移行スクリプトの作成）。
 
 ## tokiwa data purge / export
 
@@ -171,7 +195,8 @@ tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--prof
 | `generate` | ネットワークを使わずにラベル付きデータセットを生成（同じ seed なら同一ファイル） |
 | `ingest` | 合成イベントを取り込み API に直接送る（Gate 不要） |
 
-`--profile` は `ai_agent`、`ai_agent,scanner`、`ai_agent=2,benign_browser=5`、`mixed` のように指定します。
+`--profile` は `ai_agent`、`ai_agent,scanner`、`ai_agent=2,benign_browser=5`、`mixed`、`ci`（CI の評価用データセット。
+AI のホールドアウト各 30 セッション）のように指定します。
 `--time-scale` を 1 未満にすると速く終わりますが、リクエストのリズムが変わり、AI 判定の特徴量にも影響します。
 
 ## tokiwa eval
@@ -183,6 +208,8 @@ tokiwa eval compare <current> <previous> [--fail-on-regression] [--allow-mismatc
 tokiwa eval import-artex <source> --out FILE.jsonl [--host HOST] [--session LABEL] [--source-ip IP] \
                          [--since T] [--until T] [--split-gap-minutes N]
 tokiwa eval info FILE.jsonl
+tokiwa eval sweep --param KNOB [--value V ...] | --all  [--sessions 30] [--seed 7] [--out DIR]
+tokiwa eval check-tolerances RUN_DIR [--print-measured]
 ```
 
 | オプション | 説明 |
@@ -197,3 +224,6 @@ tokiwa eval info FILE.jsonl
 | `--keep-work` | 評価用の一時 DB を残す |
 | `import-artex --since` / `--until` | ARTEX の記録をこの時間帯だけ取り込む（unix 秒または ISO 8601。オフセットなしは UTC） |
 | `import-artex --split-gap-minutes` | ホストごとに、記録が N 分以上途切れたところで別セッション（別の送信元 IP）にする。既定は分割しない |
+| `--drain-timeout` | 再生後に、残ったトリアージを待つ秒数（既定 mock 600 / live 900） |
+| `sweep` | `ai_agent` の振る舞いを 1 つずつ変えて AI 判定の感度を測る（`parallelism`・`think_median`・`browser_ua`・`spec_rate`・`nl_rate`・`nl_vocab`・`canary_rate`・`mutate`）。[ラボと評価](Lab-and-Evaluation) |
+| `check-tolerances` | CI の評価用データセット（`--profile ci`）の実行を、プロファイルごとの許容範囲と比べる（外れたら終了コード 1） |

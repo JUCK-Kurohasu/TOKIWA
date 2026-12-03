@@ -62,6 +62,12 @@ proposed ──approve──▶ approved ──executor 成功──▶ active �
   `deception.*` か、証拠イベントがすべてブラウザ誘発（`deception.provenance.induced_by`。第三者ページの `<img src=/.env>` で立つ
   `web.sensitive_file_probe` など）のアラートだけなら、自動承認しない（`response.auto_approve_withheld`、details に該当アラート ID）。
   クライアントは `Sec-Fetch-*` を自分で付けられるので、重大度は下げず提案も残す（人間が判断する）。
+- 監査 #40: 根拠（同上）の証拠イベントが **すべて** `ingest.trust=low`（`gate` スコープの無いトークンから届いた `gate.*` /
+  `deception.*`。普通の取り込みトークンでも任意の送信元 IP を書ける）なら、ルール・LLM・ポリシーの提案は **作らない**
+  （`LowTrustEvidence`、監査 `response.propose_dropped_low_trust`）。人間の提案（API）は作るが自動承認しない
+  （`response.auto_approve_withheld`、`reason: low_trust_evidence`）。証拠の無いアラート・消えた証拠は低信頼とみなさない。
+  トークンを接続元で縛る `allowed_cidrs` と、トークンごとの振る舞いの監視（`sensor.token_anomaly`、
+  `tokiwa/respond/token_monitor.py`）も #40 の一部。
 - 一覧 `GET /response/suppressions`、解除 `POST /response/suppressions/{id}/lift`（analyst）。対処画面の「抑止」タブから解除できる。
 - 取り消しの executor が失敗して `active` に戻っても抑止は残る（抑止は提案を止めるだけで何も実行しない）。
 - 期限切れ（TTL）は人間の判断ではないので抑止を作らない。

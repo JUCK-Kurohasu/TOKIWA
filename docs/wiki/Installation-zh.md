@@ -29,6 +29,12 @@ make up                  # = docker compose -f deploy/compose.yaml --env-file .e
 > ⚠️ **不要用空值启用设置**（空字符串的含义因设置项而异）。不使用的项目请保持注释状态。
 > 签名密钥 `TOKIWA_SERVER__SECRET_KEY` 未设置（或为空）时会在首次启动时自动生成；自行设置时需要至少 32 个字符。
 
+编写 `.env` 后请检查（报告拼写错误和不会传给服务器的变量；没有问题时显示 `ok`）：
+
+```bash
+docker run --rm -v "$PWD/.env:/tmp/.env:ro" tokiwa:local config check-env /tmp/.env   # make up 之后（镜像已存在）
+```
+
 ### 单独用 docker 运行
 
 ```bash
@@ -46,8 +52,8 @@ docker run -d --name tokiwa --init -p 127.0.0.1:8788:8788 -v tokiwa-data:/data t
 
 ### 密钥的传递方式
 
-`.env` 的内容只传给 tokiwa 服务器容器。接收攻击流量的 Gate 容器只获得它所用的 `TOKIWA_GATE__*` 等变量
-（不持有 JWT 签名密钥、LLM API 密钥或数据库密码）。
+整个 `.env` 不会传给任何容器。tokiwa 服务器只获得 `.env` 中设置的 **服务器读取的变量**（`TOKIWA_*` 设置、`ANTHROPIC_API_KEY`、`*_FILE`、代理变量等）；PostgreSQL 管理员密码、Gate 的令牌和 Compose 自身的变量不会传给它。列表之外的变量（例如自定义名称的邮件密码）请写入仓库根目录的 `server.env`。
+接收攻击流量的 Gate 容器只获得它所用的 `TOKIWA_GATE__*` 等变量（不持有 JWT 签名密钥、LLM API 密钥或数据库密码）。
 
 环境变量可以通过 `docker inspect` 看到，因此 API 密钥等也可以通过文件传递。`TOKIWA_<设置>_FILE=<路径>`
 （例如 `TOKIWA_LLM__ANTHROPIC_API_KEY_FILE`、`TOKIWA_DATABASE__URL_FILE`，或 `ANTHROPIC_API_KEY_FILE`）会从文件读取值。
@@ -94,9 +100,11 @@ SQLite 适用于实验环境到小规模场景。事件量较大时请使用 Pos
 COMPOSE_PROFILES=postgres
 POSTGRES_USER=tokiwa
 POSTGRES_PASSWORD=<openssl rand -hex 24 的输出>
-TOKIWA_DATABASE__URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/tokiwa
+TOKIWA_DB_APP_PASSWORD=<另一个值>
+TOKIWA_DATABASE__URL=postgresql+asyncpg://tokiwa_app:${TOKIWA_DB_APP_PASSWORD}@postgres:5432/tokiwa
 ```
 
+- 服务器以专用角色 `tokiwa_app` 连接：它是数据库的所有者，但不是 superuser（新卷初始化时自动创建；`POSTGRES_USER` 是管理员，不会传给服务器）。已初始化的卷请参见 `docs/deploy.md` §8。
 - 表会在启动时自动创建。PostgreSQL 不会暴露到主机（仅在 compose 网络内可访问）。
 - 从 SQLite 到 PostgreSQL 的 **数据迁移工具目前还没有**（需要从新的数据库开始）。
 
@@ -188,9 +196,19 @@ git pull
 make up                  # 重新构建并替换（保留 /data 卷）
 ```
 
-> ⚠️ **目前还没有 Schema 的自动迁移（migration）**。启动时只会“创建不存在的表”，
-> 不会对已有表的列进行添加或修改。升级前请务必备份。
-> 迁移工具（Alembic）计划在下一个开发阶段引入。
+数据库带有 schema 版本。需要更新的 schema 时，服务器 **不会启动**，并给出提示：
+`the database schema is at revision 0001, this TOKIWA needs 0002 ... run tokiwa db upgrade`。此时：
+
+```bash
+# 先备份（见上文“备份与恢复”）
+docker compose -f deploy/compose.yaml --env-file .env stop tokiwa
+docker compose -f deploy/compose.yaml --env-file .env run --rm --no-deps tokiwa db upgrade
+make up
+```
+
+- 若要在启动时自动迁移，在 `.env` 中设置 `TOKIWA_DATABASE__AUTO_UPGRADE=true`。
+- 引入版本管理之前的数据库（早于本版本的 TOKIWA）会在首次启动时自动升级到最新版本（无需手动操作）。
+- **无法降级**。要回到旧版 TOKIWA，请从迁移前的备份恢复（旧版 TOKIWA 会拒绝由新版迁移过的数据库）。
 
 ## 开发与运维辅助命令（make）
 

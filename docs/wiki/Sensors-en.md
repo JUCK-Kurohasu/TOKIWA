@@ -34,9 +34,11 @@ uv run tokiwa token create agent-web01            # default scope: ingest only
   token that sends a dataset outside its list gets the whole batch refused with 403; claiming another sensor id is replaced
   by an allowed one. Binding the tokens of non-Gate sensors is recommended
   (e.g. `--sensor-id web01 --dataset nginx.access --dataset 'host.*'`).
+- `--allowed-cidr` (repeatable) restricts the **client addresses** that may use the token (e.g. `--allowed-cidr 10.0.4.0/24`); requests from elsewhere get 403. The client is the peer the server sees — behind a reverse proxy, the proxy (it is the `X-Forwarded-For` client only when `FORWARDED_ALLOW_IPS` trusts that proxy). A stolen token then cannot be used from elsewhere. The last accepted address is shown in **Settings → API tokens** and `tokiwa token list`.
 - The server records the delivering token on every event as the `ingest.token` / `ingest.token_id` labels. Gate-only data
-  (`gate.*` / `deception.*`) sent by a token without the `gate` scope is labelled `ingest.trust=low`.
+  (`gate.*` / `deception.*`) sent by a token without the `gate` scope is labelled `ingest.trust=low`. When that is all the evidence, **no automated response is proposed** ([Response](Response-en)).
   So that forged events cannot get an innocent IP blocked, put partner, CDN and your own egress IPs in `response.protected_cidrs`.
+- The server watches each token's behaviour and raises `sensor.token_anomaly` when a token sends far more than usual, a dataset it never sent or a new sensor id (no source IP; settings `detection.token_monitor_*`, see [Configuration](Configuration-en)).
 
 ## TOKIWA Gate (reverse-proxy sensor)
 

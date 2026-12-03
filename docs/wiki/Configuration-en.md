@@ -23,7 +23,7 @@ settings from the environment / YAML (e.g. to force `TOKIWA_LLM__PROVIDER=mock` 
 `TOKIWA_LLM__ALLOW_UI_OVERRIDE=false` (`llm.allow_ui_override`, default true). DB overrides are then ignored and changes from the UI
 (`PUT /api/v1/llm/config`) return 409. This setting itself cannot be changed from the UI.
 
-With Docker Compose, `.env` is passed to the container as environment variables. When you run `tokiwa serve` directly on your machine,
+With Docker Compose (`deploy/compose.yaml`), only **the variables the server reads** go from `.env` to the server container (not the whole `.env`: the server does not get the PostgreSQL superuser password or the Gate's token). Put anything else it should get into `server.env`. `tokiwa config check-env .env` reports typos and variables the server would not get ([Installation](Installation-en)). When you run `tokiwa serve` directly on your machine,
 `.env` is not loaded automatically.
 
 ### Things to watch when writing settings
@@ -100,6 +100,7 @@ deception:
 | `auth.login_lockout_minutes` | 15 | Window (minutes) for both limits above; the lock lifts when old failures leave the window |
 | `auth.password_hash_concurrency` | 4 | Password hashes (scrypt) computed at the same time |
 | `database.url` | `sqlite+aiosqlite:///./data/tokiwa.db` | For PostgreSQL: `postgresql+asyncpg://user:pass@host/db` |
+| `database.auto_upgrade` | false | Run pending schema migrations at startup (by default the server stops and waits for `tokiwa db upgrade`, so you take a backup first). A database from before schema versioning is upgraded automatically regardless |
 
 ### LLM (`llm.*`)
 
@@ -118,6 +119,9 @@ See [LLM setup & cost](LLM-en). Main items: `provider`, `anthropic_api_key` (or 
 | `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | Group traffic from the same prefix to the same host by the same kind of client into one campaign (ADR-0008). Used for web alert dedupe, incident correlation and proposal aggregation, never for AI scoring |
 | `ai_agent_threshold` | 0.7 | AI score threshold for classifying a session as an AI agent |
 | `max_future_skew_seconds` | 120 | How far a sensor clock may run ahead. Events dated further in the future get the receive time instead, the tag `clock_skew` and the label `ingest.original_timestamp` (the original time); the audit entry `ingest.clock_skew` is written at most once per token every 10 minutes. Past timestamps (late or re-sent events) are kept |
+| `token_monitor_enabled` / `token_monitor_window_seconds` | true / 300 | Per-ingest-token behaviour monitor (audit #40). Counts events, datasets and sensor ids per window and raises `sensor.token_anomaly` when a token behaves unlike itself (no source IP, so no response is proposed) |
+| `token_monitor_warmup_windows` | 12 | Windows to observe before judging (learning only until then). State is in memory and relearnt after a restart |
+| `token_monitor_spike_factor` / `token_monitor_min_events` | 10 / 1000 | A window with at least this many times the average and at least this many events is a "volume spike" (medium). An agent catching up after an outage also triggers it, so check the agent first. A first-time dataset (high for `gate.*` / `deception.*` from a token without the gate scope) and a first-time sensor id are reported as medium |
 | `max_live_sessions` | 4096 | Maximum number of sessions kept in memory. When full, one-request low-score sessions are evicted first and sessions with AI, canary or decoy evidence last. Heavy eviction logs a WARNING (a flood of one-request clients can reset session features); raise the limit if it appears under normal load |
 | `fp_suppress_hours` | 168 | When an alert is marked as a false positive, recurrences of the same finding (same rule, matched content, path and source IP) are suppressed for this long: they are added to the original alert's count, with no new alert, LLM triage or notification. A new signature or a higher severity still alerts as usual. 0 disables the automatic suppression. List and lift suppressions with the API `GET/POST /api/v1/alert-suppressions` |
 | `allowlist_max_hours` | 720 | Longest allowlist declaring the source CIDR of an authorised vulnerability scan or load test (created by an admin through the API; a duration is required). Alerts under an allowlist are only recorded at info severity and are not triaged, notified, turned into incidents or response proposals |

@@ -60,12 +60,14 @@ Pide una contraseña nueva (dos veces, con la entrada oculta) y la establece. Se
 ## tokiwa token create
 
 ```bash
-tokiwa token create <name> [--scope ingest] [--scope gate] [--sensor-id ID ...] [--dataset PATTERN ...]
+tokiwa token create <name> [--scope ingest] [--scope gate] [--sensor-id ID ...] [--dataset PATTERN ...] \
+                    [--allowed-cidr CIDR ...] [--expires-in-days N]
 ```
 
 El ámbito por defecto es **solo** `ingest`. Para un token de Gate indique `--scope ingest --scope gate` explícitamente (el ámbito `gate` puede leer la política de Gate, con rutas señuelo, valores canario y la lista de bloqueo, así que délo solo a los Gate). El token (`tkw_...`) se muestra **una sola vez**.
 `--sensor-id` / `--dataset` (repetibles) vinculan el token a IDs de sensor y datasets ([Conexión de sensores](Sensors-es)).
 `--expires-in-days N` fija una caducidad (por defecto: nunca). Un token caducado recibe 401.
+`--allowed-cidr` (repetible; `10.0.4.0/24`, `192.0.2.7`...) limita las direcciones de cliente desde las que se puede usar el token; las peticiones desde otras reciben 403. El cliente es el par que ve el servidor (el proxy, detrás de un proxy inverso); solo es el cliente de `X-Forwarded-For` cuando `FORWARDED_ALLOW_IPS` confía en ese proxy.
 
 ## tokiwa token list / revoke / rotate
 
@@ -74,6 +76,8 @@ tokiwa token list [--all]                                  # lista (nunca muestr
 tokiwa token revoke <id|name>                              # revocar ahora
 tokiwa token rotate <id|name> [--grace-hours 24] [--expires-in-days N]   # emite un token nuevo (una sola vez en stdout)
 ```
+
+`list` muestra también la última dirección de cliente aceptada (`LAST_IP`) y la restricción de origen (`SOURCES`, `any` si no hay).
 
 Funcionan en el host del servidor sin iniciar sesión como administrador (contraseña perdida, incidente en curso). Cada
 operación queda en el registro de auditoría con el actor `cli`. `rotate` emite un token nuevo con el mismo nombre, ámbitos
@@ -88,6 +92,22 @@ tokiwa config show [--changed] [-s SECTION] [--db] [--json] [--check]
 ```
 
 Muestra los ajustes efectivos con su origen (los secretos como `<set>`). Detalles: [Referencia de configuración](Configuration-es).
+
+```bash
+tokiwa config check-env .env          # erratas en .env y variables que Compose no pasa al servidor (código 1 si hay alguna)
+tokiwa config server-env [--write]    # las variables que deploy/compose.yaml pasa al servidor (--write actualiza el archivo)
+```
+
+`deploy/compose.yaml` no pasa todo `.env` al servidor, solo las variables que lee. Un nombre fuera de esa lista nunca llega al servidor ni aparece en sus avisos de arranque, así que ejecute `check-env` tras editar `.env` ([Instalación](Installation-es)).
+
+## tokiwa db status / upgrade
+
+```bash
+tokiwa db status [--json]      # revisión del esquema de la base de datos y migraciones pendientes (no cambia nada)
+tokiwa db upgrade              # ejecuta las migraciones pendientes (haga antes una copia de seguridad)
+```
+
+La base de datos lleva una revisión del esquema y el servidor no arranca con una antigua (copia de seguridad y luego `db upgrade`). Una base de datos anterior al versionado del esquema se actualiza automáticamente al arrancar. Una base migrada por un TOKIWA más nuevo siempre se rechaza (no hay downgrade). `status` sale con 0 (al día / vacía), 1 (pendiente / sin versionar) o 2 (demasiado nueva / partes ausentes). `tokiwa db revision -m "..."` es para desarrolladores (crea un script de migración).
 
 ## tokiwa data purge / export
 
@@ -173,7 +193,7 @@ tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--prof
 | `generate` | Genera un dataset etiquetado sin usar la red (con el mismo seed, el mismo archivo) |
 | `ingest` | Envía eventos sintéticos directamente a la API de ingesta (no requiere Gate) |
 
-`--profile` se indica como `ai_agent`, `ai_agent,scanner`, `ai_agent=2,benign_browser=5` o `mixed`.
+`--profile` se indica como `ai_agent`, `ai_agent,scanner`, `ai_agent=2,benign_browser=5`, `mixed` o `ci` (el conjunto de evaluación de la CI: 30 sesiones por perfil de IA reservado (holdout)).
 Con `--time-scale` inferior a 1 termina antes, pero cambia el ritmo de las solicitudes, lo que también afecta a las características usadas en la clasificación de IA.
 
 ## tokiwa eval
@@ -185,6 +205,8 @@ tokiwa eval compare <current> <previous> [--fail-on-regression] [--allow-mismatc
 tokiwa eval import-artex <source> --out FILE.jsonl [--host HOST] [--session LABEL] [--source-ip IP] \
                          [--since T] [--until T] [--split-gap-minutes N]
 tokiwa eval info FILE.jsonl
+tokiwa eval sweep --param KNOB [--value V ...] | --all  [--sessions 30] [--seed 7] [--out DIR]
+tokiwa eval check-tolerances RUN_DIR [--print-measured]
 ```
 
 | Opción | Descripción |
@@ -199,3 +221,6 @@ tokiwa eval info FILE.jsonl
 | `--keep-work` | Conserva la base de datos temporal de la evaluación |
 | `import-artex --since` / `--until` | Importa solo los registros de ARTEX de este intervalo (segundos unix o ISO 8601; UTC si no hay desfase) |
 | `import-artex --split-gap-minutes` | Por host, inicia una nueva sesión (con su propia IP de origen) donde el registro se interrumpe N minutos o más. Por defecto no se divide |
+| `--drain-timeout` | Segundos de espera para el triaje en cola tras la reproducción (por defecto 600 mock / 900 live) |
+| `sweep` | Sensibilidad de la atribución a IA a un comportamiento de `ai_agent` cada vez (`parallelism`, `think_median`, `browser_ua`, `spec_rate`, `nl_rate`, `nl_vocab`, `canary_rate`, `mutate`). Ver [Laboratorio y evaluación](Lab-and-Evaluation-es) |
+| `check-tolerances` | Compara una ejecución del conjunto de la CI (`--profile ci`) con las tolerancias por perfil (código 1 si se incumple alguna) |

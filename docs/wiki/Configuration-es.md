@@ -24,7 +24,7 @@ administradores, queda en la auditoría) vuelve a la configuración estática. P
 `TOKIWA_LLM__ALLOW_UI_OVERRIDE=false` (`llm.allow_ui_override`, por defecto true). Las sobrescrituras de la base de datos se ignoran y
 los cambios desde la interfaz (`PUT /api/v1/llm/config`) devuelven 409. Este ajuste no puede cambiarse desde la interfaz.
 
-Con Docker Compose, `.env` se pasa al contenedor como variables de entorno. Si ejecuta `tokiwa serve` directamente en local,
+Con Docker Compose (`deploy/compose.yaml`), de `.env` solo pasan al contenedor del servidor **las variables que el servidor lee** (no todo `.env`: el servidor no recibe la contraseña del superusuario de PostgreSQL ni el token del Gate). Lo demás que deba recibir, póngalo en `server.env`. `tokiwa config check-env .env` informa de erratas y de variables que el servidor no recibiría ([Instalación](Installation-es)). Si ejecuta `tokiwa serve` directamente en local,
 `.env` no se carga automáticamente.
 
 ### Precauciones de escritura
@@ -101,6 +101,7 @@ deception:
 | `auth.login_lockout_minutes` | 15 | Ventana (minutos) de ambos límites; el bloqueo se levanta cuando los fallos antiguos salen de la ventana |
 | `auth.password_hash_concurrency` | 4 | Hashes de contraseña (scrypt) calculados a la vez |
 | `database.url` | `sqlite+aiosqlite:///./data/tokiwa.db` | Para PostgreSQL, `postgresql+asyncpg://user:pass@host/db` |
+| `database.auto_upgrade` | false | Ejecuta las migraciones de esquema pendientes al arrancar (por defecto el servidor se detiene y espera a `tokiwa db upgrade`, para que haga antes una copia de seguridad). Una base de datos anterior al versionado se actualiza automáticamente en cualquier caso |
 
 ### LLM (`llm.*`)
 
@@ -119,6 +120,9 @@ Consulte [Configuración de LLM y costos](LLM-es). Principales: `provider`, `ant
 | `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | Agrupa el tráfico del mismo prefijo hacia el mismo host con el mismo tipo de cliente en una campaña (ADR-0008). Se usa para deduplicar alertas web, correlacionar incidentes y agregar propuestas; nunca para la puntuación de IA |
 | `ai_agent_threshold` | 0.7 | Umbral de puntuación de IA para clasificar como agente de IA |
 | `max_future_skew_seconds` | 120 | Cuánto puede adelantarse el reloj de un sensor. Los eventos con una fecha más futura reciben la hora de recepción, la etiqueta `clock_skew` y la etiqueta `ingest.original_timestamp` (la hora original); la entrada de auditoría `ingest.clock_skew` se escribe como máximo una vez por token cada 10 minutos. Las horas pasadas (eventos retrasados o reenviados) se conservan |
+| `token_monitor_enabled` / `token_monitor_window_seconds` | true / 300 | Vigilancia del comportamiento de cada token de ingesta (auditoría #40). Cuenta eventos, datasets e IDs de sensor por ventana y emite `sensor.token_anomaly` cuando un token se comporta distinto de lo habitual (sin IP de origen: no se propone ninguna respuesta) |
+| `token_monitor_warmup_windows` | 12 | Ventanas que se observan antes de juzgar (solo aprendizaje hasta entonces). El estado está en memoria y se reaprende tras reiniciar |
+| `token_monitor_spike_factor` / `token_monitor_min_events` | 10 / 1000 | Una ventana con al menos este múltiplo de la media y al menos este número de eventos es un "pico de volumen" (medium). Un agente que reenvía lo acumulado tras una caída también lo dispara: revise primero el agente. Un dataset nuevo (high para `gate.*` / `deception.*` desde un token sin el ámbito gate) y un ID de sensor nuevo se notifican como medium |
 | `max_live_sessions` | 4096 | Número máximo de sesiones en memoria. Cuando se llena, se expulsan primero las sesiones de una sola petición con puntuación baja y al final las que tienen evidencia de IA, canario o señuelo. Muchas expulsiones generan un WARNING en el log (una avalancha de clientes de una sola petición puede reiniciar las características de una sesión); súbalo si aparece con la carga normal |
 | `fp_suppress_hours` | 168 | Al marcar una alerta como falso positivo, las repeticiones del mismo hallazgo (misma regla, contenido coincidente, ruta e IP de origen) se suprimen durante este tiempo: se suman al contador de la alerta original, sin alerta nueva, triaje con LLM ni notificación. Una firma nueva o una severidad mayor alertan como siempre. 0 desactiva la supresión automática. Las supresiones se listan y levantan con la API `GET/POST /api/v1/alert-suppressions` |
 | `allowlist_max_hours` | 720 | Duración máxima de una lista de permitidos que declara el CIDR de origen de un análisis de vulnerabilidades o una prueba de carga autorizados (la crea un administrador por API; la duración es obligatoria). Las alertas bajo una lista de permitidos solo se registran con severidad info y no pasan a triaje, notificación, incidentes ni propuestas de respuesta |

@@ -34,9 +34,11 @@ uv run tokiwa token create agent-web01            # ámbito por defecto: solo in
   Si un token vinculado envía un dataset fuera de su lista, se rechaza el lote entero con 403; si declara otro ID de sensor,
   se sustituye por uno permitido. Se recomienda vincular los tokens de los sensores que no son Gate
   (p. ej. `--sensor-id web01 --dataset nginx.access --dataset 'host.*'`).
+- `--allowed-cidr` (repetible) restringe las **direcciones de cliente** que pueden usar el token (p. ej. `--allowed-cidr 10.0.4.0/24`); las peticiones desde otras reciben 403. El cliente es el par que ve el servidor; detrás de un proxy inverso, el proxy (solo es el cliente de `X-Forwarded-For` cuando `FORWARDED_ALLOW_IPS` confía en ese proxy). Así un token robado no sirve desde otro lugar. La última dirección aceptada aparece en **Ajustes → Tokens de API** y en `tokiwa token list`.
 - El servidor registra en cada evento el token que lo entregó, en las etiquetas `ingest.token` / `ingest.token_id`. Los datos
-  propios de Gate (`gate.*` / `deception.*`) enviados por un token sin el ámbito `gate` se etiquetan `ingest.trust=low`.
+  propios de Gate (`gate.*` / `deception.*`) enviados por un token sin el ámbito `gate` se etiquetan `ingest.trust=low`. Cuando esa es toda la evidencia, **no se propone ninguna respuesta automática** ([Respuesta](Response-es)).
   Para que eventos falsificados no hagan bloquear una IP inocente, ponga las IP de socios, CDN y de salida propias en `response.protected_cidrs`.
+- El servidor vigila el comportamiento de cada token y emite `sensor.token_anomaly` cuando un token envía mucho más de lo habitual, un dataset que nunca envió o un ID de sensor nuevo (sin IP de origen; ajustes `detection.token_monitor_*`, ver [Configuración](Configuration-es)).
 
 ## TOKIWA Gate (sensor de tipo proxy inverso)
 

@@ -138,11 +138,20 @@ docker run --rm --network <lab-net> -e TOKIWA_HEALTHCHECK_URL=none tokiwa:local 
   LLM プロバイダが INFO で 1 行出る。
 - 効いている値と出所は `docker compose -f deploy/compose.yaml exec tokiwa tokiwa config show`（`--changed` で既定から変わった項目、
   `--db` で画面からの LLM 上書き、`--check` で問題があれば終了コード 1）。秘密は `<set>` と表示する。
-- `.env` は compose の変数展開（`--env-file .env`）と、**tokiwa サーバーのコンテナ**への環境変数（`env_file: ../.env`）に使う。
-  `.env` 内で `${POSTGRES_PASSWORD}` のような参照が使える。**Gate のコンテナには `.env` 全体を渡さない**（監査 #71。攻撃トラフィックを
-  直接受けるので、JWT 署名鍵・LLM / インテルの API キー・DB パスワードを持たせない）。Gate に渡るのは `deploy/compose.yaml` の
-  `gate.environment` に列挙した変数（`TOKIWA_GATE__*`、`TOKIWA_LLM__REDACTION__*`、`TOKIWA_DECEPTION__CANARY_HEADER`、
-  `TOKIWA_ENV`、`TOKIWA_LOG_LEVEL`）のうち `.env` で設定したものだけ。
+- `.env` は compose の変数展開（`--env-file .env`）に使う。`.env` 内で `${TOKIWA_DB_APP_PASSWORD}` のような参照が使える。
+  **どのコンテナにも `.env` 全体は渡さない**（監査 #71 / #110）。
+  - **tokiwa サーバー**: `deploy/compose.yaml` の `tokiwa.environment` に列挙した変数（サーバーが読む全設定 `TOKIWA_*` と
+    秘密の `*_FILE`、`ANTHROPIC_API_KEY`、`FORWARDED_ALLOW_IPS`、`HTTPS_PROXY` / `NO_PROXY` / `SSL_CERT_FILE` など）のうち、
+    `.env` で設定したものだけが渡る（値の無いキーは `.env` に無ければ渡らないので、イメージの既定値が残る）。PostgreSQL の
+    管理者パスワード（`POSTGRES_PASSWORD`）・Gate のトークン・Compose 自身の変数はサーバーに渡らない（CI の
+    `scripts/compose-smoke.sh` で確認）。一覧は設定から生成している（`tokiwa config server-env`、`--write` で compose を更新）。
+  - 一覧に無い変数をサーバーに渡したいとき（`notify.smtp_password_envs` に足した独自名のメール用パスワードなど）は、リポジトリ
+    直下の **`server.env`**（任意。無ければ読まない）に書く。
+  - **`.env` の確認**: `tokiwa config check-env .env` が、綴りの誤り（`TOKIWA_LLM_PROVIDER` など）と、サーバーに渡らない変数を
+    報告する（問題があれば終了コード 1）。サーバーに渡らない変数はサーバー自身の起動時の警告（#161）にも出ないので、
+    `.env` を変えたら実行する。イメージがあれば `docker run --rm -v "$PWD/.env:/tmp/.env:ro" tokiwa:local config check-env /tmp/.env`。
+  - **Gate** に渡るのは `gate.environment` に列挙した変数（`TOKIWA_GATE__*`、`TOKIWA_LLM__REDACTION__*`、
+    `TOKIWA_DECEPTION__CANARY_HEADER`、`TOKIWA_ENV`、`TOKIWA_LOG_LEVEL`）のうち `.env` で設定したものだけ。
 
 ### 秘密をファイルで渡す（任意。監査 #108 / #110）
 
@@ -168,7 +177,7 @@ docker compose -f deploy/compose.yaml -f deploy/compose.secrets.yaml --env-file 
   イメージ自体が `TOKIWA_DATABASE__URL`（SQLite）を設定しているので、`TOKIWA_DATABASE__URL_FILE` を使うときは例のとおり
   `TOKIWA_DATABASE__URL: ""` で空にする（空でないと「両方設定」で起動しない。`environment:` は `env_file` より優先される）。
   postgres サービスの `POSTGRES_PASSWORD` は空になり、公式イメージは空の変数を未設定とみなして `POSTGRES_PASSWORD_FILE` を使う。
-- アプリ用の DB ロールを PostgreSQL の管理ユーザー（`POSTGRES_USER`）と分けるのが望ましい（未対応。手順は運用側で）。
+- アプリ用の DB ロールは PostgreSQL の管理ユーザー（`POSTGRES_USER`）と分けてある（§8。`TOKIWA_DB_APP_PASSWORD_FILE` も使える）。
 
 ## 6. アップグレード
 
@@ -178,10 +187,30 @@ make up                    # 再ビルドして入れ替え（/data ボリュー
 docker image prune -f      # 古いイメージの掃除（任意）
 ```
 
-- ⚠️ **スキーマ移行は未整備**（Alembic は v1.0 前に導入予定 — ADR-0002）。起動時の `create_all` は
-  「無いテーブルを作る」だけで、既存テーブルの列追加・変更は行わない。アップグレード前に必ず §7 のバックアップを取り、
-  リリースノート/HANDOFF にスキーマ変更がある場合は手動移行が必要。
-- ロールバック: 旧コミットでビルドし直し、必要ならバックアップから戻す。
+- **スキーマは版で管理している**（Alembic、監査 #162・ADR-0002）。DB は `alembic_version` に版を持ち、サーバーは起動前に確かめる:
+
+  | DB の状態 | 起動時の動き |
+  |---|---|
+  | 空 | テーブルを作り、最新版を記録 |
+  | 版管理の導入前（`alembic_version` が無い） | これまでどおり不足列・索引を足して最新版まで自動で上げる（手作業なし） |
+  | 最新版 | そのまま起動 |
+  | 古い版 | **起動しない**。バックアップを取ってから `tokiwa db upgrade` を実行する（下記） |
+  | このバージョンが知らない版（新しい TOKIWA が上げた DB） | **常に起動しない**。新しい版で動かすかバックアップから戻す（ダウングレードは非対応） |
+
+  その後、モデルにあるテーブル・列・索引が DB に無ければ一覧を出して起動しない（手で触った DB、移行漏れのバグ）。
+
+  ```bash
+  # 1. バックアップ（§7）  2. 旧サーバーを止める  3. 新しいイメージで移行  4. 起動
+  docker compose -f deploy/compose.yaml --env-file .env stop tokiwa
+  docker compose -f deploy/compose.yaml --env-file .env run --rm --no-deps tokiwa db status   # 現在の版・未適用（変更しない）
+  docker compose -f deploy/compose.yaml --env-file .env run --rm --no-deps tokiwa db upgrade
+  make up
+  ```
+
+  起動時に自動で移行したい場合は `TOKIWA_DATABASE__AUTO_UPGRADE=true`（既定 false: 移行の前にバックアップを取る機会を残す）。
+  `tokiwa db status` は終了コード 0（最新・空）/ 1（未適用・版管理前）/ 2（新しすぎる・欠落）。サインイン中の `/api/v1/health` にも
+  `schema.revision` / `schema.head` が出る。
+- ロールバック: 移行の **ダウングレードはできない**。旧コミットでビルドし直し、移行前のバックアップから戻す。
 
 ## 7. バックアップとリストア
 
@@ -248,16 +277,36 @@ SQLite はラボ〜小規模向け。イベント量が多い・複数プロセ�
 COMPOSE_PROFILES=postgres
 POSTGRES_USER=tokiwa
 POSTGRES_PASSWORD=<openssl rand -hex 24 の出力（URL に入るので記号なしが無難）>
-TOKIWA_DATABASE__URL=postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/tokiwa
+TOKIWA_DB_APP_PASSWORD=<もう一つ別の値>
+TOKIWA_DATABASE__URL=postgresql+asyncpg://tokiwa_app:${TOKIWA_DB_APP_PASSWORD}@postgres:5432/tokiwa
 ```
 
 `make up` で postgres（18.x）が起動し、healthy になってから tokiwa が起動、テーブルは起動時に自動作成される。
+
+- **サーバーは専用のロール `tokiwa_app` で接続する**（監査 #110）。新しいボリュームの初期化時に `deploy/postgres-init/` が作る:
+  DB の所有者（テーブルの作成・移行ができる）だが superuser ではなく、ロールや DB は作れない。`POSTGRES_USER` は管理者
+  （バックアップ・保守用）のまま、サーバーには渡らない。`TOKIWA_DB_APP_PASSWORD` が無ければ何もせず、従来どおり
+  `POSTGRES_USER` で接続できる。
+- **既存のボリューム**（初期化済み）には初期化スクリプトが走らない。手で作る（`tokiwa` は管理ユーザー、DB 名は既定の場合）:
+
+  ```bash
+  docker compose -f deploy/compose.yaml --env-file .env exec postgres psql -U tokiwa -d tokiwa -v pw="$TOKIWA_DB_APP_PASSWORD" \
+    -c "CREATE ROLE tokiwa_app LOGIN PASSWORD :'pw' NOSUPERUSER NOCREATEDB NOCREATEROLE" \
+    -c "ALTER DATABASE tokiwa OWNER TO tokiwa_app" \
+    -c "REASSIGN OWNED BY tokiwa TO tokiwa_app"
+  ```
+
+  `REASSIGN OWNED` で既存のテーブルの所有者も移る（管理ユーザーが所有する他の DB のオブジェクトにも効くので、TOKIWA 専用の
+  クラスタで実行する）。その後 `.env` の URL を `tokiwa_app` に変えて `make up`。
+- postgres コンテナは読み取り専用ルート（`read_only`、ソケット用と `/tmp` は tmpfs）・`cap_drop: ALL` + 必要な 5 つ・
+  `no-new-privileges`・`mem_limit`（`POSTGRES_MEM_LIMIT`、既定 1g）で動く（監査 #109。起動は CI の `scripts/compose-smoke.sh`
+  で確認）。
 PostgreSQL はホストに公開しない（compose ネットワーク内のみ）。外部の PostgreSQL を使う場合はプロファイルを有効にせず
 `TOKIWA_DATABASE__URL` だけ設定する。
 
 - SQLite → PostgreSQL の **データ移行ツールは無い**（新規 DB から開始）。TODO: Alembic 導入時に移行手順を整備。
-- 検証済み: PostgreSQL 18.6 で起動・テーブル作成（23 テーブル）・ingest。全モジュールのクエリが PostgreSQL で
-  動くことは各モジュールのマージ後に要確認（TODO(verify)）。
+- 検証済み: PostgreSQL 18.6 で起動・テーブル作成・ingest（CI の compose スモークテストが毎回確認: `tokiwa_app` が全テーブルを所有）。
+  DB を使うテスト群（respond・triage・notify・correlate・移行）は PostgreSQL 16 でも通る。
 
 ## 9. リバースプロキシ配下での運用
 

@@ -61,6 +61,12 @@ The command and the server may be looking at different DBs. The default DB path 
 run the command in the same directory as the server (`backend/`) with the same environment variables. With Docker, use
 `docker compose ... exec tokiwa tokiwa token create ...`.
 
+**Ingest gets 403 "API token is not allowed from this address"**
+The token has a source restriction (`--allowed-cidr`) and the request's client address is outside it. Behind a reverse proxy the client the server sees is the proxy: add the proxy's address, or let `FORWARDED_ALLOW_IPS` trust the proxy so the `X-Forwarded-For` client is checked. The last accepted address is `LAST_IP` in `tokiwa token list` (UI: **Settings → API tokens**).
+
+**Alert "Ingest token '…' started sending …" (`sensor.token_anomaly`)**
+An ingest token sent an unusual volume, a dataset it never sent before or a new sensor id. A stolen token can write events with any source IP (and get an innocent address blocked), so check the sensor that holds it and rotate it with `tokiwa token rotate` if you cannot explain it. An agent sending its backlog right after a restart also counts as a "volume spike". Binding the token with `--sensor-id` / `--dataset` / `--allowed-cidr` stops such events from being accepted at all.
+
 **All traffic appears to come from the same IP (the load balancer's IP)**
 If the Gate is behind a load balancer, set `--trust-forwarded-for` (`TOKIWA_GATE__TRUST_FORWARDED_FOR=true`). List the LB addresses in `gate.trusted_proxies` (`TOKIWA_GATE__TRUSTED_PROXIES='["10.0.0.0/8"]'`). Otherwise a client that reaches the Gate directly can also claim a source IP.
 Use it **only behind a trusted load balancer**. In any other environment, the source IP can be spoofed.
@@ -78,6 +84,9 @@ Look for an ERROR `sigma rule dir ... not found` or `sigma: no valid rule file` 
 - Check whether the response action's status is `failed`. If it overlaps a protected range (`response.protected_cidrs`) or the server's own IP,
   it fails during the re-validation right before execution.
 - Check that the blocked IP matches the source IP the Gate sees (if the Gate is behind a load balancer, see the item above).
+
+**Something is detected but no response is proposed**
+When every evidence event is low-trust (`ingest.trust=low`: `gate.*` / `deception.*` from a token without the gate scope), rule, LLM and policy proposals are not created (audit #40: an ordinary ingest token can write any source IP). The audit log records `response.propose_dropped_low_trust`. Give the Gate a token with `--scope ingest --scope gate`. A person can still propose an action; it is never auto-approved.
 
 **There are too many response actions awaiting approval**
 Proposals of the same type for the same target are merged into one, but they are still created per source. Raise the minimum severity sent to the LLM
@@ -145,6 +154,16 @@ Old login data left in the browser becomes invalid because the signing key chang
 v0.1 has no automatic schema migration. Check the release notes and `HANDOFF.md` for schema changes and,
 if necessary, restore from a backup.
 
+
+## Startup stops with "the database schema is at revision …"
+
+The database's schema revision does not match this TOKIWA (audit #162). The message tells which case:
+
+- **`this TOKIWA needs …`** (the database is older): take a backup, run `tokiwa db upgrade`, then start (with Docker: `docker compose -f deploy/compose.yaml --env-file .env run --rm --no-deps tokiwa db upgrade`). To migrate at startup instead, set `TOKIWA_DATABASE__AUTO_UPGRADE=true`.
+- **`which this TOKIWA does not know`** (the database is newer): an older TOKIWA is opening a database a newer one migrated. Run the newer version, or restore the backup taken before the migration (no downgrades).
+- **`missing parts of the schema`**: tables, columns or indexes are missing — a hand-edited database or a migration bug. Restore a backup and report it in an Issue.
+
+`tokiwa db status` (changes nothing) shows the current revision and pending migrations.
 
 ## Startup stops with "database ... has no users"
 

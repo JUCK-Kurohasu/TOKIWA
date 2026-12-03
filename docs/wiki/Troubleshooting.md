@@ -61,6 +61,17 @@ Docker で `tokiwa.yaml` をマウントしているのに `config: ...: is a di
 サーバーと同じディレクトリ（`backend/`）・同じ環境変数で実行してください。Docker では
 `docker compose ... exec tokiwa tokiwa token create ...` を使います。
 
+**取り込みが 403「API token is not allowed from this address」になる**
+トークンに接続元の制限（`--allowed-cidr`）があり、要求の接続元がその範囲外です。リバースプロキシの背後では、サーバーから見た接続元は
+プロキシです。プロキシのアドレスを範囲に入れるか、`FORWARDED_ALLOW_IPS` でプロキシを信頼させて `X-Forwarded-For` のクライアントで
+判定させます。最後に受け付けた接続元は `tokiwa token list` の `LAST_IP`（UI の **設定 → API トークン**）で確認できます。
+
+**アラート「Ingest token '…' started sending …」（`sensor.token_anomaly`）が出た**
+取り込みトークンが、いつもと違う量・初めての dataset・初めてのセンサー ID でイベントを送りました。盗まれたトークンは任意の送信元 IP の
+イベントを書けるため（無実の IP の遮断につながる）、そのトークンを持つセンサーを確認し、心当たりが無ければ `tokiwa token rotate` で
+入れ替えます。センサーの再起動直後に溜まった分を送っただけでも「量の急増」になります。`--sensor-id` / `--dataset` / `--allowed-cidr` で
+トークンを縛ると、そもそも受け付けなくなります。
+
 **すべてのアクセスが同じ IP（ロードバランサの IP）に見える**
 Gate がロードバランサの背後にある場合は、`--trust-forwarded-for`（`TOKIWA_GATE__TRUST_FORWARDED_FOR=true`）を設定します。 前段の LB のアドレスを `gate.trusted_proxies`（`TOKIWA_GATE__TRUSTED_PROXIES='["10.0.0.0/8"]'`）に列挙してください。列挙しないと、Gate に直接届くクライアントも送信元 IP を名乗れます。
 **信頼できるロードバランサの背後でだけ** 使ってください。そうでない環境では、送信元 IP を偽装されます。
@@ -78,6 +89,12 @@ Gate v0.1 は WebSocket に対応していません（501 を返します）。W
 - 対処の状態が `failed` になっていないか確認します。保護対象（`response.protected_cidrs`）やサーバー自身の IP と
   重なる場合は、実行直前の再検証で失敗します。
 - 遮断対象の IP が、Gate から見える送信元 IP と一致しているか確認します（ロードバランサ配下の場合は上の項目を参照）。
+
+**検知されているのに対処の提案が出ない**
+証拠のイベントがすべて低信頼（`ingest.trust=low`: Gate スコープの無いトークンから届いた `gate.*` / `deception.*`）のとき、ルール・LLM・
+ポリシーによる提案は作りません（監査 #40。普通の取り込みトークンでも任意の送信元 IP を書けるため）。監査ログの
+`response.propose_dropped_low_trust` に記録されます。Gate には `--scope ingest --scope gate` のトークンを使ってください。人が提案する
+ことはできますが、自動承認はされません。
 
 **承認待ちの対処が多すぎる**
 同じ種類・同じ対象の提案は 1 つにまとめられますが、送信元ごとには作られます。LLM に回す最低重大度
@@ -145,6 +162,20 @@ docker compose -f lab/compose.yaml down -v && docker compose -f lab/compose.yaml
 v0.1 にはスキーマの自動移行がありません。リリースノートや `HANDOFF.md` でスキーマの変更を確認し、
 必要ならバックアップから戻してください。
 
+
+## 起動時に「the database schema is at revision …」で止まる
+
+DB のスキーマの版と TOKIWA が合っていません（監査 #162）。メッセージで分かれます:
+
+- **`this TOKIWA needs …`**（DB が古い）: バックアップを取り、`tokiwa db upgrade` を実行してから起動します（Docker では
+  `docker compose -f deploy/compose.yaml --env-file .env run --rm --no-deps tokiwa db upgrade`）。起動時に自動で移行させるなら
+  `TOKIWA_DATABASE__AUTO_UPGRADE=true`。
+- **`which this TOKIWA does not know`**（DB が新しい）: 新しい TOKIWA で移行した DB を古い TOKIWA で開いています。新しい版で動かすか、
+  移行前のバックアップから戻します（ダウングレードは非対応）。
+- **`missing parts of the schema`**: テーブル・列・索引が足りません。手で変更した DB か、移行の抜けたバグです。バックアップから戻し、
+  Issue で知らせてください。
+
+現在の版と未適用の移行は `tokiwa db status`（何も変更しない）で確認できます。
 
 ## 起動時に「database ... has no users」で止まる
 

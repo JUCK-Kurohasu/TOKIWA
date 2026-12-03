@@ -61,6 +61,12 @@ curl -s http://localhost:8788/api/v1/auth/status
 在与服务器相同的目录（`backend/`）、相同的环境变量下执行。在 Docker 中请使用
 `docker compose ... exec tokiwa tokiwa token create ...`。
 
+**摄取返回 403 “API token is not allowed from this address”**
+令牌设有来源限制（`--allowed-cidr`），而请求的客户端地址在范围之外。在反向代理之后，服务器看到的客户端是代理：请把代理地址加入范围，或通过 `FORWARDED_ALLOW_IPS` 信任代理，以 `X-Forwarded-For` 中的客户端判定。最后一次被接受的地址见 `tokiwa token list` 的 `LAST_IP`（UI：**设置 → API 令牌**）。
+
+**出现告警 “Ingest token '…' started sending …”（`sensor.token_anomaly`）**
+某个摄取令牌发送了异常的量、从未发送过的 dataset 或新的传感器 ID。被盗的令牌可以写入任意源 IP 的事件（导致无辜地址被封禁），请检查持有该令牌的传感器，若无法解释请用 `tokiwa token rotate` 更换。代理重启后补发积压数据也会被视为“量的激增”。用 `--sensor-id` / `--dataset` / `--allowed-cidr` 约束令牌后，这类事件根本不会被接受。
+
 **所有访问看起来都来自同一个 IP（负载均衡器的 IP）**
 如果 Gate 位于负载均衡器之后，请设置 `--trust-forwarded-for`（`TOKIWA_GATE__TRUST_FORWARDED_FOR=true`）。 请将 LB 的地址列入 `gate.trusted_proxies`（`TOKIWA_GATE__TRUSTED_PROXIES='["10.0.0.0/8"]'`）。否则直接访问 Gate 的客户端也能冒充来源 IP。
 **仅在可信的负载均衡器之后** 使用。在其他环境中，来源 IP 会被伪造。
@@ -78,6 +84,9 @@ Gate v0.1 不支持 WebSocket（返回 501）。请让 WebSocket 的路径不经
 - 检查处置的状态是否变为 `failed`。如果与受保护对象（`response.protected_cidrs`）或服务器自身的 IP
   重叠，会在执行前的再次校验中失败。
 - 检查封禁对象的 IP 是否与 Gate 看到的来源 IP 一致（位于负载均衡器之后时，请参阅上面的条目）。
+
+**检测到了却没有处置提案**
+当所有证据事件都是低信任（`ingest.trust=low`：来自无 gate scope 令牌的 `gate.*` / `deception.*`）时，不会创建规则、LLM 或策略的提案（审计 #40：普通摄取令牌也能写入任意源 IP）。审计日志会记录 `response.propose_dropped_low_trust`。请给 Gate 使用 `--scope ingest --scope gate` 的令牌。人员仍可手动提案，但不会被自动批准。
 
 **待批准的处置太多**
 相同类型、相同对象的提议会合并为 1 个，但会按来源分别创建。请提高交给 LLM 的最低严重级别
@@ -145,6 +154,16 @@ docker compose -f lab/compose.yaml down -v && docker compose -f lab/compose.yaml
 v0.1 没有 Schema 的自动迁移。请通过发布说明或 `HANDOFF.md` 检查 Schema 的变更，
 必要时从备份中恢复。
 
+
+## 启动时因 “the database schema is at revision …” 而停止
+
+数据库的 schema 版本与本 TOKIWA 不匹配（审计 #162）。根据消息区分：
+
+- **`this TOKIWA needs …`**（数据库较旧）：先备份，运行 `tokiwa db upgrade` 后再启动（Docker：`docker compose -f deploy/compose.yaml --env-file .env run --rm --no-deps tokiwa db upgrade`）。若要在启动时自动迁移，设置 `TOKIWA_DATABASE__AUTO_UPGRADE=true`。
+- **`which this TOKIWA does not know`**（数据库较新）：旧版 TOKIWA 打开了由新版迁移过的数据库。请运行新版本，或从迁移前的备份恢复（不支持降级）。
+- **`missing parts of the schema`**：缺少表、列或索引——手工修改过的数据库或迁移遗漏的缺陷。请从备份恢复并在 Issue 中报告。
+
+`tokiwa db status`（不做任何修改）可查看当前版本和未应用的迁移。
 
 ## 启动时因 “database ... has no users” 而停止
 
