@@ -205,7 +205,7 @@ tokiwa eval compare <current> <previous> [--fail-on-regression] [--allow-mismatc
 tokiwa eval import-artex <source> --out FILE.jsonl [--host HOST] [--session LABEL] [--source-ip IP] \
                          [--since T] [--until T] [--split-gap-minutes N]
 tokiwa eval info FILE.jsonl
-tokiwa eval sweep --param KNOB [--value V ...] | --all  [--sessions 30] [--seed 7] [--out DIR]
+tokiwa eval sweep --param KNOB [--value V ...] | --all  [--set KNOB=V ...] [--sessions 30] [--seed 7] [--out DIR]
 tokiwa eval check-tolerances RUN_DIR [--print-measured]
 ```
 
@@ -222,5 +222,5 @@ tokiwa eval check-tolerances RUN_DIR [--print-measured]
 | `import-artex --since` / `--until` | Importa solo los registros de ARTEX de este intervalo (segundos unix o ISO 8601; UTC si no hay desfase) |
 | `import-artex --split-gap-minutes` | Por host, inicia una nueva sesión (con su propia IP de origen) donde el registro se interrumpe N minutos o más. Por defecto no se divide |
 | `--drain-timeout` | Segundos de espera para el triaje en cola tras la reproducción (por defecto 600 mock / 900 live) |
-| `sweep` | Sensibilidad de la atribución a IA a un comportamiento de `ai_agent` cada vez (`parallelism`, `think_median`, `browser_ua`, `spec_rate`, `nl_rate`, `nl_vocab`, `canary_rate`, `mutate`). Ver [Laboratorio y evaluación](Lab-and-Evaluation-es) |
+| `sweep` | Sensibilidad de la atribución a IA a un comportamiento de `ai_agent` cada vez (`parallelism`, `think_median`, `browser_ua`, `spec_rate`, `nl_rate`, `nl_vocab`, `canary_rate`, `mutate`, `discovery`, `idor`; `--set` añade parámetros fijos a cada punto). Ver [Laboratorio y evaluación](Lab-and-Evaluation-es) |
 | `check-tolerances` | Compara una ejecución del conjunto de la CI (`--profile ci`) con las tolerancias por perfil (código 1 si se incumple alguna) |

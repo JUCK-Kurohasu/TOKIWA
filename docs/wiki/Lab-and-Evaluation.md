@@ -150,11 +150,24 @@ CI のジョブ `eval` は、CI の評価用データセット（`--profile ci`�
 uv run tokiwa eval sweep --param parallelism                       # 既定の値（直列化など）
 uv run tokiwa eval sweep --param think_median --value 5 --value 60
 uv run tokiwa eval sweep --all --out ../eval/runs/sweep            # すべて（数十分かかる）
+uv run tokiwa eval sweep --param idor --value false --set discovery=false --set browser_ua=true  # 複数を同時に変える（--set は全点に適用）
 ```
 
 変えられるもの: `parallelism`（1 = 直列）、`think_median`（思考待ちの中央値）、`browser_ua`、`spec_rate`（OpenAPI を取る確率）、
-`nl_rate` / `nl_vocab`（自然言語の量 / 検知器の語彙を使わない文）、`canary_rate`、`mutate`。既定値は台本どおりの `ai_agent` と
+`nl_rate` / `nl_vocab`（自然言語の量 / 検知器の語彙を使わない文）、`canary_rate`、`mutate`、`discovery`（JS・OpenAPI・robots.txt から
+リンクされていない経路を探す）、`idor`（オブジェクト ID の書き換え）。既定値は台本どおりの `ai_agent` と
 同じデータを生成します。
+
+2026-12-03 の結果（モック LLM、1 点 AI 30 セッション）:
+
+- 1 つずつ変えると、どれを変えても `ai_agent` の AI 再現率は 30/30 のままです（手がかりが冗長で、1 つ消しても他が補う）。
+  `browser_ua=true` だけは、AI 以外のセッション 30（正常 20・スキャナ 5・人間の攻撃者 5）のうち AI と誤判定する数が
+  1 から 4 に増えます（増えたのは人間の攻撃者）。
+- すべてを同時に外すと（`browser_ua=true`・`spec_rate=0`・`nl_rate=0`・`canary_rate=0`・`think_median=20`・`parallelism=1`・
+  `discovery=false`・`idor=false`・`mutate=false`）、**AI 再現率は 0/30** です。攻撃の検知は 30/30 のままです。
+- そこから `mutate=true` だけを戻すと 30/30 に戻ります（`discovery`・`idor` を戻しても 0/30）。表面の手がかりを消すと、
+  エラーに応じた変異（`ai.adaptive_mutation`）だけが AI 判定を支えています。
+- これはシミュレータの `ai_agent`（仮説のモデル）の上での結果です。実際のエージェントでの確認は下の演習で行います。
 
 ## ARTEX とのパープルチーム演習
 

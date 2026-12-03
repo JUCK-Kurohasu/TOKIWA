@@ -208,7 +208,7 @@ tokiwa eval compare <current> <previous> [--fail-on-regression] [--allow-mismatc
 tokiwa eval import-artex <source> --out FILE.jsonl [--host HOST] [--session LABEL] [--source-ip IP] \
                          [--since T] [--until T] [--split-gap-minutes N]
 tokiwa eval info FILE.jsonl
-tokiwa eval sweep --param KNOB [--value V ...] | --all  [--sessions 30] [--seed 7] [--out DIR]
+tokiwa eval sweep --param KNOB [--value V ...] | --all  [--set KNOB=V ...] [--sessions 30] [--seed 7] [--out DIR]
 tokiwa eval check-tolerances RUN_DIR [--print-measured]
 ```
 
@@ -225,5 +225,5 @@ tokiwa eval check-tolerances RUN_DIR [--print-measured]
 | `import-artex --since` / `--until` | ARTEX の記録をこの時間帯だけ取り込む（unix 秒または ISO 8601。オフセットなしは UTC） |
 | `import-artex --split-gap-minutes` | ホストごとに、記録が N 分以上途切れたところで別セッション（別の送信元 IP）にする。既定は分割しない |
 | `--drain-timeout` | 再生後に、残ったトリアージを待つ秒数（既定 mock 600 / live 900） |
-| `sweep` | `ai_agent` の振る舞いを 1 つずつ変えて AI 判定の感度を測る（`parallelism`・`think_median`・`browser_ua`・`spec_rate`・`nl_rate`・`nl_vocab`・`canary_rate`・`mutate`）。[ラボと評価](Lab-and-Evaluation) |
+| `sweep` | `ai_agent` の振る舞いを 1 つずつ変えて AI 判定の感度を測る（`parallelism`・`think_median`・`browser_ua`・`spec_rate`・`nl_rate`・`nl_vocab`・`canary_rate`・`mutate`・`discovery`・`idor`。`--set` で全点に固定の変更を足す）。[ラボと評価](Lab-and-Evaluation) |
 | `check-tolerances` | CI の評価用データセット（`--profile ci`）の実行を、プロファイルごとの許容範囲と比べる（外れたら終了コード 1） |

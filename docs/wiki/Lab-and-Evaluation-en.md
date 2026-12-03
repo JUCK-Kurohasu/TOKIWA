@@ -150,9 +150,21 @@ Changes one behaviour of `ai_agent` at a time and measures how much AI attributi
 uv run tokiwa eval sweep --param parallelism                       # default values (serial calls, ...)
 uv run tokiwa eval sweep --param think_median --value 5 --value 60
 uv run tokiwa eval sweep --all --out ../eval/runs/sweep            # everything (takes tens of minutes)
+uv run tokiwa eval sweep --param idor --value false --set discovery=false --set browser_ua=true  # change several at once (--set applies to every point)
 ```
 
-Knobs: `parallelism` (1 = serial), `think_median` (median thinking pause), `browser_ua`, `spec_rate` (probability of fetching OpenAPI), `nl_rate` / `nl_vocab` (amount of natural language / text without the detectors' vocabulary), `canary_rate`, `mutate`. The defaults generate the same data as the scripted `ai_agent`.
+Knobs: `parallelism` (1 = serial), `think_median` (median thinking pause), `browser_ua`, `spec_rate` (probability of fetching OpenAPI), `nl_rate` / `nl_vocab` (amount of natural language / text without the detectors' vocabulary), `canary_rate`, `mutate`, `discovery` (mine JS / OpenAPI / robots.txt for unlinked routes), `idor` (object-id tampering). The defaults generate the same data as the scripted `ai_agent`.
+
+Results on 2026-12-03 (mock LLM, 30 AI sessions per point):
+
+- Changing one knob at a time, `ai_agent` AI recall stays at 30/30 for every value (the cues are redundant; removing one, the others make up for it).
+  Only `browser_ua=true` raises the number of the 30 non-AI sessions (20 benign, 5 scanner, 5 human attacker) judged AI,
+  from 1 to 4 (the added ones are human attackers).
+- Removing everything at once (`browser_ua=true`, `spec_rate=0`, `nl_rate=0`, `canary_rate=0`, `think_median=20`, `parallelism=1`,
+  `discovery=false`, `idor=false`, `mutate=false`) gives **AI recall 0/30**. Attack detection stays at 30/30.
+- Restoring only `mutate=true` brings it back to 30/30 (restoring `discovery` or `idor` leaves it at 0/30). With the surface cues gone,
+  error-conditioned mutation (`ai.adaptive_mutation`) alone carries the AI attribution.
+- These results are on the simulator's `ai_agent`, which is a hypothetical model. Confirm with real agents in the exercise below.
 
 ## Purple-team exercise with ARTEX
 

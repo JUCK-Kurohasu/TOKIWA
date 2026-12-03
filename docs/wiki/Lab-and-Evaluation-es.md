@@ -151,9 +151,21 @@ Cambia un comportamiento de `ai_agent` cada vez y mide cuánto se degrada la atr
 uv run tokiwa eval sweep --param parallelism                       # valores por defecto (llamadas en serie, ...)
 uv run tokiwa eval sweep --param think_median --value 5 --value 60
 uv run tokiwa eval sweep --all --out ../eval/runs/sweep            # todo (tarda decenas de minutos)
+uv run tokiwa eval sweep --param idor --value false --set discovery=false --set browser_ua=true  # cambiar varios a la vez (--set se aplica a cada punto)
 ```
 
-Parámetros: `parallelism` (1 = en serie), `think_median` (pausa mediana de razonamiento), `browser_ua`, `spec_rate` (probabilidad de pedir OpenAPI), `nl_rate` / `nl_vocab` (cantidad de lenguaje natural / texto sin el vocabulario de los detectores), `canary_rate`, `mutate`. Los valores por defecto generan los mismos datos que el `ai_agent` guionizado.
+Parámetros: `parallelism` (1 = en serie), `think_median` (pausa mediana de razonamiento), `browser_ua`, `spec_rate` (probabilidad de pedir OpenAPI), `nl_rate` / `nl_vocab` (cantidad de lenguaje natural / texto sin el vocabulario de los detectores), `canary_rate`, `mutate`, `discovery` (buscar rutas no enlazadas en JS / OpenAPI / robots.txt), `idor` (manipular identificadores de objetos). Los valores por defecto generan los mismos datos que el `ai_agent` guionizado.
+
+Resultados del 2026-12-03 (LLM simulado, 30 sesiones de IA por punto):
+
+- Cambiando un parámetro cada vez, el recall de IA de `ai_agent` se mantiene en 30/30 con cualquier valor (las pistas son redundantes; si se quita una, las demás la compensan).
+  Solo `browser_ua=true` aumenta, de 1 a 4, las sesiones no IA juzgadas como IA de un total de 30 (20 normales, 5 escáneres,
+  5 atacantes humanos); las añadidas son atacantes humanos.
+- Quitando todo a la vez (`browser_ua=true`, `spec_rate=0`, `nl_rate=0`, `canary_rate=0`, `think_median=20`, `parallelism=1`,
+  `discovery=false`, `idor=false`, `mutate=false`), el **recall de IA es 0/30**. La detección del ataque sigue en 30/30.
+- Restaurando solo `mutate=true` vuelve a 30/30 (restaurar `discovery` o `idor` lo deja en 0/30). Sin las pistas superficiales,
+  solo la mutación según los errores (`ai.adaptive_mutation`) sostiene la atribución a IA.
+- Estos resultados son sobre el `ai_agent` del simulador, que es un modelo hipotético. Confírmelos con agentes reales en el ejercicio de abajo.
 
 ## Ejercicio de purple team con ARTEX
 

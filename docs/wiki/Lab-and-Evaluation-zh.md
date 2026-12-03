@@ -146,9 +146,21 @@ CI 作业 `eval` 用 mock LLM 回放 CI 评估用数据集（`--profile ci`，se
 uv run tokiwa eval sweep --param parallelism                       # 默认取值（串行化等）
 uv run tokiwa eval sweep --param think_median --value 5 --value 60
 uv run tokiwa eval sweep --all --out ../eval/runs/sweep            # 全部（需要几十分钟）
+uv run tokiwa eval sweep --param idor --value false --set discovery=false --set browser_ua=true  # 同时改变多个（--set 应用于每个点）
 ```
 
-可调项：`parallelism`（1 = 串行）、`think_median`（思考等待的中位数）、`browser_ua`、`spec_rate`（获取 OpenAPI 的概率）、`nl_rate` / `nl_vocab`（自然语言的量 / 不使用检测器词汇的文本）、`canary_rate`、`mutate`。默认值生成与按剧本的 `ai_agent` 相同的数据。
+可调项：`parallelism`（1 = 串行）、`think_median`（思考等待的中位数）、`browser_ua`、`spec_rate`（获取 OpenAPI 的概率）、`nl_rate` / `nl_vocab`（自然语言的量 / 不使用检测器词汇的文本）、`canary_rate`、`mutate`、`discovery`（从 JS / OpenAPI / robots.txt 中寻找未链接的路径）、`idor`（篡改对象 ID）。默认值生成与按剧本的 `ai_agent` 相同的数据。
+
+2026-12-03 的结果（模拟 LLM，每个点 30 个 AI 会话）：
+
+- 每次只改变一项时，无论取什么值，`ai_agent` 的 AI 召回率都保持 30/30（线索是冗余的，去掉一个，其他会补上）。
+  只有 `browser_ua=true` 会使 30 个非 AI 会话（正常 20、扫描器 5、人类攻击者 5）中被误判为 AI 的数量
+  从 1 增加到 4（增加的是人类攻击者）。
+- 同时去掉全部（`browser_ua=true`、`spec_rate=0`、`nl_rate=0`、`canary_rate=0`、`think_median=20`、`parallelism=1`、
+  `discovery=false`、`idor=false`、`mutate=false`）时，**AI 召回率为 0/30**。攻击检测仍为 30/30。
+- 在此基础上只恢复 `mutate=true`，即回到 30/30（恢复 `discovery` 或 `idor` 仍为 0/30）。去掉表面线索后，
+  只有根据错误进行的变异（`ai.adaptive_mutation`）在支撑 AI 判定。
+- 这些结果基于模拟器的 `ai_agent`（一个假设模型）。请在下面的演练中用真实的代理确认。
 
 ## 与 ARTEX 的紫队演练
 

@@ -200,7 +200,7 @@ tokiwa eval compare <current> <previous> [--fail-on-regression] [--allow-mismatc
 tokiwa eval import-artex <source> --out FILE.jsonl [--host HOST] [--session LABEL] [--source-ip IP] \
                          [--since T] [--until T] [--split-gap-minutes N]
 tokiwa eval info FILE.jsonl
-tokiwa eval sweep --param KNOB [--value V ...] | --all  [--sessions 30] [--seed 7] [--out DIR]
+tokiwa eval sweep --param KNOB [--value V ...] | --all  [--set KNOB=V ...] [--sessions 30] [--seed 7] [--out DIR]
 tokiwa eval check-tolerances RUN_DIR [--print-measured]
 ```
 
@@ -217,5 +217,5 @@ tokiwa eval check-tolerances RUN_DIR [--print-measured]
 | `import-artex --since` / `--until` | 只导入该时间段内的 ARTEX 记录（unix 秒或 ISO 8601；无时区偏移时视为 UTC） |
 | `import-artex --split-gap-minutes` | 按主机，在记录中断 N 分钟以上处拆分为新的会话（使用不同的源 IP）。默认不拆分 |
 | `--drain-timeout` | 回放结束后等待排队中的分诊的秒数（默认 mock 600 / live 900） |
-| `sweep` | 每次只改变 `ai_agent` 的一个行为，测量 AI 判定的敏感度（`parallelism`、`think_median`、`browser_ua`、`spec_rate`、`nl_rate`、`nl_vocab`、`canary_rate`、`mutate`）。见 [实验环境与评估](Lab-and-Evaluation-zh) |
+| `sweep` | 每次只改变 `ai_agent` 的一个行为，测量 AI 判定的敏感度（`parallelism`、`think_median`、`browser_ua`、`spec_rate`、`nl_rate`、`nl_vocab`、`canary_rate`、`mutate`、`discovery`、`idor`；`--set` 为每个点追加固定的项）。见 [实验环境与评估](Lab-and-Evaluation-zh) |
 | `check-tolerances` | 将 CI 评估数据集（`--profile ci`）的运行结果与各配置的容许范围比较（越界时退出码 1） |
