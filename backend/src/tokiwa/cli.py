@@ -14,6 +14,7 @@ Sub-command groups are provided by modules (created by their owners) and attache
     tokiwa sim run ...           lab traffic simulator              (tokiwa.eval.sim_cli)
     tokiwa data purge|export     subject-level delete / export      (tokiwa.data_cli)
     tokiwa config show           effective settings, secrets masked (tokiwa.config_cli)
+    tokiwa db status|upgrade     schema revision / migrations       (tokiwa.db_cli)
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ _SUBCOMMANDS = {
     "sim": "tokiwa.eval.sim_cli",
     "data": "tokiwa.data_cli",
     "config": "tokiwa.config_cli",
+    "db": "tokiwa.db_cli",
 }
 for _name, _mod in _SUBCOMMANDS.items():
     try:

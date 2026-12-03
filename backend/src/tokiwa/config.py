@@ -94,6 +94,10 @@ class DatabaseSettings(BaseModel):
     # SQLite (default, lab scale) or PostgreSQL: postgresql+asyncpg://user:pass@host/db
     url: str = "sqlite+aiosqlite:///./data/tokiwa.db"
     echo: bool = False
+    # Run pending schema migrations at startup instead of refusing to start (audit #162). Off by default: take a
+    # backup first and run `tokiwa db upgrade`. Databases from before schema versioning are always brought up to
+    # date automatically (as before), and a database migrated by a newer TOKIWA always refuses to start.
+    auto_upgrade: bool = False
 
 
 class RedactionSettings(BaseModel):

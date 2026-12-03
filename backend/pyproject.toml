@@ -21,6 +21,7 @@ dependencies = [
     "anthropic>=0.60",
     "feedparser>=6.0",
     "sse-starlette>=2.1",
+    "alembic>=1.13",
 ]
 
 [project.optional-dependencies]
