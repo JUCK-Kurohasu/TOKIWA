@@ -141,7 +141,10 @@ async def test_parallel_guesses_do_not_exceed_the_limit(
     results = await asyncio.gather(*(_login(client, "admin", f"guess-{i:04d}") for i in range(12)))
     codes = [r.status_code for r in results]
     # Each attempt commits its failure row before counting, so at most `limit` passwords are checked.
-    assert 1 <= codes.count(401) <= 5, codes
+    # There is no lower bound: when every row is committed before any attempt counts (PostgreSQL runs the
+    # requests truly in parallel; SQLite serialises the writes, so it hardly happens there), all attempts see
+    # more than `limit` rows and are refused unchecked. That is fail-closed, so the test must not require a 401.
+    assert codes.count(401) <= 5, codes
     assert codes.count(401) + codes.count(429) == 12, codes
 
 

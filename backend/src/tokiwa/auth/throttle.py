@@ -106,7 +106,9 @@ async def record_failure(session: AsyncSession, scopes: list[Scope]) -> list[str
     which includes its own row); it :func:`forget` s the rows if refused or on success. Checking first and
     recording after the slow password check would let a burst of parallel requests all pass the check: N
     connections would get N guesses instead of ``limit``. Because every request commits its row before it
-    counts, the k-th committed attempt sees at least k rows, so at most ``limit`` attempts proceed.
+    counts, the k-th committed attempt sees at least k rows, so at most ``limit`` attempts proceed. A burst may
+    also let none proceed (every row committed before any count): fail-closed, and the refused rows are
+    forgotten, so the next attempt is checked normally.
     """
     current = now()
     await session.execute(delete(LoginFailureRow).where(LoginFailureRow.created_at <= current - _window()))
