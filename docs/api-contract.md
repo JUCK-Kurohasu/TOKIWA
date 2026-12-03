@@ -192,7 +192,7 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
 - 設定 `copilot.*`: `enabled`, `max_tool_iterations`(chat 呼び出し上限), `max_history_messages`, `tier`(fast|deep, 既定 deep), `max_tool_result_chars`(既定 12000), `min_role`(既定 analyst), `messages_per_minute`(既定 6)。
 
 ## システム（`routes/system.py`）・ストリーム（`routes/stream.py`）
-| GET | /system/info | user | → `SystemInfo` |
+| GET | /system/info | user | → `SystemInfo`。`config_hash` = 静的な設定（環境変数・設定ファイル・既定値）の短いハッシュ（複数台の設定のずれの確認用。秘密は有無だけ。#206） |
 | GET | /system/jobs | user | → `JobInfo[]` |
 | POST | /system/jobs/{name}/run | admin | → `JobInfo`（バックグラウンド起動して即返す。実行中なら二重起動しない。未知は 404） |
 | GET | /audit | admin | `?action&actor&limit&offset` → `Page[AuditEntry]`（新しい順） |

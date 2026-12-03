@@ -102,6 +102,8 @@ export interface SystemInfo {
   database: string;
   detectors: number;
   jobs: JobInfo[];
+  /** Hash of the static configuration (#206): equal on servers with equal settings (secrets: set / unset only). */
+  config_hash?: string | null;
 }
 
 // ---------- dashboard (routes/dashboard.py) ----------

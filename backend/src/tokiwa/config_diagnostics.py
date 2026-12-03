@@ -20,6 +20,7 @@ Rules:
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -492,6 +493,20 @@ def config_file_status() -> str:
     return f"{path} not found - NOT loaded ({how})" if explicit else f"none ({how} not found)"
 
 
+def config_fingerprint(settings: Settings) -> str:
+    """Short hash of the static configuration, to see whether several servers run with the same settings (#206).
+
+    Built from the values ``tokiwa config show`` prints: environment + config file + defaults, every leaf by its dotted
+    name. A secret contributes only whether it is set, and URL passwords / queries / webhook paths not at all, so the
+    hash reveals nothing about them; a rotated key does not change it either. Not included: the runtime UI overlay
+    (LLM settings stored in the database, shared by servers on the same database). Values that legitimately differ
+    per server (``server.base_url``, ``server.data_dir`` ...) are included: equal hashes mean equal settings.
+    """
+    items = [(".".join(path), display_value(path[-1], value)) for path, value, _ in _leaves(settings)]
+    blob = json.dumps(items, ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
 def startup_summary(settings: Settings) -> str:
     """The one-line INFO logged by ``tokiwa serve``: config file, data_dir, database and LLM provider (masked)."""
     db = display_value("url", settings.database.url)
@@ -502,5 +517,5 @@ def startup_summary(settings: Settings) -> str:
         db = f"{db} (= {Path(url[len(prefix) :].split('?', 1)[0]).resolve()})"
     return (
         f"config: file={config_file_status()} env={settings.env} data_dir={Path(settings.server.data_dir).resolve()} "
-        f"database={db} llm.provider={settings.llm.provider}"
+        f"database={db} llm.provider={settings.llm.provider} config_hash={config_fingerprint(settings)}"
     )

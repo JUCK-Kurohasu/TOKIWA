@@ -181,4 +181,7 @@ Más detalles en [Configuración de LLM y costos](LLM-es).
 ### Settings (Configuración; solo administradores)
 
 **Users** (Usuarios), **API tokens** (Tokens de API; para sensores, se muestran una sola vez al crearlos), **Notifications** (Notificaciones; Webhook / Slack / Discord / correo electrónico),
-**System** (Sistema; versión, entorno, base de datos y estado del proveedor de LLM, detectores, lista de trabajos en segundo plano y ejecución manual).
+**System** (Sistema; versión, entorno, base de datos y estado del proveedor de LLM, detectores, hash de configuración, lista de trabajos en segundo plano y ejecución manual).
+El hash de configuración es un hash corto de la configuración estática (entorno, archivo de configuración, valores por defecto):
+los servidores con el mismo hash usan la misma configuración (de los secretos solo cuenta si están definidos, no su valor; el
+registro de arranque muestra el mismo valor como `config_hash=`; #206).

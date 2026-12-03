@@ -374,3 +374,30 @@ def test_anthropic_api_key_file_fallback(
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     monkeypatch.setenv("ANTHROPIC_API_KEY_FILE", str(tmp_path / "missing"))
     assert anthropic_api_key(settings) is None
+
+
+def test_config_fingerprint_compares_settings_but_not_secret_values(settings: Settings) -> None:
+    """#206: equal settings give equal hashes; secrets count only as set / unset and never leak into the hash input."""
+    from pydantic import SecretStr
+
+    from tokiwa.config_diagnostics import config_fingerprint
+
+    base = config_fingerprint(settings)
+    assert re.fullmatch(r"[0-9a-f]{16}", base) and config_fingerprint(settings.model_copy(deep=True)) == base
+    other = settings.model_copy(deep=True)
+    other.server.base_url = "https://siem-2.example"
+    assert config_fingerprint(other) != base
+    keyed = settings.model_copy(deep=True)
+    keyed.llm.anthropic_api_key = SecretStr("first-value")
+    rotated = settings.model_copy(deep=True)
+    rotated.llm.anthropic_api_key = SecretStr("second-value")
+    assert (
+        config_fingerprint(keyed) == config_fingerprint(rotated) != base
+    )  # set vs unset differs, value does not
+    db = settings.model_copy(deep=True)
+    db.database.url = "postgresql+asyncpg://app:pw-one@db:5432/tokiwa"
+    db2 = settings.model_copy(deep=True)
+    db2.database.url = "postgresql+asyncpg://app:pw-two@db:5432/tokiwa"
+    assert config_fingerprint(db) == config_fingerprint(
+        db2
+    )  # the URL password is masked like in `config show`

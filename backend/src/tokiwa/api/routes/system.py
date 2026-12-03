@@ -15,6 +15,7 @@ from tokiwa import __version__, runtime
 from tokiwa.api.deps import AdminUser, CurrentUser
 from tokiwa.audit import record_audit
 from tokiwa.config import get_settings
+from tokiwa.config_diagnostics import config_fingerprint
 from tokiwa.detect.engine import get_detection_engine
 from tokiwa.llm.gateway import get_gateway
 from tokiwa.schemas.system import JobInfo, SystemInfo
@@ -59,6 +60,7 @@ async def system_info(user: CurrentUser) -> SystemInfo:
         jobs=_job_infos(),
         triage_backlog=backlog,
         triage_backlog_oldest=oldest,
+        config_hash=config_fingerprint(settings),
     )
 
 

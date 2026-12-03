@@ -11,6 +11,7 @@ import pytest
 from tokiwa import __version__, runtime
 from tokiwa.api.routes import system as system_routes
 from tokiwa.config import get_settings
+from tokiwa.config_diagnostics import config_fingerprint
 
 JOB = "test.api_core_job"
 
@@ -46,6 +47,7 @@ async def test_system_info(
     url = get_settings().database.url
     assert info["database"] == url.split(":", 1)[0].split("+", 1)[0]  # backend name only, never the URL
     assert url not in r.text and "tokiwa.db" not in r.text
+    assert info["config_hash"] == config_fingerprint(get_settings())  # #206
     assert isinstance(info["detectors"], int) and info["detectors"] >= 0
     assert JOB in [j["name"] for j in info["jobs"]]
 

@@ -53,6 +53,9 @@ const strings = {
     available: "利用可",
     unavailable: "利用不可",
     detectors: "検知器",
+    configHash: "設定ハッシュ",
+    configHashHint:
+      "静的な設定（環境変数・設定ファイル・既定値）のハッシュ。複数台で同じなら設定も同じ（秘密は有無だけを比較）",
     jobs: "バックグラウンドジョブ",
     jobsDesc: "定期実行されるジョブ。手動実行はバックグラウンドで開始されます。",
     name: "名前",
@@ -87,6 +90,9 @@ const strings = {
     available: "available",
     unavailable: "unavailable",
     detectors: "Detectors",
+    configHash: "Config hash",
+    configHashHint:
+      "Hash of the static configuration (environment, config file, defaults). Equal on servers with equal settings (secrets: set / unset only)",
     jobs: "Background jobs",
     jobsDesc: "Periodic jobs. A manual run starts in the background.",
     name: "Name",
@@ -148,6 +154,16 @@ function InfoCard() {
             {formatNumber(d.detectors)}
           </span>,
         ],
+        ...(d.config_hash
+          ? ([
+              [
+                L.configHash,
+                <span key="h" title={L.configHashHint}>
+                  <Mono>{d.config_hash}</Mono>
+                </span>,
+              ],
+            ] as [string, React.ReactNode][])
+          : []),
       ]
     : [];
   return (

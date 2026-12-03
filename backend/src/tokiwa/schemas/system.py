@@ -241,3 +241,6 @@ class SystemInfo(BaseModel):
     # Audit #67: alerts waiting for a triage verdict and when the oldest was created.
     triage_backlog: int = 0
     triage_backlog_oldest: datetime | None = None
+    # #206: hash of the static configuration (config_diagnostics.config_fingerprint); equal on servers with equal
+    # settings. Secrets count only as set / unset.
+    config_hash: str | None = None
