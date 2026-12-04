@@ -145,7 +145,9 @@ tokiwa gate run --upstream http://127.0.0.1:3000 [--listen 0.0.0.0:8080] [--serv
 | `--policy-refresh` | 5 | ポリシー取得間隔（秒） |
 | `--batch-size` / `--flush-interval` | 100 / 1.0 | 送信のバッチ |
 | `--upstream-timeout` | 30 | 上流の読み書きタイムアウト（秒） |
-| `--max-queue` | 10000 | 送信待ちの上限（超えたら古いものから捨てる） |
+| `--max-queue` | 10000 | メモリ上の送信待ちの上限。半分を超えるとディスクへ退避し、上限を超えたら古いものから捨てる |
+| `--spool-max-mb` / `--spool-dir` | 256 / `<data_dir>/gate-spool-<sensor-id>` | 送信待ちのディスク退避の上限（MiB。0 でメモリのみ）と置き場所 |
+| `--inflight-report-seconds` | 15 | 応答が終わらない要求を、終わる前に 1 回だけ知らせるまでの秒数（0 で無効） |
 | `--preserve-host` / `--rewrite-host` | preserve | Host ヘッダをそのまま送るか、上流のものに書き換えるか |
 | `--access-log` | off | uvicorn のアクセスログ |
 | `--log-level` | 設定値 | ログレベル |

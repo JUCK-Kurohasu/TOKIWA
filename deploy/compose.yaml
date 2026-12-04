@@ -109,6 +109,9 @@ services:
       TOKIWA_DETECTION__CAMPAIGNS_ENABLED:
       TOKIWA_DETECTION__CAMPAIGN_PREFIX_V4:
       TOKIWA_DETECTION__CAMPAIGN_PREFIX_V6:
+      TOKIWA_DETECTION__PREFIX_ROTATION_ENABLED:
+      TOKIWA_DETECTION__PREFIX_ROTATION_WINDOW_SECONDS:
+      TOKIWA_DETECTION__PREFIX_ROTATION_MIN_ADDRESSES:
       TOKIWA_DETECTION__LLM_APP_PATHS:
       TOKIWA_DETECTION__SESSION_IDLE_TIMEOUT_SECONDS:
       TOKIWA_DETECTION__AI_AGENT_THRESHOLD:
@@ -220,6 +223,10 @@ services:
       TOKIWA_GATE__BODY_IDLE_TIMEOUT_SECONDS:
       TOKIWA_GATE__BODY_TOTAL_TIMEOUT_SECONDS:
       TOKIWA_GATE__MAX_REQUESTS_PER_CLIENT:
+      TOKIWA_GATE__INFLIGHT_REPORT_SECONDS:
+      TOKIWA_GATE__INFLIGHT_REPORT_MAX_PER_MINUTE:
+      TOKIWA_GATE__SPOOL_MAX_MB:
+      TOKIWA_GATE__SPOOL_DIR:
       TOKIWA_AGENT__SERVER_URL:
       TOKIWA_AGENT__SENSOR_ID:
       TOKIWA_AGENT__INTERVAL_SECONDS:
@@ -396,6 +403,10 @@ services:
       TOKIWA_GATE__BODY_IDLE_TIMEOUT_SECONDS:
       TOKIWA_GATE__BODY_TOTAL_TIMEOUT_SECONDS:
       TOKIWA_GATE__MAX_REQUESTS_PER_CLIENT:
+      TOKIWA_GATE__INFLIGHT_REPORT_SECONDS:
+      TOKIWA_GATE__INFLIGHT_REPORT_MAX_PER_MINUTE:
+      TOKIWA_GATE__SPOOL_MAX_MB:
+      TOKIWA_GATE__SPOOL_DIR:
       TOKIWA_LLM__REDACTION__ENABLED: # the gate masks captured headers / bodies with these
       TOKIWA_LLM__REDACTION__SENSITIVE_HEADERS:
       TOKIWA_LLM__REDACTION__MASK_EMAILS:
@@ -405,8 +416,10 @@ services:
     tmpfs:
       - /tmp
     volumes:
-      # Only the last fetched policy (audit #32): enforced at startup when the server cannot be reached, so a
+      # The last fetched policy (audit #32): enforced at startup when the server cannot be reached, so a
       # Gate restarted during a server outage keeps blocking. Mode 600; it holds decoy routes / canary snippets.
+      # Also the events that did not fit in memory while the server was away (audit #193, gate-spool-*/, up to
+      # TOKIWA_GATE__SPOOL_MAX_MB = 256 MiB; redacted events, mode 600).
       - gate-state:/data
     extra_hosts:
       - "host.docker.internal:host-gateway"

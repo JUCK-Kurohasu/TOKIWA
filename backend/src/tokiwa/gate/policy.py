@@ -72,6 +72,47 @@ def normalize_path(path: str) -> str:
 
 _NTFS_STREAM = re.compile(r"::\$[a-z_]*$")
 
+# Overlong UTF-8 spellings of an ASCII character (``%c0%af`` = "/", ``%c0%ae`` = ".", ``%e0%80%af``, ``%f0%80%80%af``):
+# a strict decoder rejects them, a few historical servers decode them (#213). Percent-encoded text only.
+_CONT = r"%([89ab][0-9a-f])"
+_OVERLONG = re.compile(
+    rf"%(c[01]){_CONT}|%(e0){_CONT}{_CONT}|%(f0){_CONT}{_CONT}{_CONT}",
+    re.IGNORECASE,
+)
+
+
+def _fold_one(m: re.Match[str]) -> str:
+    groups = [g for g in m.groups() if g is not None]
+    octets = [int(g, 16) for g in groups]
+    lead, rest = octets[0], octets[1:]
+    cp = lead & (0x1F if len(octets) == 2 else 0x0F if len(octets) == 3 else 0x07)
+    for b in rest:
+        cp = (cp << 6) | (b & 0x3F)
+    # Only an ASCII character spelled in a longer form is folded (that is what makes it overlong here); everything
+    # else is left for the ordinary decoder. Emitted as %XX so the later percent-decoding treats it like any escape.
+    return f"%{cp:02x}" if cp < 0x80 else m.group(0)
+
+
+def fold_overlong(text: str) -> str:
+    """Rewrite overlong UTF-8 percent-escapes of ASCII characters to their plain ``%XX`` form (#213).
+
+    ``text`` is percent-encoded (a raw request target, or a ``scope['path']`` that was encoded twice). Normal
+    requests contain no ``%c0`` / ``%c1`` / ``%e0`` / ``%f0`` and pay one ``in`` test plus a failed regex search.
+    """
+    if "%" not in text:
+        return text
+    return _OVERLONG.sub(_fold_one, text)
+
+
+def overlong_target(raw_path: bytes) -> str | None:
+    """``scope['path']`` as a lenient server would have decoded the raw target, or None when it has no overlong form.
+
+    uvicorn decodes ``%c0%af`` to two U+FFFD (the bytes are lost), so the raw target is the only place to see them.
+    """
+    text = raw_path.split(b"?", 1)[0].decode("latin-1")
+    folded = fold_overlong(text)
+    return unquote(folded) if folded != text else None
+
 
 def _segment_head(seg: str) -> str:
     """What a lenient server keeps of one segment: before a NUL (C string APIs) and before ``;`` (Tomcat/Jetty/
@@ -87,6 +128,9 @@ def match_key(path: str) -> str:
     real application -- and the 200-decoy vs 404-variant difference tells an agent which paths are traps:
 
     - a second percent-decoding (``%252e`` -> ``.``), ``\\`` as ``/`` (``%5c``, IIS / Windows);
+    - overlong UTF-8 spellings of ASCII (``%25c0%25af`` -> ``/``) folded before that decoding. The single-encoded
+      form (``%c0%af``) is already two U+FFFD in ``scope['path']``: :func:`overlong_target` re-reads it from the
+      raw target and :meth:`DecoyMatcher.match` tries that too;
     - per segment, everything from a NUL or ``;`` on is dropped (``/.env;x``, ``/x/..;/.env``, ``.php%3b.css``);
     - dot segments resolved (RFC 3986), then trailing dots / spaces and NTFS ``::$DATA`` streams dropped
       (``/.env.``, ``/.env%20``; after resolution so ``..`` is not turned into an empty segment);
@@ -94,7 +138,7 @@ def match_key(path: str) -> str:
 
     The request is still forwarded unchanged; only the decision "is this a decoy?" uses the key.
     """
-    s = unquote(path) if "%" in path else path
+    s = unquote(fold_overlong(path)) if "%" in path else path
     s = s.replace("\\", "/")
     s = normalize_path("/".join(_segment_head(seg) for seg in s.split("/")))
     segments = []
@@ -105,8 +149,12 @@ def match_key(path: str) -> str:
     return "/" + "/".join(segments)
 
 
-def path_anomalies(path: str) -> list[str]:
-    """Reasons ``path`` (``scope['path']``) only makes sense to a lenient server (event tag ``gate:path_anomaly``)."""
+def path_anomalies(path: str, raw_path: bytes | None = None) -> list[str]:
+    """Reasons ``path`` (``scope['path']``) only makes sense to a lenient server (event tag ``gate:path_anomaly``).
+
+    ``raw_path`` (the request target as sent) lets an overlong UTF-8 spelling (``%c0%af``) be named; ``path`` alone
+    only shows it as U+FFFD (``invalid_utf8``).
+    """
     found = []
     if "\x00" in path:
         found.append("nul")
@@ -116,8 +164,12 @@ def path_anomalies(path: str) -> list[str]:
         found.append("backslash")
     if "%" in path and unquote(path) != path:
         found.append("double_encoding")
-    if "�" in path:
-        found.append("invalid_utf8")  # e.g. overlong %c0%ae (not decoded as "." here)
+    if "\ufffd" in path:
+        found.append("invalid_utf8")  # e.g. a stray byte, or an overlong form (see overlong_utf8)
+    if ("%" in path and fold_overlong(path) != path) or (
+        raw_path is not None and "\ufffd" in path and overlong_target(raw_path) is not None
+    ):
+        found.append("overlong_utf8")  # %c0%af / %c0%ae & co: ASCII spelled in a longer form (#213)
     if any(seg != seg.rstrip(". ") and seg not in (".", "..") for seg in path.split("/")):
         found.append("trailing_dot_or_space")
     if "::$" in path:
@@ -156,10 +208,19 @@ class DecoyMatcher:
         ordered = tuple(sorted(prefixes.items(), key=lambda kv: len(kv[0]), reverse=True))
         return cls(exact=exact, prefixes=ordered), rejected
 
-    def match(self, path: str) -> DecoyRoute | None:
+    def match(self, path: str, raw_path: bytes | None = None) -> DecoyRoute | None:
+        """The decoy ``path`` (``scope['path']``) falls under. ``raw_path`` (the target as sent) is only read when
+        the path holds U+FFFD, to catch overlong UTF-8 spellings the ASGI server already turned into U+FFFD (#213)."""
         if not self.exact and not self.prefixes:
             return None
-        key = match_key(path)
+        hit = self._match_key(match_key(path))
+        if hit is None and raw_path is not None and "\ufffd" in path:
+            variant = overlong_target(raw_path)
+            if variant is not None:
+                hit = self._match_key(match_key(variant))
+        return hit
+
+    def _match_key(self, key: str) -> DecoyRoute | None:
         hit = self.exact.get(key)
         if hit is not None:
             return hit

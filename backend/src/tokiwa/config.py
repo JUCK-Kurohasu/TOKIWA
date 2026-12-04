@@ -233,6 +233,13 @@ class DetectionSettings(BaseModel):
     campaigns_enabled: bool = True
     campaign_prefix_v4: int = Field(default=24, ge=8, le=32)
     campaign_prefix_v6: int = Field(default=64, ge=32, le=128)
+    # Audit #201 (detector net.prefix_rotation): an IPv6 /64 (campaign_prefix_v6) from which this many *different* addresses
+    # reach the protected hosts within the window is rotating addresses, a sign of automation (one device normally uses one
+    # or a few). Counts addresses seen in the last window; a shared /64 (a campus or office LAN with many hosts, a hosting
+    # provider's customers) can legitimately reach it: raise the threshold or add an allowlist for that network.
+    prefix_rotation_enabled: bool = True
+    prefix_rotation_window_seconds: float = Field(default=600.0, ge=10.0, le=86_400.0)
+    prefix_rotation_min_addresses: int = Field(default=16, ge=2, le=100_000)
     # Paths of LLM-backed applications protected by TOKIWA (prompt-injection detection applies here).
     llm_app_paths: list[str] = Field(default_factory=lambda: ["/api/chat", "/v1/chat/completions", "/chat"])
     session_idle_timeout_seconds: int = 1800
@@ -454,6 +461,17 @@ class GateSettings(BaseModel):
     # event. Header-phase slowloris happens before the Gate sees a request: put nginx / a load balancer with a
     # header timeout in front (docs/wiki Sensors). 0 = no limit.
     max_requests_per_client: int = Field(default=64, ge=0)
+    # Audit #191: a request still running after this many seconds (tarpit delay excluded) is announced once, before it
+    # finishes, as a ``gate.health`` event (tag ``gate:in_progress``); at most this many announcements a minute (the
+    # rest are counted in /__tokiwa/health; 0 = no cap). The gate.http event still comes when the request ends. 0 s = off.
+    inflight_report_seconds: float = Field(default=15.0, ge=0)
+    inflight_report_max_per_minute: int = Field(default=30, ge=0)
+    # Audit #193: past half of --max-queue (events in memory) the oldest are moved to append-only files in this directory
+    # (created 0700, files 0600) and sent first once the server answers again. None = <server.data_dir>/gate-spool-<sensor_id>.
+    # Total size cap in MiB; beyond it the oldest segments are deleted and counted in the gate.health drop report.
+    # 0 = no spool (memory only, as before). A directory that cannot be written is a warning, not an error.
+    spool_max_mb: int = Field(default=256, ge=0, le=100_000)
+    spool_dir: Path | None = None
 
 
 class AgentSettings(BaseModel):

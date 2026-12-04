@@ -171,6 +171,10 @@ class Endpoint(BaseModel):
     geo_country: str | None = None
     asn: int | None = None
     asn_org: str | None = None
+    # Network prefix of ``ip`` (IPv4 /24, IPv6 /64 by default: ``detection.campaign_prefix_v4/v6``). Server-assigned by
+    # the ip_prefix enricher on ``source`` only (a sender-supplied value is discarded, like campaign_id): the key for
+    # actors that rotate addresses inside their prefix (#201).
+    ip_prefix: str | None = None
 
 
 class HostInfo(BaseModel):

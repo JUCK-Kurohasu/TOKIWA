@@ -51,6 +51,9 @@ def resolve_settings(
     policy_refresh: float | None = None,
     batch_size: int | None = None,
     flush_interval: float | None = None,
+    inflight_report_seconds: float | None = None,
+    spool_max_mb: int | None = None,
+    spool_dir: Path | None = None,
 ) -> GateSettings:
     update: dict[str, object] = {}
     if upstream:
@@ -78,6 +81,12 @@ def resolve_settings(
         update["batch_size"] = batch_size
     if flush_interval is not None:
         update["flush_interval_seconds"] = flush_interval
+    if inflight_report_seconds is not None:
+        update["inflight_report_seconds"] = max(0.0, inflight_report_seconds)
+    if spool_max_mb is not None:
+        update["spool_max_mb"] = max(0, spool_max_mb)
+    if spool_dir is not None:
+        update["spool_dir"] = spool_dir
     return base.model_copy(update=update)
 
 
@@ -100,8 +109,22 @@ def run(
     policy_refresh: float | None = typer.Option(None, help="Policy refresh interval (seconds)"),
     batch_size: int | None = typer.Option(None, help="Events per ingest batch"),
     flush_interval: float | None = typer.Option(None, help="Max seconds between ingest flushes"),
+    inflight_report_seconds: float | None = typer.Option(
+        None,
+        help="Announce a request still running after N seconds as a gate.health event (default 15, 0 = off)",
+    ),
     upstream_timeout: float = typer.Option(30.0, help="Upstream read/write timeout (seconds)"),
-    max_queue: int = typer.Option(10_000, help="Max buffered events before dropping the oldest"),
+    max_queue: int = typer.Option(
+        10_000,
+        help="Max events buffered in memory; past half of it the oldest go to the disk spool, past it they are dropped",
+    ),
+    spool_max_mb: int | None = typer.Option(
+        None,
+        help="Disk spool size cap in MiB for events waiting for the server (default 256, 0 = memory only)",
+    ),
+    spool_dir: Path | None = typer.Option(
+        None, help="Spool directory (default <server.data_dir>/gate-spool-<sensor-id>)"
+    ),
     preserve_host: bool = typer.Option(
         True,
         "--preserve-host/--rewrite-host",
@@ -142,6 +165,9 @@ def run(
         policy_refresh=policy_refresh,
         batch_size=batch_size,
         flush_interval=flush_interval,
+        inflight_report_seconds=inflight_report_seconds,
+        spool_max_mb=spool_max_mb,
+        spool_dir=spool_dir,
     )
     options = GateOptions(upstream_timeout=upstream_timeout, max_queue=max_queue, preserve_host=preserve_host)
     asgi_app = create_gate_app(gate_settings, options=options, redaction=s.llm.redaction)

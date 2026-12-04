@@ -38,13 +38,19 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | forward_client_headers | — | `[]` | 既定では除去する送信元 IP 系・ルーティング上書きヘッダ（§6）のうち、そのまま上流へ渡すもの。Gate の前段の信頼できるプロキシが付け、上流が読むものだけ（例: Cloudflare 配下で `["cf-connecting-ip"]`） |
 | tarpit_max_concurrent | — | 256 | tarpit で同時に保持する要求の上限（全体）。超えた要求は **429**（`gate:tarpit_overflow`）。0 で無制限 |
 | tarpit_max_per_client | — | 8 | 同じ送信元 IP から同時に保持する要求の上限。超えた要求は 429。0 で無制限 |
+| inflight_report_seconds | `--inflight-report-seconds` | 15 | 処理中のまま（tarpit で意図して止めた時間は除く）この秒数を超えた要求を、終了前に **1 回だけ** 「進行中」イベントとして送る（§3）。0 で無効 |
+| inflight_report_max_per_minute | — | 30 | 「進行中」イベントの 1 分あたりの上限（超えた分は送らず `/__tokiwa/health` の `inflight.suppressed` に数える）。0 で上限なし |
+| spool_max_mb | `--spool-max-mb` | 256 | 送信待ちのディスク退避（§4）の上限（MiB）。0 で退避しない（メモリのみ）。超えたら古い順に捨てて `gate.health` で報告 |
+| spool_dir | `--spool-dir` | `<server.data_dir>/gate-spool-<sensor_id>` | 退避先。ディレクトリは 0700、ファイルは 0600。Docker では `/data`（`gate-state` ボリューム） |
 
 `GateSettings` に無い運用ノブ（`GateOptions`、CLI のみ）: `--upstream-timeout`（30s, 接続 5s）、
-`--max-queue`（10000 件）、`--preserve-host/--rewrite-host`（既定は Caddy 同様にクライアントの Host を転送）、
+`--max-queue`（メモリ上の送信待ちの上限。10000 件。その半分を超えるとディスクへ退避、超えたら捨てる。§4）、`--preserve-host/--rewrite-host`（既定は Caddy 同様にクライアントの Host を転送）、
 `--access-log`、`--limit-concurrency`（uvicorn の同時接続・タスク上限。超えると 503。既定は無制限）。HTML 注入上限 2 MiB、デコイ時の本文読み取りタイムアウト 5s はコード定数。
 
 ヘルスチェック: `GET /__tokiwa/health` → `{"status":"ok"}`。ループバック/プライベート IP からは
-ポリシー版・シッパー統計・処理件数も返す（インターネットには内部情報を出さない）。プロキシもイベント化もしない。
+ポリシー版・シッパー統計・処理件数・**処理中の要求**（`inflight`: `count`=いま処理中の件数、`oldest_seconds`=最古の経過秒数（tarpit の
+意図した待ちは除く）、`reported` / `suppressed`=「進行中」イベントを送った / 上限で送らなかった累計）も返す（インターネットには内部情報を出さない）。
+プロキシもイベント化もしない。
 
 ## 2. リクエスト処理順
 
@@ -89,6 +95,14 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   転送路上の（圧縮された）サイズのまま。上流へは元の圧縮バイト列をそのまま送る
 - `status / response_size / response_content_type / duration_ms`（tarpit 込みのクライアント体感）/ `http_version`
 - `timestamp` = リクエスト到着時刻（AI リズム特徴量用）
+- **処理中イベント（#191）**: `gate.http` はレスポンスが完了してから作るので、完了しない要求（上流が詰まった・クライアントが接続を握り続ける）は
+  終わるまで見えなかった。`inflight_report_seconds`（既定 15 秒）を超えた要求は、完了前に 1 件だけ `gate.health`（CUSTOM）イベントを送る:
+  タグ `gate:health` + `gate:in_progress`（+ その時点の Gate のタグ）、label `health.inflight=1` / `health.inflight_age_seconds` /
+  `health.inflight_count`（そのときの処理中件数）/ `gate.request_id`。`http` は通常のイベントと同じ伏字を通した値（status なし、`duration_ms`=ここまでの経過）。
+  要求が終わったときの `gate.http` イベントにも同じ `gate.request_id` が付くので結び付けられる。**同じ要求は 1 回だけ**、全体は
+  `inflight_report_max_per_minute`（既定 30）まで。`gate.health` を使うのは、dataset を縛ったトークンでも受け付けられ（`ingest.ALWAYS_ALLOWED_DATASETS`）、
+  Web 検知器（HTTP イベントだけを見る）が同じ要求を二重に数えないため。tarpit で意図して止めている要求は対象外（止めた時間を引く）。
+  要求ごとのコストは辞書への追加と削除だけで、監視は 1 秒ごと 1 つのタスク（古い順に走査し、しきい値未満の要求で止まる）。
 - tags: `gate:blocked|rate_limited|tarpit|decoy|decoy_generic|deceive|html_injected|inject_skipped|upstream_error|client_disconnect|websocket_unsupported|body_timeout`、
   `gate:headers_truncated`（64 名を超えた・連結を打ち切った。label `gate.header_count`=受信したヘッダ行数, `gate.headers_dropped`, `gate.headers_clipped`）、
   `gate:duplicate_header`（Host・Content-Length・User-Agent・`Sec-Fetch-*` などリストでないヘッダが 2 回以上。label `gate.duplicate_headers`）、
@@ -115,7 +129,35 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
 - `submit()` は O(1) 同期。ネットワーク I/O はバックグラウンドタスク。応答送信後にイベントを作るのでレイテンシに乗らない。
 - フルバッチ（`batch_size`）は即送信、端数は最長 `flush_interval_seconds` 待つ（小さな POST の乱発 = サーバー DB の
   トランザクション乱発を防ぐ）。
-- キュー上限（既定 10000）を超えたら **古いものから捨て**、`dropped_overflow` に計上（1 回目と 1000 件ごとに WARN）。
+- キュー上限（既定 10000）を超えたら **古いものから捨て**（普通のページ閲覧が先、監査 #55）、`dropped_overflow` に計上
+  （1 回目と 1000 件ごとに WARN）。捨てた件数は次に届く送信で `gate.health` として報告し、検知 `sensor.events_dropped` が出る。
+- **ディスク退避（#193）**: メモリ上の送信待ちが `--max-queue` の **半分** を超えると、バックグラウンドのタスクが **4 分の 1 になるまで**
+  古いもの（普通のページ閲覧が先）を追記ファイルへ移す（`spool-<連番>.jsonl`。1 MiB ごとに切り替え。`submit()` はリクエスト経路なので
+  ディスクには書かない。メモリが `--max-queue` を超えたぶんは従来どおり捨てる＝退避が追いつかない洪水に対する最後の歯止め）。
+  サーバーが戻ったら **ディスクを古い順に先に送り**、その後メモリ。各行は伏字済みのイベント 1 件（`P\t` = 普通のページ閲覧 / `N\t` = それ以外 + JSON）で、
+  新たに書き足す情報はない。
+  - **クラッシュで壊れない**: 行単位の追記（チャンクごとに `fsync`）。クラッシュで最後の行が欠けても、パースできない行は読み飛ばして
+    数え（`spool_corrupt`）、`gate.health` の破棄件数に足す（普通のページ閲覧かどうか分からないので「それ以外」として数える）。再起動後は
+    前回の残りに追記せず新しいファイルを開く。送信は **at-least-once**（読み取り位置はメモリだけなので、クラッシュ後は 1 つのファイルのうち
+    送信済みだった部分がもう一度送られうる。イベント ID は保たれる）。
+  - **サイズ上限**: `spool_max_mb`（既定 256 MiB）を超えたら古いファイルから消し、消した件数を `dropped_overflow` / `dropped_notable` に足す
+    ＝既存の破棄報告（`gate.health` / `sensor.events_dropped`）に乗る。
+  - **書けない環境**: ディレクトリが作れない・書けないときは警告して **メモリのみ** で動く。運用中に書き込みが失敗（ディスクフル等）したときも
+    警告し、イベントはメモリに戻して 60 秒は退避を試みない（`spool_errors`）。
+  - 終了時は最大 5 秒で flush し、送れなかったメモリ上の分もディスクへ退避して次回起動で送る。
+  - 状態: `/__tokiwa/health` の `shipper` に `spool_enabled / spooled / spool_bytes / spilled_total / spool_corrupt / spool_errors`。
+  - **サーバーが止まっていてよい時間の目安**: 溜められる件数 ≈ `max_queue` + `spool_max_mb` × 1 MiB ÷ 平均イベントサイズ。
+    ヘッダ 8 本ほどの GET で 1 イベントあたり約 1.1〜1.2 KB（このリポジトリの `EventBuilder` で実測。ボディ捕捉（既定 4096 バイト）や
+    ヘッダが多いと数 KB）なので、既定の 256 MiB で **約 20 万件**（POST ボディが大きければ 5 万件前後）。1 要求 = 1 イベント
+    （デコイは +1）として、停止してよい時間 ≈ 溜められる件数 ÷ 毎秒の要求数:
+    | 要求 / 秒 | メモリのみ（10000 件） | 既定のディスク退避（約 23 万件） |
+    |---|---|---|
+    | 10 | 約 17 分 | 約 6 時間 |
+    | 50 | 約 3 分 | 約 77 分 |
+    | 650（監査での Gate 単体の実測上限） | 約 15 秒（監査 L06-05 の計測） | 約 6 分 |
+    上限（`--max-queue` と `--spool-max-mb`）を超える停止は、古い順に失われ、復旧後の報告で件数が分かる。サーバー側の保守・再起動
+    （数分）は余裕で吸収できるが、**長時間の停止にはサーバーの冗長化が要る**。ディスクに空きがあることと、退避先の権限
+    （同じホストの他ユーザーに読ませない）を確認すること。数値は計算上の目安で、実測は環境による（TODO(verify): 本番相当の負荷での実測）。
 - 一時障害（接続失敗・5xx・408・429）→ バッチをキュー先頭に戻し指数バックオフ（最大 30 s）。
   恒久エラー（401 以外の 4xx: スコープ不足 403・スキーマ不一致 422）→ バッチ破棄 + ERROR（`dropped_rejected`）。
 - サーバー停止中もプロキシは止まらない。終了時は最大 5 s で残りを flush。
@@ -145,8 +187,32 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   `config.php%3b.css`）、ドットセグメント解決の後に末尾のドット・空白と NTFS の `::$DATA` を除去、**大文字小文字を区別しない**、
   末尾 `/` の有無を区別しない（`/admin/*` は `/admin` にも一致）。上流へ送る要求ターゲットは従来どおり生のまま。
   照合キーがルート（`/`）になる完全一致ルート（`/;x` など）も拒否する。`;`・NUL・`\`・二重エンコード・不正な UTF-8・末尾ドット・
-  `::$` を含むパスはタグ `gate:path_anomaly`（label `gate.path_anomaly` に理由）。overlong UTF-8（`%c0%ae`）は `.` として扱わない
-  （`invalid_utf8` の印だけ）。サーバー側の検証・保存（`normalize_path`、docs/deception.md）は大文字小文字を保つ。
+  `::$` を含むパスはタグ `gate:path_anomaly`（label `gate.path_anomaly` に理由）。サーバー側の検証・保存
+  （`normalize_path`、docs/deception.md）は大文字小文字を保つ。
+  **overlong UTF-8**（ASCII 文字を長い形で綴ったもの。`%c0%af`=`/`、`%c0%ae`=`.`、`%c1%9c`=`\`、`%e0%80%af`、`%f0%80%80%af`、`%c0%80`=NUL。
+  厳密な UTF-8 デコーダは拒否するが、古い一部のサーバーは解釈するとされる）は、**照合キーに反映する**（#213）。uvicorn は
+  `scope['path']` を `urllib.parse.unquote`（不正な UTF-8 は U+FFFD に置換）で作る（uvicorn 0.54 の `protocols/http/h11_impl.py` と `httptools_impl.py`
+  のコードで確認。他の版は未確認 TODO(verify)）ので `%c0%af` は U+FFFD 2 文字になって元のバイトを失い、`scope['raw_path']`（送られたままのターゲット）から
+  再構成して、通常の照合に外れたときだけもう一度照合する（U+FFFD を含まない通常の要求は追加コストなし）。二重エンコード
+  （`%25c0%25af`）は `scope['path']` に `%c0%af` のまま届くので、`match_key` の 2 回目のデコードの前に畳む。畳むのは ASCII（U+0000〜U+007F）の
+  overlong 形だけで、正規の UTF-8（`%e3%81%82` など）・途中で切れた列・ASCII 以外の overlong は変えない。畳んだ結果が `%` になるもの
+  （`%c0%a5`）は `%25` として扱い、もう一度デコードされない。該当すると `gate:path_anomaly` の理由に `overlong_utf8` が付く
+  （従来の `invalid_utf8` も併記）。上流へは生のターゲットを送るのは変わらない。
+  `%c0%9v` のような 16 進でない綴り（IIS 4/5 の古い挙動として知られる形）は対象外（TODO(verify): 現行の版で意味を持つか）。
+
+  **上流タイプ別の正規化プロファイル**（#213）。照合キーは下表の**和集合**を常に適用する（設定にしない）。理由: デコイは実在しない
+  ファイルなので、「どこかの上流が同じ物とみなす変形」を余計にデコイへ当てても失うものがなく、上流タイプを絞ると
+  そのタイプ以外の迂回口を再び開くだけだから。誤設定のリスクも増える。
+  | 正規化 | generic（nginx / Apache / Node 等） | tomcat 系（Tomcat / Jetty / Spring） | iis 系（IIS / Windows） |
+  |---|---|---|---|
+  | 2 回目のパーセントデコード（`%252e`） | 多重デコードするアプリ・プロキシ構成が背後にある場合 | 同左 | 同左 |
+  | `;` 以降のパスパラメータ除去（`..;/`） | — | **適用**（`;jsessionid=`、`..;/`） | — |
+  | `\` を `/` として扱う | — | — | **適用** |
+  | 末尾のドット・空白、`::$DATA` の除去 | — | — | **適用**（Windows のファイル名規則） |
+  | 大文字小文字を区別しない | — | — | **適用**（NTFS 既定） |
+  | NUL 以降の切り捨て | 古い C 系 API 経由の構成 | 古い Java の `File` | — |
+  | overlong UTF-8 のデコード | 通常は拒否（TODO(verify): 版ごと） | 古い版で報告あり（TODO(verify): 版・設定 `URIEncoding`） | 古い版で報告あり（TODO(verify): 版） |
+  上の表の「適用」「報告あり」は設計上の想定であり、各製品・版での挙動は未確認（TODO(verify)）。確認できた版だけを表に書き足すこと。
 - デコイヘッダ: hop-by-hop・Content-Length/Type/Encoding・Date・CR/LF を含むものは除外。
 
 ## 6. プロキシの挙動

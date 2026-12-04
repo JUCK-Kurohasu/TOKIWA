@@ -489,7 +489,7 @@ async def test_lifespan_fetches_policy_and_flushes_on_shutdown(
     app, gate = await make_gate(fetch_policy=False, flush_interval_seconds=60)
     async with app.router.lifespan_context(app):
         assert gate.policy.current.version == "v1"
-        assert len(gate._tasks) == 2
+        assert {t.get_name() for t in gate._tasks} >= {"tokiwa-gate-policy", "tokiwa-gate-shipper"}
         async with client_for(app) as c:
             await c.get("/")
         assert fake_server.events == []  # batched, not yet flushed

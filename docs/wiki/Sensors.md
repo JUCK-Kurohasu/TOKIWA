@@ -87,7 +87,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | max_requests_per_client | — | 64 | 同じ送信元 IP の処理中リクエスト数の上限。超えると即 429（タグ `gate:conn_limit`。0 で無制限）。**LB の背後で `trust_forwarded_for` を使わないと全利用者が LB の 1 アドレスに見え、サイト全体で 64 件になる** |
 | persist_policy / policy_cache_file / policy_cache_max_age_hours | — | true / `<server.data_dir>/gate-policy-<sensor_id>.json` / 168 | 取得したポリシーを保存し、起動時にサーバーへ繋がらなくても強制する（古すぎる保存は使わない。0 で無制限） |
 
-CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue`（送信待ちイベントの上限 10,000 件）、
+CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue`（メモリ上の送信待ちイベントの上限 10,000 件）、`--spool-max-mb`（ディスク退避の上限。既定 256 MiB）、
 `--preserve-host / --rewrite-host`、`--access-log`、`--limit-concurrency`（同時接続の上限。超えると 503。既定は無制限）。
 
 ### 知っておくべき挙動
@@ -98,7 +98,7 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   `X-Rewrite-URL` は **上流へ渡しません**。代わりに Gate が `X-Real-IP` と `Forwarded` に自分が判定した送信元 IP を付けます。
   Cloudflare などの前段が付けるヘッダを上流が読む場合は、`forward_client_headers` に列挙してください（例: `["cf-connecting-ip"]`）。
   クライアントが送っていない `User-Agent` などを Gate が補うこともありません。
-- デコイの照合は大文字小文字・末尾の `/` や `.`・`;` 以降・`%5c`（`\`）・二重エンコードの違いを同じパスとみなします
+- デコイの照合は大文字小文字・末尾の `/` や `.`・`;` 以降・`%5c`（`\`）・二重エンコード・overlong UTF-8（`%c0%af` を `/` として綴ったもの）の違いを同じパスとみなします
   （`/.ENV` や `/.env;x` も `/.env` のデコイに当たります）。こうした変形を含むパスにはタグ `gate:path_anomaly` が付きます。
 - Gate 自身が返す応答（遮断の 403、デコイ、上流障害の 502/504 など）には `Cache-Control: no-store` を付けます。Gate の前に CDN を
   置く場合は、CDN が 404 などを強制的にキャッシュする設定になっていないか確認してください。
@@ -117,8 +117,16 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   タイムアウトを持つ nginx やロードバランサを前に置いてください。
 - **再起動時のポリシー**: 最後に取得したポリシー（遮断・デコイ・カナリア）をファイルに保存し、起動直後にサーバーへ繋がらなくても
   それを強制します。期限の過ぎた項目は外します。Docker では `/data` にボリュームが要ります（`deploy/compose.yaml` の `gate-state`）。
-- **イベントの破棄**: サーバー停止中に送信待ちがあふれると、まず普通のページ閲覧（GET/HEAD・2xx/3xx・クエリなし・タグなし）から捨てます。
-  捨てた件数は次にサーバーへ届く送信で `gate.health` イベントとして報告し、検知 `sensor.events_dropped` が出ます。
+- **サーバーが止まっている間のイベント**: 送信待ちがメモリ上の `--max-queue`（10,000 件）の半分を超えると、古いものから **ディスクの追記ファイル**
+  （既定は `<data_dir>/gate-spool-<sensor-id>`、権限 600。上限 `--spool-max-mb` = 256 MiB）へ移し、サーバーが戻ったら **古い順に** 送ります
+  （Gate を再起動しても残りは送られます）。書き込めない環境では警告を出してメモリだけで動きます。
+- **イベントの破棄**: ディスクの上限（またはメモリの上限）もあふれると、まず普通のページ閲覧（GET/HEAD・2xx/3xx・クエリなし・タグなし）から、
+  次に古いものから捨てます。捨てた件数は次にサーバーへ届く送信で `gate.health` イベントとして報告し、検知 `sensor.events_dropped` が出ます。
+  読み取れなかった行（クラッシュで欠けたものなど）も同じ報告に含まれます。
+- **サーバーが止まっていてよい時間の目安**: 溜められる件数は「メモリ 10,000 件 + ディスク 256 MiB ÷ 1 イベント約 1.2 KB（約 20 万件）」。
+  1 秒に 10 件の要求なら約 6 時間、50 件なら約 77 分、監査で測った Gate 単体の上限（650 件）でも約 6 分です。メモリだけ（`--spool-max-mb 0`）なら
+  10,000 件ぶん（50 件/秒で約 3 分）です。サーバーの保守・再起動は吸収できますが、長時間の停止には冗長化が要ります。
+  ディスクに空きがあることと、退避先を他のユーザーに読ませないことを確認してください（数値は計算上の目安）。
 - **隠された攻撃の形**: Gate がマスクや長さの上限で隠した値（Cookie・`X-Api-Key` の中身、上限を超えた部分、取り込み範囲より後ろの本文）に
   SQLi・XSS・コマンド注入などの形があれば、値は送らずに種類だけをラベル `gate.hidden_signals`（例 `sqli@header:cookie`）とタグ
   `gate:hidden_signals` で伝え、検知 `web.masked_payload`（medium）が出ます。`gate` スコープの無いトークンから来たラベルは無視します。
@@ -128,6 +136,12 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   制限・`max_requests_per_client`・tarpit の枠は、IPv6 では /64 ごとに数えます。
 - **fail-static**: ポリシーが取れないときは最後のポリシーを維持します（サーバーを落として遮断を外させる、という抜け道を作らないため）。ただし各遮断の期限（TTL）は Gate 側でも守り、期限を過ぎたものは外します。
 - ヘルスチェック: `GET /__tokiwa/health` → `{"status":"ok"}`。ローカル／プライベート IP からは送信統計なども返します。
+  その中の `inflight` は **いま処理中の要求の数（`count`）と最も古い要求の経過秒数（`oldest_seconds`）** です。`oldest_seconds` が
+  大きいまま減らないときは、上流が詰まっているか、遅い接続を握られています。
+- 応答が終わらないままの要求は、終わるのを待たずに知らせます。`inflight_report_seconds`（既定 15 秒。0 で無効）を超えた要求を
+  **1 件につき 1 回だけ**、`gate.health`（タグ `gate:in_progress`）のイベントとして送ります（1 分あたり最大 `inflight_report_max_per_minute` = 30 件。
+  超えた分は数だけ health に残ります）。要求が終わると通常の `gate.http` イベントも届き、同じ `gate.request_id` で結び付けられます。
+  Cookie などの値は通常のイベントと同じく伏字です。tarpit で意図して止めている時間は数えません。
 - 未対応: WebSocket（501 を返します）、HTTP/2 の上流、gRPC。Gate は単一プロセス前提です。
 
 ## TOKIWA Agent（ホストセンサー・ログ転送）
