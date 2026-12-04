@@ -248,6 +248,16 @@ class WebDetectionSettings(BaseModel):
     host_allowed: list[str] = Field(default_factory=list)
     # web.dangerous_upload: extensions (without the dot) a web server may execute as code. ".pl" / ".py" / ".cgi" /
     # ".cer" are left out on purpose: legitimate uploads far more often than attacks.
+    # web.bola: object-ID enumeration (docs/detection/web.md). Distinct IDs one actor (campaign > session > address)
+    # walks through one route within the window. TODO(verify): thresholds are not measured on real traffic.
+    bola_window_seconds: float = Field(default=300.0, ge=1.0)
+    bola_min_ids: int = Field(default=30, ge=3, le=256)  # sequential numeric IDs (UUIDs: twice this)
+    bola_min_ids_mixed: int = Field(default=12, ge=3, le=256)  # IDs when 403/404 and 2xx answers are mixed
+    bola_denied_statuses: list[int] = Field(default_factory=lambda: [403, 404])
+    bola_exclude_path_regex: str = ""  # routes never counted (public catalogue crawls ...); case-insensitive
+    bola_max_tracked: int = Field(
+        default=4096, ge=16, le=1_000_000
+    )  # (actor, route) pairs kept in memory (LRU)
     upload_dangerous_extensions: list[str] = Field(
         default_factory=lambda: [
             "php", "php2", "php3", "php4", "php5", "php6", "php7", "php8", "pht", "phtm", "phtml", "phar", "phps",

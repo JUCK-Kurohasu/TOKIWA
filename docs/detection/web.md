@@ -160,6 +160,7 @@ OWASP API Top 10 の上位（BOLA・プロパティ認可・認証）は、イ�
 | `web.error_burst` | ディレクトリ総当たり・ワードリストスキャン | T1595.003, T1083 | medium | 60 秒窓で 4xx ≥ 30 件、4xx 比率 ≥ 0.6、異なるパス ≥ 15 |
 | `web.credential_stuffing` | ログイン総当たり / クレデンシャルスタッフィング / スプレー | T1110（+.001/.003/.004） | high/medium | ログイン系パス（正規表現）で 401/403 が 300 秒窓に ≥ 10 件。異なるユーザー名 ≥ 4 なら stuffing(high)、それ未満は password guessing(medium)。ユーザー名はハッシュのみ保持 |
 | `web.request_flood` | アプリ層 DoS・過剰クローラ | T1499.002 | medium（5 倍超で high） | 10 秒窓で 20 rps × 10 秒 = 200 件以上 |
+| `web.bola` | オブジェクト ID の連番列挙（OWASP API1 BOLA / IDOR。`/api/orders/1000..1059`、403 と 200 の混在）（#50） | T1190, T1087 | medium / high | 同じ**主体**が同じ**ルート**で `bola_window_seconds`（300 秒、イベント時刻）内に見た異なる ID の数。`bola.enumeration_mixed`(medium 0.65: ID ≥ 12 で `bola_denied_statuses`（403・404）が ≥ 3 かつ 2xx が ≥ 2), `bola.enumeration_sequential`(medium 0.55: 数値 ID ≥ `bola_min_ids`（30）で 7 割以上が直前の ID から 5 以内 = カウンタを歩いている。UUID 等は 2 倍の 60), **high 0.8**: 連番で ID ≥ 30 かつ 403/404 が ≥ 5。同じ（主体, ルート）は水準が上がるか 1 窓たつまで再発報しない。ルート = 数値・UUID・16 進 16 文字以上のセグメントを `{n}` / `{id}` にしたパス（`path_key` は 3 セグメントで切れて ID を失うので別に作る。最大 10 セグメント）+ メソッド + ID らしいクエリ（`?id=` `?order_id=`）。**主体 = キャンペーン（ADR-0008 C）→ セッション → 送信元 IP**（`web_api_common.actor_key`）。**ADR-0008 / アクター単位の方針（P7）の限界をそのまま受ける**: 同じ NAT・同じクライアント指紋は 1 主体になり（正規利用者が各自の注文を開くだけでも ID が並ぶ。連番条件としきい値がそれを抑える）、アドレスと指紋を毎回変える相手は束ねられない。アプリ側の利用者は見えない（Authorization・Cookie は伏字）。状態はメモリ上で、`bola_max_tracked`（4096 組、古い順に捨てる LRU）× 1 組 256 ID が上限、再起動で消える。誤検知: 公開カタログ・アーカイブのクロール（`/product/1..500`）・`/page/1..40` のページ送りは連番列挙と区別できない（`bola_exclude_path_regex` で除く）。窓より遅い列挙・順序がバラバラの列挙は見ない。**しきい値は実測ではない推定（`TODO(verify)`。評価データに BOLA の場面がまだ無い）** |
 
 発報後は送信元ごとに 1 窓分沈黙し（クールダウン）、継続中の攻撃はエンジンの fingerprint 重複排除で 1 アラートの
 `count` 増加として表れる。
@@ -187,6 +188,8 @@ OWASP API Top 10 の上位（BOLA・プロパティ認可・認証）は、イ�
 | `graphql_max_batch` / `graphql_max_aliases` | 20 / 15 | `web.graphql_abuse`: 配列 1 要求の操作数 / 1 操作内で同じフィールドへのエイリアス数。超えたら発報 |
 | `redirect_params` / `redirect_trusted_hosts` | next, redirect_to, returnUrl, continue, goto ... 24 種 / `[]` | `web.open_redirect` が見るパラメータ名（大小・`_` `-` 無視）と、リダイレクト先として許すホスト（要求の Host のほか。親ドメインで一致） |
 | `host_allowed` | `[]` | `web.host_header_poisoning`: このアプリが受けるホスト名（完全一致または親ドメイン。ポートは無視）。空 = 許可リストなし（Gate がクライアント由来と判断した `X-Forwarded-Host` の食い違いだけ検知） |
+| `bola_window_seconds` / `bola_min_ids` / `bola_min_ids_mixed` / `bola_denied_statuses` | 300 / 30 / 12 / [403, 404] | `web.bola`: 窓（秒）/ 連番列挙とみなす異なる ID の数 / 403・404 と 2xx が混ざるときの数 / 「拒否」とみなすステータス |
+| `bola_exclude_path_regex` / `bola_max_tracked` | `""` / 4096 | `web.bola`: 数えないルート（大小無視。公開カタログのクロール等。不正な正規表現は無視）/ メモリに持つ（主体, ルート）の上限（LRU） |
 | `upload_dangerous_extensions` | php 系・phtml・phar・jsp 系・asp/aspx 系・cfm・shtml など 27 種 | `web.dangerous_upload` がサーバー側スクリプトとみなす拡張子（ドットなし・小文字） |
 
 個別の検知器の有効/無効は `detection.disabled_detectors` または detectors API（sigma タスク）で切り替える。
