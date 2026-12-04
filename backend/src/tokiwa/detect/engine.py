@@ -95,6 +95,7 @@ class DetectionEngine:
         updated: list[Alert] = []
         escalated: set[str] = set()  # audit #74: merged alerts whose severity went up
         window = timedelta(seconds=self.settings.detection.dedup_window_seconds)
+        max_merge = self.settings.detection.dedup_max_merge_seconds  # audit #198: 0 = no limit
         now = utcnow()
         # False-positive feedback and allowlists (#166 / #173): "drop" = no alert, "quiet" = stored at info and
         # never published (no triage / notification / incident). Logic in tokiwa.detect.suppress.
@@ -106,15 +107,25 @@ class DetectionEngine:
             fp = d.fingerprint or f"{d.rule_id}|{d.source_ip or '-'}"
             if verdict == "quiet":  # never merge allowlisted and normal hits into one row
                 fp = f"{suppress.ALLOWLISTED_TAG}|{fp}"[:128]
-            row = (
-                await session.execute(
-                    select(AlertRow)
-                    .where(AlertRow.fingerprint == fp, AlertRow.last_seen >= now - window)
-                    .where(AlertRow.status.notin_([AlertStatus.RESOLVED, AlertStatus.FALSE_POSITIVE]))
-                    .order_by(AlertRow.last_seen.desc())
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
+            open_rows = (
+                select(AlertRow)
+                .where(AlertRow.fingerprint == fp, AlertRow.last_seen >= now - window)
+                .where(AlertRow.status.notin_([AlertStatus.RESOLVED, AlertStatus.FALSE_POSITIVE]))
+                .order_by(AlertRow.last_seen.desc())
+                .limit(1)
+            )
+            if max_merge:  # an alert older than the maximum merge period takes no more hits (audit #198)
+                row = (
+                    await session.execute(
+                        open_rows.where(AlertRow.first_seen >= now - timedelta(seconds=max_merge))
+                    )
+                ).scalar_one_or_none()
+                if row is None:
+                    expired = (await session.execute(open_rows)).scalar_one_or_none()
+                    if expired is not None:
+                        d.details["continues_alert"] = expired.id
+            else:
+                row = (await session.execute(open_rows)).scalar_one_or_none()
             if row is not None:
                 row.count += 1
                 row.last_seen = now

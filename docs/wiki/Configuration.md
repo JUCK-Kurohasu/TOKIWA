@@ -112,7 +112,9 @@ deception:
 |---|---|---|
 | `disabled_detectors` | `[]` | 無効にする検知器の ID |
 | `sigma_rule_dirs` | パッケージ位置から解決（ソースでは `<リポジトリ>/rules/sigma`、Docker イメージでは `/app/rules/sigma`） | Sigma ルールの置き場所。起動時の作業ディレクトリには依存しない。見つからないディレクトリは起動時に ERROR ログ。相対パスを指定した場合は作業ディレクトリ → `backend/` の順に探す |
-| `dedup_window_seconds` | 300 | 同じアラートをまとめる時間幅 |
+| `dedup_window_seconds` | 300 | 同じアラートをまとめる時間幅（最後のヒットからのスライディング窓） |
+| `dedup_max_merge_seconds` | 0 | 最初に見た時刻からこの秒数を超えたら、同じ指紋でも新しいアラートにする（0 = 上限なし）。新しいアラートは再トリアージ（LLM 1 回）・再通知される。目安は 86400 |
+| `web.fingerprint_split` | none | `severity` / `signature` にすると、Web 署名アラートを最も重いヒットの重大度 / 署名ごとに分ける（偵察と攻撃が別アラートになる。アラートが増える） |
 | `llm_app_paths` | `/api/chat`, `/v1/chat/completions`, `/chat` | プロンプトインジェクションの監視対象とする HTTP パス |
 | `session_idle_timeout_seconds` | 1800 | この時間アクセスがなければ別セッションとみなす |
 | `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | 同じ接頭辞・同じ宛先ホスト・同じ種類のクライアントのアクセスを 1 つのキャンペーンにまとめる（ADR-0008）。Web アラートの重複排除・インシデントの相関・対処提案の集約に使い、AI 判定には使わない |
