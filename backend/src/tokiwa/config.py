@@ -271,8 +271,9 @@ class WebDetectionSettings(BaseModel):
     bola_min_ids_mixed: int = Field(default=12, ge=3, le=256)  # IDs when 403/404 and 2xx answers are mixed
     bola_denied_statuses: list[int] = Field(default_factory=lambda: [403, 404])
     # Severity of an enumeration by a caller that sent no credential at all (Gate events only; never high). Public
-    # catalogues (crawlers walk /products/1..N): "info". The default "low" is visible but opens no incident. APIs that
-    # return personal data without a login (sequential invoice URLs, unauthenticated IDOR): "medium".
+    # catalogues (crawlers walk /products/1..N): "info" (stored, opens no incident). The default "low" proposes nothing
+    # but still opens an incident (correlate NEW_INCIDENT_MIN_SEVERITY = LOW). APIs that return personal data without a
+    # login (sequential invoice URLs, unauthenticated IDOR): "medium".
     bola_unauthenticated_severity: Literal["info", "low", "medium"] = "low"
     bola_exclude_path_regex: str = ""  # routes never counted (public catalogue crawls ...); case-insensitive
     bola_max_tracked: int = Field(
