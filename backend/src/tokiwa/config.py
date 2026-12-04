@@ -582,6 +582,15 @@ class GateSettings(BaseModel):
     # trusted proxy in front of the Gate sets and the upstream reads (e.g. ["cf-connecting-ip"] behind Cloudflare)
     # to pass them through unchanged. Case-insensitive.
     forward_client_headers: list[str] = Field(default_factory=list)
+    # Real files on the upstream that must never be served (a virtual patch, #213): a real /.env or /.git/ in the
+    # webroot. The Gate answers 404 itself for these paths and every spelling variant of them (the decoy matching's
+    # normalisation: case, backslash as slash, ;params, NTFS ::$DATA, trailing dot / space, percent / double /
+    # overlong UTF-8 encodings) and never forwards the request, for every method and every client (blocked,
+    # deceived and allow-listed ones too). Syntax as decoy paths: an exact path, or a prefix ending in *
+    # (["/.env", "/.git/*"]). Gate-local on purpose (not part of the server policy): it works before the first
+    # policy and while the server is unreachable. A catch-all ("/", "/*") is refused: warned about and ignored, and
+    # TOKIWA_STRICT_CONFIG=1 refuses to start. The Gate's 404 page can differ from the upstream's own (docs/gate.md §8).
+    protected_paths: list[str] = Field(default_factory=list)
     # Tarpit holds each matching request for up to 30 s. Requests beyond these many held at once (in total / per
     # client IP) get 429 instead of a slot, so a flood of fire-and-forget requests cannot pile up in the Gate. 0 = no cap.
     tarpit_max_concurrent: int = Field(default=256, ge=0)

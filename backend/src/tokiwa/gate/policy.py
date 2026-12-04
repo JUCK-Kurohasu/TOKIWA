@@ -27,7 +27,7 @@ import os
 import random
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -168,7 +168,7 @@ def match_key(path: str) -> str:
     - a second percent-decoding (``%252e`` -> ``.``), ``\\`` as ``/`` (``%5c``, IIS / Windows);
     - overlong UTF-8 spellings of ASCII (``%25c0%25af`` -> ``/``) folded before that decoding. The single-encoded
       form (``%c0%af``) is already two U+FFFD in ``scope['path']``: :func:`overlong_target` re-reads it from the
-      raw target and :meth:`DecoyMatcher.match` tries that too;
+      raw target and :meth:`DecoyMatcher.match` (and :meth:`ProtectedPaths.match`) tries that too;
     - per segment, everything from a NUL or ``;`` on is dropped (``/.env;x``, ``/x/..;/.env``, ``.php%3b.css``);
     - dot segments resolved (RFC 3986), then trailing dots / spaces and NTFS ``::$DATA`` streams dropped
       (``/.env.``, ``/.env%20``; after resolution so ``..`` is not turned into an empty segment);
@@ -215,6 +215,66 @@ def path_anomalies(path: str, raw_path: bytes | None = None) -> list[str]:
     return found
 
 
+def _compile_paths[T](
+    entries: Iterable[tuple[str, T]],
+) -> tuple[dict[str, T], tuple[tuple[str, T], ...], list[str]]:
+    """Exact / prefix tables for path entries (``/x`` or ``/x/*``), keyed by :func:`match_key`; plus the rejected ones.
+
+    Shared by the decoy routes of the policy and the Gate's own ``gate.protected_paths``: both must treat every
+    spelling variant of a path the same way, so there is exactly one place that decides what an entry means.
+    The first entry wins when two normalise to the same key; prefixes are ordered longest first.
+    """
+    exact: dict[str, T] = {}
+    prefixes: dict[str, T] = {}
+    rejected: list[str] = []
+    for path, value in entries:
+        raw = path.strip()
+        if raw.endswith("*"):
+            prefix = raw[:-1]
+            key = match_key(prefix)
+            if prefix.endswith("/") and key != "/":
+                key += "/"
+            # Guard: a catch-all ("*", "/*") would take over the protected site for every visitor.
+            if key in ("", "/"):
+                rejected.append(path)
+                continue
+            prefixes.setdefault(key, value)
+        else:
+            key = match_key(raw)
+            if key == "/":  # e.g. "/;x" or "/%2e": would answer the home page
+                rejected.append(path)
+                continue
+            exact.setdefault(key, value)
+    ordered = tuple(sorted(prefixes.items(), key=lambda kv: len(kv[0]), reverse=True))
+    return exact, ordered, rejected
+
+
+def _lookup_key[T](exact: dict[str, T], prefixes: tuple[tuple[str, T], ...], key: str) -> T | None:
+    hit = exact.get(key)
+    if hit is not None:
+        return hit
+    slashed = key + "/"  # "/admin" and "/admin/" are both under an "/admin/*" entry
+    for prefix, value in prefixes:
+        if slashed.startswith(prefix):
+            return value
+    return None
+
+
+def _lookup_path[T](
+    exact: dict[str, T], prefixes: tuple[tuple[str, T], ...], path: str, raw_path: bytes | None
+) -> T | None:
+    """The entry ``path`` (``scope['path']``) falls under. ``raw_path`` (the target as sent) is only read when the
+    path holds U+FFFD, to catch overlong UTF-8 spellings the ASGI server already turned into U+FFFD (#213)."""
+    if not exact and not prefixes:
+        return None
+    hit = _lookup_key(exact, prefixes, match_key(path))
+    if hit is None and raw_path is not None and "\ufffd" in path:
+        variant = overlong_target(raw_path)
+        if variant is not None:
+            hit = _lookup_key(exact, prefixes, match_key(variant))
+    return hit
+
+
 @dataclass(frozen=True, slots=True)
 class DecoyMatcher:
     exact: dict[str, DecoyRoute] = field(default_factory=dict)
@@ -222,51 +282,39 @@ class DecoyMatcher:
 
     @classmethod
     def build(cls, routes: list[DecoyRoute]) -> tuple[DecoyMatcher, list[str]]:
-        exact: dict[str, DecoyRoute] = {}
-        prefixes: dict[str, DecoyRoute] = {}
-        rejected: list[str] = []
-        for route in routes:
-            raw = route.path.strip()
-            if raw.endswith("*"):
-                prefix = raw[:-1]
-                key = match_key(prefix)
-                if prefix.endswith("/") and key != "/":
-                    key += "/"
-                # Guard: a catch-all decoy ("*", "/*") would replace the protected site for every visitor.
-                if key in ("", "/"):
-                    rejected.append(route.path)
-                    continue
-                prefixes.setdefault(key, route)
-            else:
-                key = match_key(raw)
-                if key == "/":  # e.g. "/;x" or "/%2e": would answer the home page with a decoy
-                    rejected.append(route.path)
-                    continue
-                exact.setdefault(key, route)
-        ordered = tuple(sorted(prefixes.items(), key=lambda kv: len(kv[0]), reverse=True))
-        return cls(exact=exact, prefixes=ordered), rejected
+        exact, prefixes, rejected = _compile_paths((route.path, route) for route in routes)
+        return cls(exact=exact, prefixes=prefixes), rejected
 
     def match(self, path: str, raw_path: bytes | None = None) -> DecoyRoute | None:
         """The decoy ``path`` (``scope['path']``) falls under. ``raw_path`` (the target as sent) is only read when
         the path holds U+FFFD, to catch overlong UTF-8 spellings the ASGI server already turned into U+FFFD (#213)."""
-        if not self.exact and not self.prefixes:
-            return None
-        hit = self._match_key(match_key(path))
-        if hit is None and raw_path is not None and "\ufffd" in path:
-            variant = overlong_target(raw_path)
-            if variant is not None:
-                hit = self._match_key(match_key(variant))
-        return hit
+        return _lookup_path(self.exact, self.prefixes, path, raw_path)
 
-    def _match_key(self, key: str) -> DecoyRoute | None:
-        hit = self.exact.get(key)
-        if hit is not None:
-            return hit
-        slashed = key + "/"  # "/admin" and "/admin/" are both under an "/admin/*" decoy
-        for prefix, route in self.prefixes:
-            if slashed.startswith(prefix):
-                return route
-        return None
+    def __len__(self) -> int:
+        return len(self.exact) + len(self.prefixes)
+
+
+@dataclass(frozen=True, slots=True)
+class ProtectedPaths:
+    """``gate.protected_paths``: real files on the upstream that must never be served (always 404, #213).
+
+    Same syntax and the same normalisation as decoy paths (:func:`match_key`, ``/x/*`` prefixes, the overlong UTF-8
+    spelling read from the raw target). Local to the Gate (not part of the server policy), so it works before the
+    first policy and while the server is down. The value of a match is the configured entry, for the event label.
+    """
+
+    exact: dict[str, str] = field(default_factory=dict)
+    prefixes: tuple[tuple[str, str], ...] = ()  # longest prefix first
+
+    @classmethod
+    def build(cls, entries: Iterable[str]) -> tuple[ProtectedPaths, list[str]]:
+        """Compile the entries; the second value lists the ones refused (they would match the whole site)."""
+        exact, prefixes, rejected = _compile_paths((e, e.strip()) for e in entries)
+        return cls(exact=exact, prefixes=prefixes), rejected
+
+    def match(self, path: str, raw_path: bytes | None = None) -> str | None:
+        """The configured entry ``path`` (``scope['path']``) falls under, or None."""
+        return _lookup_path(self.exact, self.prefixes, path, raw_path)
 
     def __len__(self) -> int:
         return len(self.exact) + len(self.prefixes)

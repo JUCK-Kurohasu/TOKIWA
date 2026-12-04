@@ -88,6 +88,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | trust_forwarded_for | `--trust-forwarded-for` | false | `X-Forwarded-For` から送信元 IP を決める（`trusted_proxies` の接続元からだけ。右から読み、信頼プロキシを飛ばす） |
 | max_request_headers | —（`TOKIWA_GATE__MAX_REQUEST_HEADERS`） | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431（0 で無効） |
 | forward_client_headers | —（`TOKIWA_GATE__FORWARD_CLIENT_HEADERS`） | `[]` | 既定では除去するヘッダ（下記）のうち、そのまま上流へ渡すもの |
+| protected_paths | —（`TOKIWA_GATE__PROTECTED_PATHS`） | `[]` | 上流に**実在する**が配ってはいけないファイル（本物の `/.env`・`/.git/` など）。完全一致のパスか `*` で終わる接頭辞（`["/.env", "/.git/*"]`）。一致する要求とその表記ゆれに Gate 自身が **404** を返し、上流へは転送しない。サーバーのポリシーとは無関係（サーバーに繋がらなくても効く）。`/` や `/*` のような全体に一致する項目は警告して無視（`TOKIWA_STRICT_CONFIG=1` なら起動拒否） |
 | tarpit_max_concurrent / tarpit_max_per_client | — | 256 / 8 | tarpit で同時に保持する要求の上限（全体 / 同じ IP）。超えた要求は 429（0 で無制限） |
 | trusted_proxies | —（`TOKIWA_GATE__TRUSTED_PROXIES`） | `[]` | `trust_forwarded_for` 時、`X-Forwarded-For` を読むのは接続元がここに含まれる場合だけ（IP / CIDR。例 `["10.0.0.0/8"]`）。空は従来動作（どの接続元も信頼）で起動時に警告、`TOKIWA_STRICT_CONFIG=1` なら起動拒否 |
 | body_idle_timeout_seconds / body_total_timeout_seconds | — | 15 / 120 | リクエストボディが途切れた時間 / 全体の上限。超えると 408 を返し上流接続を解放（タグ `gate:slow_body`。0 で無制限） |
@@ -107,6 +108,7 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   クライアントが送っていない `User-Agent` などを Gate が補うこともありません。
 - デコイの照合は大文字小文字・末尾の `/` や `.`・`;` 以降・`%5c`（`\`）・二重エンコード・overlong UTF-8（`%c0%af` を `/` として綴ったもの）の違いを同じパスとみなします
   （`/.ENV` や `/.env;x` も `/.env` のデコイに当たります）。こうした変形を含むパスにはタグ `gate:path_anomaly` が付きます。
+- **配ってはいけない実在ファイル**（本物の `/.env` や `/.git/`）は `protected_paths` に書くと、Gate が常に 404 を返し、上流へ転送しません。判定はデコイの照合と同じ正規化（上の変形すべて）で、遮断中・deceive 中の IP を含む全員・全メソッドが対象です（遮断中でも 403 ではなく 404。遮断より先に判定します）。同じパスがデコイにも載っていれば `protected_paths` が優先され、デコイは返しません。イベントは残り、status 404・タグ `gate:protected_path`・ラベル `gate.protected_path`（一致した項目）が付きます。**限界**: Gate の 404 ページは上流自身の 404 ページと違って見えることがあり、慎重な攻撃者はそれで特別なパスだと推測できます。可能なら上流側でもそのファイルを配らないようにしてください（`protected_paths` は配られてしまうのを防ぐ仮想パッチです）。
 - Gate 自身が返す応答（遮断の 403、デコイ、上流障害の 502/504 など）には `Cache-Control: no-store` を付けます。Gate の前に CDN を
   置く場合は、CDN が 404 などを強制的にキャッシュする設定になっていないか確認してください。
 - `Content-Encoding: gzip` / `deflate` の要求ボディは展開してから記録します（タグ `gate:req_encoded`。上流には圧縮したまま送ります）。
