@@ -2,7 +2,8 @@
 
 Every inspector has limits (characters per field, JSON leaves, multipart parts, headers). Items past a structural
 limit are still inspected by the signature detectors (folded into one overflow target), but text past
-``detection.web.max_inspect_chars`` - or past the sensor's body capture - is not. Normal traffic reaches those
+``detection.web.max_inspect_chars`` + ``inspect_tail_chars`` (the middle of a longer field) - or past the sensor's
+body capture - is not. Normal traffic reaches those
 limits too (uploads, bulk APIs), so reaching a limit alone is only recorded on the alerts
 (``details.inspection_truncated``). This detector fires when the request also *looks* like it was built to
 reach the limit:

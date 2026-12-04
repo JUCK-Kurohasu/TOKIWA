@@ -167,9 +167,18 @@ def test_build_view_form_multipart_and_fallbacks(make_http_event: Callable[..., 
 
 
 def test_inspection_length_cap(make_http_event: Callable[..., Event]) -> None:
-    view = build_view(make_http_event("/", query="q=" + "a" * 50_000), max_chars=1000)
+    """Every target is at most the head window; the last ``inspect_tail_chars`` come as one more target (#212)."""
+    cfg = WebDetectionSettings(max_inspect_chars=1000, inspect_tail_chars=200)
+    view = build_view(make_http_event("/", query="q=" + "a" * 50_000), max_chars=1000, cfg=cfg)
     assert view is not None
     assert all(len(t.raw) <= 1300 for t in view.targets)
+    assert sum(len(t.raw) for t in view.targets if t.location == QUERY) <= 1300 + 200 + 10
+    query_targets = [t for t in view.targets if t.location == QUERY]
+    assert [(t.param, len(t.raw)) for t in query_targets] == [
+        ("q", 1000),
+        (None, 200),
+    ]  # the tail starts mid-value
+    assert view.truncated == ("chars:query",)
 
 
 def test_get_view_caches_per_event(settings: Settings, make_http_event: Callable[..., Event]) -> None:

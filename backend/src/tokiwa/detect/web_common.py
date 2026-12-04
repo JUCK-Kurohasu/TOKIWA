@@ -179,8 +179,11 @@ MAX_FRAGMENT = 200
 # web.cmd_injection read "name<LF>id" as ";id"), so no signature treats two neighbouring items as one statement.
 OVERFLOW_SEP = "\x00"
 OVERFLOW_PARAM = "(overflow)"
+BODY_TAIL_PARAM = "(body tail)"
 JSON_KEYS_PARAM = "(json keys)"
 MAX_BASE64_TARGETS = 8  # decoded base64 parameter values per request (audit #89)
+# ``detection.web.inspect_tail_chars`` when no settings are given (single source: the config default).
+DEFAULT_TAIL_CHARS: int = WebDetectionSettings.model_fields["inspect_tail_chars"].default
 
 # Reasons recorded in ``HttpView.truncated`` when a limit was reached (audit #51). Items past a structural limit
 # are still inspected (folded into one overflow target); only text past ``max_inspect_chars`` is not.
@@ -190,8 +193,8 @@ TRUNC_MULTIPART_PARTS = "multipart_parts"
 TRUNC_PARAMS = "params"
 TRUNC_COOKIES = "cookies"
 TRUNC_HEADERS = "headers"
-TRUNC_CHARS = "chars"  # "chars:<location>" - a field longer than max_inspect_chars was cut
-TRUNC_BODY = "body_chars"  # the body was longer than max_inspect_chars (the rest is not inspected)
+TRUNC_CHARS = "chars"  # "chars:<location>" - the middle of a field longer than head + tail was not inspected
+TRUNC_BODY = "body_chars"  # the middle of a body longer than head + tail was not inspected
 # The sensor captured only a prefix of the body (request_body_size is larger than the captured text).
 TRUNC_SENSOR_BODY = "sensor_body"
 INSPECTION_TRUNCATED_TAG = "inspection-truncated"
@@ -214,6 +217,37 @@ def is_padding(text: str) -> bool:
         return False
     candidates = {text[0], text[n // 2], text[-1]} - {"\x00", "�"}
     return any(text.count(c) * 10 >= n * 9 for c in candidates)
+
+
+def clip_window(text: str, head: int, tail: int) -> tuple[str, str, int]:
+    """``(first_text, last_text, omitted)``: what of ``text`` is inspected and how many characters are not (audit #212).
+
+    Up to ``head + tail`` characters are inspected whole (``last_text`` is empty). A longer text keeps its first
+    ``head`` and its last ``tail`` characters, as two separate targets (never joined: any joiner would be read by
+    some signature, a NUL as ``traversal.null_byte``). Cutting only the end (as before #212) let ordinary prose in
+    front of a payload push it out of view; with the tail kept, padding in front no longer works. What stays hidden
+    is a payload sandwiched in the middle of a field longer than ``head + tail`` (the omitted count is recorded in
+    ``view.truncated``) or one that straddles the two cut points.
+
+    Why head + tail and not the whole text: the cost of the signature scan is linear in the inspected characters
+    (measured ~1 ms per KiB over all web detectors), and inspecting everything an event can carry (65,536
+    characters per field) cost 8-15x more per oversized field (docs/detection/web.md section 1.2).
+    ``tail`` = 0 inspects only the head.
+    """
+    n = len(text)
+    if n <= head + tail:
+        return text, "", 0
+    if tail <= 0:
+        return text[:head], "", n - head
+    return text[:head], text[-tail:], n - head - tail
+
+
+def _clipped_padding(text: str, head: int, tail: int) -> bool:
+    """True when the head or the omitted middle of a clipped text is padding (one character >= 90%)."""
+    n = len(text)
+    if n <= head + tail:
+        return False
+    return is_padding(text[:head]) or is_padding(text[head : n - tail])
 
 
 def is_padding_items(items: list[str]) -> bool:
@@ -410,7 +444,8 @@ def make_target(
 ) -> Target:
     """Build a target. With ``name`` the text is treated as ``name=value`` (both parts decoded separately).
 
-    ``notes`` collects ``chars:<location>`` when the text had to be cut to ``max_chars`` (audit #51).
+    ``notes`` collects ``chars:<location>`` when the text had to be cut to ``max_chars`` (audit #51). Only the head is
+    kept here; :meth:`_Build.target` adds the tail as a second target (audit #212).
     """
     if len(text) > max_chars:
         text = text[:max_chars]
@@ -436,6 +471,7 @@ class _Build:
     """Limits + the truncation notes of one :func:`build_view` call."""
 
     max_chars: int = 8192
+    tail_chars: int = DEFAULT_TAIL_CHARS
     rounds: int = MAX_DECODE_ROUNDS
     max_params: int = MAX_PARAMS
     max_headers: int = MAX_HEADERS
@@ -455,6 +491,7 @@ class _Build:
             return cls(max_chars=max_chars, notes=set())
         return cls(
             max_chars=max_chars,
+            tail_chars=cfg.inspect_tail_chars,
             rounds=cfg.max_decode_rounds,
             max_params=cfg.max_params,
             max_headers=cfg.max_headers,
@@ -489,10 +526,26 @@ class _Build:
         name: str | None = None,
         plus: bool = False,
     ) -> Target:
-        if len(text) > self.max_chars and is_padding(text[: self.max_chars]):
+        """The target for ``text`` (whole up to ``max_chars + tail_chars``); else its last ``tail_chars`` become a 2nd one."""
+        if _clipped_padding(text, self.max_chars, self.tail_chars):
             self.flag(f"{EVADE_PADDING}:{location}")
+        head, tail, omitted = clip_window(text, self.max_chars, self.tail_chars)
+        if tail:
+            self.derived.append(
+                make_target(
+                    location,
+                    tail,
+                    param=f"{param or ''}{TAIL_SUFFIX}",
+                    plus=plus,
+                    max_chars=self.max_chars,
+                    rounds=self.rounds,
+                    notes=self.notes,
+                )
+            )
+        if omitted:
+            self.note(f"{TRUNC_CHARS}:{location}")
         if location in _BASE64_LOCATIONS and self.base64_left > 0 and param not in _FOLDED_PARAMS:
-            plain = try_base64(text)
+            plain = try_base64(head)
             if plain is not None:
                 self.base64_left -= 1
                 label = f"{param or ''}{BASE64_SUFFIX}"
@@ -508,11 +561,13 @@ class _Build:
                 )
         return make_target(
             location,
-            text,
+            head,
             param=param,
             name=name,
             plus=plus,
-            max_chars=self.max_chars,
+            max_chars=max(
+                len(head), self.max_chars
+            ),  # an uncut text of up to head + tail characters is whole
             rounds=self.rounds,
             notes=self.notes,
         )
@@ -520,6 +575,7 @@ class _Build:
 
 # --- extra decodings (audit #89) -------------------------------------------------------------------------
 BASE64_SUFFIX = "(base64)"
+TAIL_SUFFIX = "(tail)"  # the last ``inspect_tail_chars`` of a field longer than the head window (audit #212)
 JOINED_SUFFIX = "(joined)"
 MAX_JOINED_TARGETS = 4
 _BASE64_LOCATIONS = frozenset({QUERY, BODY, COOKIE, HEADER_CUSTOM})
@@ -942,11 +998,14 @@ def build_view(
     if path_raw:
         targets.append(b.target(PATH, path_raw))
     if query_raw:
-        if len(query_raw) > max_chars:
+        if _clipped_padding(query_raw, max_chars, b.tail_chars):
+            b.flag(f"{EVADE_PADDING}:{QUERY}")
+        query_head, query_tail, omitted = clip_window(query_raw, max_chars, b.tail_chars)
+        if omitted:
             b.note(f"{TRUNC_CHARS}:{QUERY}")
-            if is_padding(query_raw[:max_chars]):
-                b.flag(f"{EVADE_PADDING}:{QUERY}")
-        targets.extend(_split_params(query_raw[:max_chars], QUERY, b, plus=True))
+        targets.extend(_split_params(query_head, QUERY, b, plus=True))
+        if query_tail:  # its first piece may start mid-parameter: inspected as it is
+            b.derived.extend(_split_params(query_tail, QUERY, b, plus=True))
 
     raw_content_type = http.content_type or headers.get("content-type") or ""
     content_type = raw_content_type.lower()
@@ -958,11 +1017,16 @@ def build_view(
                 b.flag(f"{EVADE_PADDING}:{TRUNC_SENSOR_BODY}")
         if "\x00" in body and "multipart/" not in content_type:
             body = utf16_text(body) or body
-        if len(body) > max_chars:
+        if _clipped_padding(body, max_chars, b.tail_chars):
+            b.flag(f"{EVADE_PADDING}:{BODY}")
+        body, body_tail, omitted = clip_window(body, max_chars, b.tail_chars)
+        if omitted:
             b.note(TRUNC_BODY)
-            body = body[:max_chars]
-            if is_padding(body):
-                b.flag(f"{EVADE_PADDING}:{BODY}")
+        if body_tail:
+            if "x-www-form-urlencoded" in content_type:
+                b.derived.extend(_split_params(body_tail, BODY, b, plus=True))
+            else:
+                b.derived.append(b.target(BODY, body_tail, param=BODY_TAIL_PARAM))
         parts = _parse_body(body, raw_content_type, b)  # multipart boundary is case-sensitive
         if parts is None:
             targets.append(b.target(BODY, body))

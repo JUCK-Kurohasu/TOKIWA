@@ -154,8 +154,15 @@ class LLMSettings(BaseModel):
 class WebDetectionSettings(BaseModel):
     """detect-web: knobs for ``tokiwa.detect.detectors.web_*`` (catalog: docs/detection/web.md)."""
 
-    # Per-field cap before decoding (ReDoS / CPU guard). Gate captures 4 KiB of body by default.
+    # Per-field inspection window before decoding (ReDoS / CPU guard): the first ``max_inspect_chars`` characters of
+    # every field (path, query, each header, the body, each parameter) plus its last ``inspect_tail_chars``; a field
+    # of up to the sum is inspected whole. The tail stops ordinary text in front of a payload from pushing it out of
+    # view (audit #212); only a payload sandwiched in the middle of a longer field is not inspected (the alert /
+    # the evasion signal records that). 0 = head only (the behaviour before #212). The Gate captures the same
+    # head + tail by default (gate.capture_field_chars / gate.capture_tail_chars, audit #185): keep those two
+    # >= these. Cost is linear in the inspected characters (docs/detection/web.md section 1.2).
     max_inspect_chars: int = 8192
+    inspect_tail_chars: int = Field(default=4096, ge=0, le=65536)
     # Structural limits of the request view (audit #51). Items past a limit are not dropped: they are inspected
     # together as one "(overflow)" target and the alert records ``inspection_truncated`` (docs/detection/web.md).
     max_params: int = Field(default=64, ge=2, le=4096)  # query / form parameters and cookies
