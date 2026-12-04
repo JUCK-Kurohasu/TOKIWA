@@ -48,6 +48,7 @@ from tokiwa.detect.context import DetectionContext
 from tokiwa.schemas.alerts import AlertCategory, AlertDraft
 from tokiwa.schemas.common import Severity
 from tokiwa.schemas.events import Event, EventKind
+from tokiwa.util import short_hash
 
 log = logging.getLogger(__name__)
 
@@ -963,6 +964,8 @@ class HttpView:
     truncated: tuple[str, ...] = ()
     # Evasion indicators (``EVADE_*`` reasons, sorted): padding in front of a limit, ambiguous framing.
     evasion: tuple[str, ...] = ()
+    # ``detection.web.fingerprint_split`` (audit #198): what the default alert fingerprint also contains.
+    fingerprint_split: str = "none"
 
     def entities(self, param: str | None = None) -> dict[str, str]:
         ents = {"path": clean_label(self.path, 200), "host": clean_label(self.host, 200)}
@@ -1074,6 +1077,7 @@ def build_view(
         targets=targets,
         truncated=tuple(sorted(b.notes or ())),
         evasion=tuple(sorted(b.flags)),
+        fingerprint_split=cfg.fingerprint_split if cfg is not None else "none",
     )
 
 
@@ -1231,6 +1235,22 @@ class WebSignatureDetector(Detector):
             return []
         return self.build_alert(event, view, self.scan(view))
 
+    def _fingerprint(self, actor: str, view: HttpView, severity: Severity, signature: str) -> str:
+        """``rule|actor|route``, plus the worst hit's severity or signature id with ``detection.web.fingerprint_split``.
+
+        The suffix only exists when asked for (the default fingerprint is unchanged) and is kept whole when the
+        key would not fit ``alerts.fingerprint`` (128 characters): the long part is hashed instead.
+        """
+        base = f"{self.id}|{actor}|{view.path_key}"
+        if view.fingerprint_split == "severity":
+            suffix = str(severity)
+        elif view.fingerprint_split == "signature":
+            suffix = signature
+        else:
+            return base
+        fp = f"{base}|{suffix}"
+        return fp if len(fp) <= 128 else f"{fp[:96]}|{short_hash(fp, 16)}"
+
     def build_alert(
         self,
         event: Event,
@@ -1274,6 +1294,8 @@ class WebSignatureDetector(Detector):
         # ADR-0008 C (#73): one row per campaign + route, so an actor rotating addresses inside its prefix grows one
         # alert's count instead of opening an alert (and a triage, a proposal) per address.
         actor = f"campaign:{event.campaign_id}" if event.campaign_id else (event.source_ip or "-")
+        if fingerprint is None:
+            fingerprint = self._fingerprint(actor, view, severity or top.sig.severity, top.sig.id)
         return [
             self.draft(
                 event,
@@ -1283,7 +1305,7 @@ class WebSignatureDetector(Detector):
                 confidence=round(confidence, 2),
                 entities=entities,
                 tags=list(dict.fromkeys(["web", self.family, *ids, *extra_tags])),
-                fingerprint=fingerprint or f"{self.id}|{actor}|{view.path_key}",
+                fingerprint=fingerprint,
                 details=details,
                 mitre=mitre,
             )

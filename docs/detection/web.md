@@ -117,6 +117,16 @@ Content-Type のパラメータを `;` 区切りの `name=value` として解析
   ID/UUID→`{id}`、`..` や記号を含むセグメント→`{x}`（連続は 1 つに）。ペイロード変種が同じアラートに畳まれる。
   例外: `web.sensitive_file_probe` は `rule|ip|署名ID`、`web.scanner_ua` は `rule|ip|ツール名`、
   `web.rare_method` は `rule|ip|メソッド`、レート系は `rule|ip`（credential は `|path_key` 付き）。
+- 重複排除の期間: 同じ `fingerprint` のヒットは、最後のヒットから `detection.dedup_window_seconds`（300 秒）以内なら同じアラートの
+  `count` に足される（スライディング窓。重大度が上がったときは `alert.escalated` で再トリアージ、#74）。窓は延び続けるので、
+  攻撃が続く限り 1 件のままになる。`detection.dedup_max_merge_seconds`（既定 0 = 上限なし）を設定すると、**最初に見た時刻
+  （`first_seen`）から** その秒数を超えたあとのヒットは新しいアラートになる（古いアラートの ID は新しい方の
+  `details.continues_alert`）。新しいアラートは新規としてトリアージ（LLM 1 回）・通知される。上限を過ぎてからの重大度の上昇は
+  `alert.escalated` ではなく新しいアラートの `alert.created` になる。目安は 86400（1 日）。キャンペーン単位の fingerprint でも同じ（#198）。
+- `detection.web.fingerprint_split`（既定 `none`）: `severity` / `signature` にすると既定の fingerprint の末尾に、いちばん重いヒットの
+  重大度 / 署名 ID が付く。偵察（probe）と攻撃（exploit）が別のアラートになる（それぞれ 1 回トリアージ・通知。`alert.escalated` は出ない）
+  代わりに、1 攻撃者あたりのアラートが増える。署名に probe / exploit / exfil の分類はまだ無い（`TODO`: 分類を足すなら `Signature` に
+  種別を持たせる）。明示的な `fingerprint` を渡す検知器（`web.sensitive_file_probe` など）には効かない。
 - `tags`: `web`, ファミリー名, ヒットした署名 ID（例 `sqli.union_select`）。CVE 系は `cve-2021-44228` 等。
 
 ## 2. 署名検知器

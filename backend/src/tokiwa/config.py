@@ -165,6 +165,13 @@ class WebDetectionSettings(BaseModel):
     # >= these. Cost is linear in the inspected characters (docs/detection/web.md section 1.2).
     max_inspect_chars: int = 8192
     inspect_tail_chars: int = Field(default=4096, ge=0, le=65536)
+    # Audit #198: what the default fingerprint of web signature alerts (``rule|source or campaign|route``) also
+    # contains. "none" (default) = nothing, as before: a probe that becomes an exploit on the same route is one
+    # alert that is re-triaged when its severity goes up (``alert.escalated``). "severity" adds the severity of the
+    # worst hit, "signature" the id of the worst signature: a probe and an exploit are then separate alerts (each
+    # triaged and notified once; no ``alert.escalated``), at the price of more alerts per attacker. There is no
+    # probe / exploit / exfil classification of signatures yet (TODO), so these two are the available splits.
+    fingerprint_split: Literal["none", "severity", "signature"] = "none"
     # Structural limits of the request view (audit #51). Items past a limit are not dropped: they are inspected
     # together as one "(overflow)" target and the alert records ``inspection_truncated`` (docs/detection/web.md).
     max_params: int = Field(default=64, ge=2, le=4096)  # query / form parameters and cookies
@@ -237,6 +244,13 @@ class DetectionSettings(BaseModel):
     # Absolute path resolved from the package location; see default_sigma_rule_dirs().
     sigma_rule_dirs: list[Path] = Field(default_factory=lambda: default_sigma_rule_dirs())
     dedup_window_seconds: int = 300
+    # Audit #198: the sliding window above keeps one alert growing for as long as hits keep arriving (an attacker
+    # that retries every few minutes is "one alert, count 5000" for weeks, with one triage and one notification). With
+    # a value here a hit more than this many seconds after the alert's ``first_seen`` opens a new alert (linked to the
+    # old one in ``details.continues_alert``), which is triaged and notified again: the cost is one more LLM triage
+    # and one more notification per attacker and period. 0 = no limit (the behaviour so far). 86400 (a day) is a
+    # sensible value for production; docs/detection/web.md section 5.
+    dedup_max_merge_seconds: int = Field(default=0, ge=0)
     # ADR-0008 C: an actor rotating addresses inside one prefix (IPv4 /24, IPv6 /64 by default) toward the same host
     # with the same kind of client is one campaign: web alerts dedupe per campaign instead of per address (#73).
     campaigns_enabled: bool = True
