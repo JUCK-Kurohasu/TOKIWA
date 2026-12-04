@@ -40,7 +40,7 @@ from starlette.routing import Mount, Route
 from tokiwa.config import ConfigError, GateSettings, RedactionSettings, get_settings, strict_config_enabled
 from tokiwa.gate.capture import BodyCapture, EventBuilder, Exchange, mime_type
 from tokiwa.gate.netmatch import IpTable, client_bucket_key, parse_ip, resolve_forwarded_client
-from tokiwa.gate.policy import TARPIT_MAX_MS, CompiledPolicy, PolicyManager, path_anomalies
+from tokiwa.gate.policy import TARPIT_MAX_MS, CompiledPolicy, PolicyManager, fold_overlong, path_anomalies
 from tokiwa.gate.proxy import (
     HOP_BY_HOP,
     HTTPX_FRAMING,
@@ -338,7 +338,7 @@ class Gate:
         ip = parse_ip(ex.client_ip)
         if policy.version is not None:
             ex.labels["gate.policy"] = policy.version
-        anomalies = path_anomalies(ex.path)
+        anomalies = path_anomalies(ex.path, _raw_target(scope))
         if (
             anomalies
         ):  # ;params, NUL, backslash, double encoding ...: only a lenient upstream resolves these (#54)
@@ -409,7 +409,7 @@ class Gate:
                 return
             receive = waited
 
-        decoy = policy.decoys.match(ex.path)
+        decoy = policy.decoys.match(ex.path, _raw_target(scope))
         override = _route_override_path(ex)
         if override is not None:
             # X-Original-URL & co. never reach the upstream (gate.proxy strips them), but asking for a decoy
@@ -883,6 +883,12 @@ async def _raw_chunks(response: httpx.Response) -> AsyncIterator[bytes]:
         yield chunk
 
 
+def _raw_target(scope: Scope) -> bytes | None:
+    """The request target as sent (``scope['raw_path']``) when the ASGI server provides it (overlong UTF-8, #213)."""
+    raw = scope.get("raw_path")
+    return raw if isinstance(raw, bytes) else None
+
+
 def _is_websocket_upgrade(ex: Exchange) -> bool:
     upgrade = (ex.header("upgrade") or "").lower()
     return "websocket" in upgrade
@@ -900,7 +906,7 @@ def _route_override_path(ex: Exchange) -> str | None:
                 value = urlsplit(value).path
             except ValueError:
                 value = ""
-        return unquote(value.split("?", 1)[0].split("#", 1)[0]) or "/"
+        return unquote(fold_overlong(value.split("?", 1)[0].split("#", 1)[0])) or "/"
     return None
 
 
