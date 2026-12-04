@@ -43,7 +43,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | trust_forwarded_for | `--trust-forwarded-for` | false | 信頼できる LB の背後でのみ |
 | max_request_headers | — | 100 | ヘッダ行がこれを超える要求は上流へ転送せず **431**（`gate:too_many_headers`）。0 で無効。Apache の `LimitRequestFields` と同じ既定 |
 | forward_client_headers | — | `[]` | 既定では除去する送信元 IP 系・ルーティング上書きヘッダ（§6）のうち、そのまま上流へ渡すもの。Gate の前段の信頼できるプロキシが付け、上流が読むものだけ（例: Cloudflare 配下で `["cf-connecting-ip"]`） |
-| protected_paths | — | `[]` | 上流に**実在する**が配ってはいけないファイル（Webroot の本物の `/.env`・`/.git/` など）。完全一致のパス、または `*` で終わる接頭辞（`["/.env", "/.git/*"]`。書式はデコイのパスと同じ）。一致する要求と**その表記ゆれすべて**に Gate 自身が **404** を返し、上流へは転送しない（仮想パッチ。§2 の 2）。環境変数は `TOKIWA_GATE__PROTECTED_PATHS`（JSON リスト）。サーバーのポリシーとは**無関係**（Gate のローカル設定）なので、最初のポリシーを取る前も、サーバーに繋がらない間も効く。全体に一致してしまう項目（`/`・`/*`・`/;x` など、キーが `/` になるもの）は警告して無視し、`TOKIWA_STRICT_CONFIG=1` なら起動拒否。無視した項目は `/__tokiwa/health`（運用者向け）の `degraded` に `protected_paths_rejected` として出る |
+| protected_paths | — | `[]` | 上流に**実在する**が配ってはいけないファイル（Webroot の本物の `/.env`・`/.git/` など）。完全一致のパス、または `*` で終わる接頭辞（`["/.env", "/.git/*"]`。書式はデコイのパスと同じ）。一致する要求と**その表記ゆれすべて**に Gate 自身が **404** を返し、上流へは転送しない（仮想パッチ。§2 の 6）。環境変数は `TOKIWA_GATE__PROTECTED_PATHS`（JSON リスト）。サーバーのポリシーとは**無関係**（Gate のローカル設定）なので、最初のポリシーを取る前も、サーバーに繋がらない間も効く。全体に一致してしまう項目（`/`・`/*`・`/;x` など、キーが `/` になるもの）は警告して無視し、`TOKIWA_STRICT_CONFIG=1` なら起動拒否。無視した項目は `/__tokiwa/health`（運用者向け）の `degraded` に `protected_paths_rejected` として出る |
 | tarpit_max_concurrent | — | 256 | tarpit で同時に保持する要求の上限（全体）。超えた要求は **429**（`gate:tarpit_overflow`）。0 で無制限 |
 | tarpit_max_per_client | — | 8 | 同じ送信元 IP から同時に保持する要求の上限。超えた要求は 429。0 で無制限 |
 | inflight_report_seconds | `--inflight-report-seconds` | 15 | 処理中のまま（tarpit で意図して止めた時間は除く）この秒数を超えた要求を、終了前に **1 回だけ** 「進行中」イベントとして送る（§3）。0 で無効 |
@@ -78,15 +78,15 @@ Gate を再起動させると悪化するため）。インターネットから
 ## 2. リクエスト処理順
 
 1. `/__tokiwa/health` → ヘルス
-2. パスが `gate.protected_paths` に一致 → **404**（**全員・全メソッド**。遮断中・deceive の IP も同じ。`blocked` よりも前に判定するので 403 で「特別なパス」と教えない。アップストリームへは**一切転送しない**・要求ボディも渡さない。HTTP イベントは残る: status 404、タグ `gate:protected_path`、label `gate.action=protected_path` と `gate.protected_path`=一致した設定の項目）。判定はデコイ照合と**同じ正規化**（大文字小文字、`\` → `/`、`;` 以降、NTFS `::$DATA`、末尾の `.` / 空白、`%` の二重デコード、overlong UTF-8 `%c0%ae` / `%c0%af`）で、`X-Original-URL` 等の値が一致する場合も同じ。同じパスがデコイにも載っていれば**こちらが勝つ**（デコイは返さない）。応答は deceive の汎用 404 と同じ（`Server` ヘッダの模倣・`Cache-Control: no-store` 付き）
-3. `blocked` に一致 → **403**（本文を読まずに即応答。タグ `gate:blocked`, label `gate.rule`）
-4. `rate_limited` に一致 → トークンバケット（容量 N、N/60 個/秒で補充）。範囲のエントリ（`/24` など）は範囲全体で 1 つ、単一アドレスのエントリはクライアントごと（IPv6 は /64 ごと）。範囲内のアドレスを回しても予算は増えない（ADR-0008、監査 #142）。空なら **429** + `Retry-After`
-5. WebSocket（`Upgrade: websocket` / websocket scope）→ **501**（v1 は非対応。ログ + `gate:websocket_unsupported`）
-6. `tarpit` に一致 → `sleep(ms)`（上限 30 s）してから続行（`gate:tarpit`）。保持中の要求が `tarpit_max_concurrent`（全体）/
+2. `blocked` に一致 → **403**（本文を読まずに即応答。タグ `gate:blocked`, label `gate.rule`）
+3. `rate_limited` に一致 → トークンバケット（容量 N、N/60 個/秒で補充）。範囲のエントリ（`/24` など）は範囲全体で 1 つ、単一アドレスのエントリはクライアントごと（IPv6 は /64 ごと）。範囲内のアドレスを回しても予算は増えない（ADR-0008、監査 #142）。空なら **429** + `Retry-After`
+4. WebSocket（`Upgrade: websocket` / websocket scope）→ **501**（v1 は非対応。ログ + `gate:websocket_unsupported`）
+5. `tarpit` に一致 → `sleep(ms)`（上限 30 s）してから続行（`gate:tarpit`）。保持中の要求が `tarpit_max_concurrent`（全体）/
    `tarpit_max_per_client`（同じ IP）に達していれば待たせずに **429** + `Retry-After`（`gate:tarpit_overflow`）。待っている間に
    クライアントが切断したら、その時点でやめて上流へ転送しない（`gate:client_disconnect`, status 499。監査 #99: 以前は撃ちっ放しの
    要求でも 30 秒ずつ Gate の資源を保持し、攻撃者より防御側の負担になっていた）。切断の監視中に読んだ本文（64 KiB まで）は
    そのまま上流・捕捉に渡す
+6. パスが `gate.protected_paths` に一致 → **404**（全メソッド。アップストリームへは**一切転送しない**・要求ボディも渡さない。HTTP イベントは残る: status 404、タグ `gate:protected_path`、label `gate.action=protected_path` と `gate.protected_path`=一致した設定の項目）。**判定は遮断・レート制限・tarpit の後**（PR #243 レビューの判断 4B）: 遮断中の相手には他のパスと同じ **403**、レート制限の枠切れなら **429**（守るパスへの要求も枠を使う）、tarpit は同じだけ待たせてから 404。先に判定すると、遮断中の相手には守るパスだけ 404・他は 403 になり、守るファイルの一覧を外から数えられた（枠も使わず tarpit も効かない）。遮断・制限された要求はもともと上流へ渡らないので、配らないことは変わらない。判定はデコイ照合と**同じ正規化**（大文字小文字、`\` → `/`、`;` 以降、NTFS `::$DATA`、末尾の `.` / 空白、`%` の二重デコード、overlong UTF-8 `%c0%ae` / `%c0%af`）で、`X-Original-URL` 等の値が一致する場合も同じ。同じパスがデコイにも載っていれば**こちらが勝つ**（デコイは返さない。deceive 中の IP にも同じ 404）。応答は deceive の汎用 404 と同じ（`Server` ヘッダの模倣・`Cache-Control: no-store` 付き）
 7. パスが `DecoyRoute` に一致 → デコイを返す（**アップストリームへは一切転送しない**）。HTTP イベント（`gate:decoy`）+
    `kind=deception` イベント（`dataset=gate.deception`, `deception.asset_id/asset_kind`）を送る。`X-Original-URL` / `X-Rewrite-URL` /
    `X-Override-URL` の値がデコイに一致する場合も同じ（`gate:route_override`。監査 #147: 上流がこのヘッダでルーティングする構成では

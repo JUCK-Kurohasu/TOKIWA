@@ -3,12 +3,14 @@
 Request flow (first match wins)::
 
     /__tokiwa/health            -> gate health (never proxied, never captured)
-    path in gate.protected_paths -> 404 for every client and method (NEVER forwarded; a real file that must not be
-                                   served; checked before blocked / decoys, #213)
-    websocket / Upgrade         -> 501 (v1 does not tunnel WebSockets)
     client IP in blocked        -> 403
     client IP in rate_limited   -> token bucket per client IP, 429 + Retry-After when empty
+    websocket / Upgrade         -> 501 (v1 does not tunnel WebSockets)
     client IP in tarpit         -> sleep(ms, capped at 30 s), then continue
+    path in gate.protected_paths -> 404 for every method (NEVER forwarded; a real file that must not be served,
+                                   #213). After the checks above so a blocked / limited / tarpitted client gets
+                                   the same answer here as on any other path (no oracle for the list); before
+                                   decoys and the upstream
     path matches a DecoyRoute   -> decoy response (NEVER forwarded upstream) + DECEPTION event
     client IP in deceive        -> decoy for every request (generic 404 decoy when no route matches)
     otherwise                   -> stream to upstream; HTML canary injected when the policy carries one
@@ -465,13 +467,6 @@ class Gate:
             ex.tag("gate:path_anomaly")
             ex.labels["gate.path_anomaly"] = ",".join(anomalies)
 
-        # A real file that must never be served: 404 from here for everyone (blocked / deceived / any method), before
-        # anything else could forward or decorate the request. Local config: needs neither a policy nor the server.
-        protected = self._protected_match(scope, ex)
-        if protected is not None:
-            await self._serve_protected(receive, send, ex, protected)
-            return
-
         blocked = policy.blocked.lookup(ip)
         if blocked is not None:
             ex.tag("gate:blocked")
@@ -535,6 +530,16 @@ class Gate:
                 ex.status = 499
                 return
             receive = waited
+
+        # A real file that must never be served: 404 from here, before decoys and the upstream. Deliberately AFTER
+        # blocked / rate_limited / tarpit (PR #243 review, decision 4B): checked first, a blocked client got 404 on
+        # these paths and 403 everywhere else, a limited one 404 without spending its budget, a tarpitted one an
+        # instant 404 -- each an oracle that lists exactly the protected files. Blocked and limited requests are
+        # never forwarded either, so the file stays unserved. Local config: needs neither a policy nor the server.
+        protected = self._protected_match(scope, ex)
+        if protected is not None:
+            await self._serve_protected(receive, send, ex, protected)
+            return
 
         decoy = policy.decoys.match(ex.path, _raw_target(scope))
         override = _route_override_path(ex)

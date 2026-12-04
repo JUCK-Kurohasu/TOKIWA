@@ -1,12 +1,26 @@
-"""``gate.protected_paths``: real files that must never be served -- always 404, never forwarded (#213)."""
+"""``gate.protected_paths``: real files that must never be served -- 404, never forwarded (#213).
+
+Checked after blocked / rate_limited / tarpit (PR #243 review, decision 4B): a client under one of those gets the same
+answer on a protected path as anywhere else, so the answers do not list the protected files.
+"""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from urllib.parse import unquote
 
 import pytest
-from gate_helpers import FakeServer, GateFactory, Upstream, asgi_call, client_for, events_of, http_scope
+from gate_helpers import (
+    CLIENT_IP,
+    FakeServer,
+    GateFactory,
+    Upstream,
+    asgi_call,
+    client_for,
+    events_of,
+    http_scope,
+)
 
 from tokiwa.config import ConfigError, GateSettings
 from tokiwa.gate.app import GENERIC_404, create_gate_app, gate_of
@@ -175,30 +189,94 @@ async def test_every_method_gets_404_and_the_body_is_not_forwarded(
     assert "gate:protected_path" in http_event["tags"]
 
 
-async def test_blocked_client_still_gets_404_for_a_protected_path(
+async def test_blocked_client_gets_the_same_403_as_anywhere(
     make_gate: GateFactory, upstream: Upstream, fake_server: FakeServer
 ) -> None:
-    """ "Always 404": a blocked client does not learn from a 403 that the path is special (and it is not served)."""
-    fake_server.set_policy("v1", blocked=["203.0.113.7"])
+    """Checked first, a blocked client got 404 here and 403 elsewhere: an oracle listing the protected files."""
+    fake_server.set_policy("v1", blocked=[CLIENT_IP])
     app, gate = await make_gate(protected_paths=["/.env"])
-    async with client_for(app, "203.0.113.7") as c:
-        assert (await c.get("/.env")).status_code == 404
-        assert (await c.get("/other")).status_code == 403  # the block itself is unchanged
+    async with client_for(app) as c:
+        protected = await c.get("/.ENV")
+        other = await c.get("/other")
+    assert protected.status_code == other.status_code == 403
+    assert protected.content == other.content
+    assert upstream.requests == []  # still never served: a blocked request is not forwarded either
+    events = await events_of(gate, fake_server)
+    assert all("gate:blocked" in e["tags"] and "gate:protected_path" not in e["tags"] for e in events)
+
+
+async def test_rate_limited_client_spends_its_budget_on_protected_paths_too(
+    make_gate: GateFactory, upstream: Upstream, fake_server: FakeServer
+) -> None:
+    """No free probes: a protected request uses the bucket and gets 429 once it is empty, like any other path."""
+    fake_server.set_policy("v1", rate_limited={CLIENT_IP: 1})
+    app, gate = await make_gate(protected_paths=["/.env"])
+    async with client_for(app) as c:
+        assert (await c.get("/.env")).status_code == 404  # within the budget: the protected answer
+        assert (await c.get("/.env")).status_code == 429  # budget spent: same as any other path
+        assert (await c.get("/other")).status_code == 429  # the protected request used the budget
     assert upstream.requests == []
     events = await events_of(gate, fake_server)
     assert "gate:protected_path" in events[0]["tags"]
-    assert "gate:blocked" in events[1]["tags"]
+    assert all("gate:rate_limited" in e["tags"] for e in events[1:])
+
+
+class _HeldClient:
+    """Raw ASGI client whose receive() blocks after the scripted request, like a real server's."""
+
+    def __init__(self) -> None:
+        self.inbox: list[dict[str, Any]] = [{"type": "http.request", "body": b"", "more_body": False}]
+        self.sent: list[dict[str, Any]] = []
+        self.hang_up = asyncio.Event()
+
+    async def receive(self) -> dict[str, Any]:
+        if self.inbox:
+            return self.inbox.pop(0)
+        await self.hang_up.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(self, message: dict[str, Any]) -> None:
+        self.sent.append(message)
+
+
+async def test_tarpitted_client_is_held_before_the_404(
+    make_gate: GateFactory, upstream: Upstream, fake_server: FakeServer
+) -> None:
+    """Checked first, a protected path answered at once while every other path was held: a timing oracle."""
+    fake_server.set_policy("v1", tarpit={CLIENT_IP: 2_000})
+    app, gate = await make_gate(protected_paths=["/.env"])
+    release = asyncio.Event()
+
+    async def held(_seconds: float) -> None:
+        await release.wait()
+
+    gate._sleep = held
+    client = _HeldClient()
+    task = asyncio.create_task(app(http_scope("/.env", b"/.env"), client.receive, client.send))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert not task.done() and client.sent == []  # held like any other path, not an instant 404
+    release.set()
+    await asyncio.wait_for(task, timeout=5)
+    assert client.sent[0]["status"] == 404
+    assert upstream.requests == []
+    (http_event,) = await events_of(gate, fake_server)
+    assert "gate:tarpit" in http_event["tags"] and "gate:protected_path" in http_event["tags"]
 
 
 async def test_deceived_client_gets_the_plain_404_not_a_decoy(
     make_gate: GateFactory, upstream: Upstream, fake_server: FakeServer
 ) -> None:
-    fake_server.set_policy("v1", deceive=["203.0.113.7"])
+    fake_server.set_policy("v1", deceive=[CLIENT_IP])
     app, gate = await make_gate(protected_paths=["/.env"])
-    async with client_for(app, "203.0.113.7") as c:
-        assert (await c.get("/.env")).status_code == 404
+    async with client_for(app) as c:
+        protected = await c.get("/.env")
+        unknown = await c.get("/no-such-page")  # the generic 404 decoy
+    assert protected.status_code == unknown.status_code == 404
+    assert protected.content == unknown.content  # nothing tells the two apart
+    assert protected.headers["content-type"] == unknown.headers["content-type"]
     assert upstream.requests == []
-    (http_event,) = await events_of(gate, fake_server)
+    http_event = (await events_of(gate, fake_server))[0]
     assert "gate:protected_path" in http_event["tags"]
     assert "gate:deceive" not in http_event["tags"]
 

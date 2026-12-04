@@ -296,7 +296,7 @@ class DecoyMatcher:
 
 @dataclass(frozen=True, slots=True)
 class ProtectedPaths:
-    """``gate.protected_paths``: real files on the upstream that must never be served (always 404, #213).
+    """``gate.protected_paths``: real files on the upstream that must never be served (404, never forwarded, #213).
 
     Same syntax and the same normalisation as decoy paths (:func:`match_key`, ``/x/*`` prefixes, the overlong UTF-8
     spelling read from the raw target). Local to the Gate (not part of the server policy), so it works before the

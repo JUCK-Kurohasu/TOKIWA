@@ -597,8 +597,9 @@ class GateSettings(BaseModel):
     # Real files on the upstream that must never be served (a virtual patch, #213): a real /.env or /.git/ in the
     # webroot. The Gate answers 404 itself for these paths and every spelling variant of them (the decoy matching's
     # normalisation: case, backslash as slash, ;params, NTFS ::$DATA, trailing dot / space, percent / double /
-    # overlong UTF-8 encodings) and never forwards the request, for every method and every client (blocked,
-    # deceived and allow-listed ones too). Syntax as decoy paths: an exact path, or a prefix ending in *
+    # overlong UTF-8 encodings) and never forwards the request, for every method. Checked after blocked /
+    # rate_limited / tarpit (those clients get the same 403 / 429 / delay as on any other path, so the answer does
+    # not list the protected files) and before decoys and the upstream. Syntax as decoy paths: an exact path, or a prefix ending in *
     # (["/.env", "/.git/*"]). Gate-local on purpose (not part of the server policy): it works before the first
     # policy and while the server is unreachable. A catch-all ("/", "/*") is refused: warned about and ignored, and
     # TOKIWA_STRICT_CONFIG=1 refuses to start. The Gate's 404 page can differ from the upstream's own (docs/gate.md §8).
