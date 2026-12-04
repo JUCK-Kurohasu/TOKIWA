@@ -242,6 +242,10 @@ class WebDetectionSettings(BaseModel):
         ]
     )  # fmt: skip
     redirect_trusted_hosts: list[str] = Field(default_factory=list)
+    # web.host_header_poisoning: the host names this application is served under (exact, or a parent domain such as
+    # "example.com" for "login.example.com"; ports ignored). Empty = no allow-list: an X-Forwarded-Host that differs
+    # from Host is then flagged only on Gate events the client sent itself (not via a trusted proxy).
+    host_allowed: list[str] = Field(default_factory=list)
 
 
 def default_sigma_rule_dirs(package_file: Path | None = None, prefix: Path | None = None) -> list[Path]:
