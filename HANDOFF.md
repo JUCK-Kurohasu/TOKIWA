@@ -87,12 +87,18 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
     Web 検知は長い値の末尾も検査する。`Endpoint.ip_prefix`（任意フィールド）をサーバーの enrich が付ける。
     `detection.dedup_max_merge_seconds`（既定 0 = 従来どおり無期限にまとめる）と `detection.web.fingerprint_split`（既定 `none`）を追加（#198）。
   - 依存の追加: `cryptography`（ポリシー署名。要判断）。
-- **要判断（P1・P2 由来）**: (1) `cryptography` の追加。(2) ディスク退避を既定で有効・256 MiB にするか。(3) `net.prefix_rotation` の閾値（実測なし）。
-  (4) #213 は上流タイプ別の設定にせず全プロファイルの和集合で照合（デコイは実在しないパスなので余分な一致は無害、という判断）。
-  (5) `web.bola` の資格情報なし = low（info にすればインシデントも開かない。今は「見えるが提案しない」を選んだ）。解析用 Cookie だけでも資格情報とみなす。
-  (6) `gate.server_degraded_after_minutes` = 5 と、巻き戻し・全消去を拒否せず報告に留める方針。(7) #198 の 2 設定の既定（0 / none = 従来どおり）。
+- **P1・P2 由来の判断（2026-12-04 にユーザーが決定）**:
+  1. `cryptography` の追加 → **採用**（Ed25519 のまま）。耐量子署名（ML-DSA-65 とのハイブリッド）と TLS のハイブリッド鍵交換の確認は
+     別 Issue JUCK-Kurohasu/TOKIWA#244 に切り出し（lock の `cryptography` 51.0.1 に ML-DSA があることは確認済み）。
+  2. ディスク退避 → **既定で有効・256 MiB のまま**。置き場所・権限・平文保存・残骸は別 Issue JUCK-Kurohasu/TOKIWA#245。
+  3. `net.prefix_rotation` → **観測モードを既定に**（`detection.prefix_rotation_observe_only` = true: 全部 info、details に本来の重さ）。実装中。
+  4. #213 の和集合での照合 → **維持**。加えて **守る実在パス `gate.protected_paths`**（同じ正規化で、変形を含め Gate が常に 404・上流へ渡さない）を実装中。
+  5. `web.bola` の資格情報なし → **設定 `web.bola_unauthenticated_severity`（info / low / medium、既定 low）**。実装中。
+  6. degraded までの時間 → **2 分**（既定を 5 から変更、実装中）。巻き戻し・全消去は**報告のみのまま**。
+  7. `detection.dedup_max_merge_seconds` → **既定 86400（1 日）**（実装中）。`web.fingerprint_split` は `none` のまま。
+  実装は Sonnet High のサブエージェント 2 体（検知側 3・5・7、Gate 側 4・6）。統合後にこの節を更新する。
 - **次の一手**: (a) ~~Wiki の翻訳~~（済み）。(b) ~~PR JUCK-Kurohasu/TOKIWA#243 の CI~~（全緑）→ ユーザーのレビュー・マージ。
-  (c) ユーザーの判断（上の 6 件 + P1・P2 の要判断 7 件）→ P3・P4・P5 と方針 ADR（P7・P9・P10・P12）を振る。
+  (c) P1・P2 の判断 7 件は決定済み（上）。残りは冒頭の「判断だけで閉じられる」6 件 → P3・P4・P5 と方針 ADR（P7・P9・P10・P12）を振る。
   任意: Wiki の es で「cabeceras」/「encabezados」が混在（翻訳前からの揺れ）。
 
 ## 簡単な Issue の片付け（2026-12-03、ブランチ `claude/nifty-hypatia-w9l629`、PR JUCK-Kurohasu/TOKIWA#242 は 2026-12-04 に main へマージ済み）— #111 #82 #207 #113 #214 #229 #232 #206
