@@ -83,6 +83,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | trust_forwarded_for | `--trust-forwarded-for` | false | 从 `X-Forwarded-For` 确定来源 IP（仅限 `trusted_proxies` 中的对端；从右向左读取并跳过可信代理） |
 | max_request_headers | —（`TOKIWA_GATE__MAX_REQUEST_HEADERS`） | 100 | 请求头行数超过此值的请求不转发给上游，返回 431（0 表示不限制） |
 | forward_client_headers | —（`TOKIWA_GATE__FORWARD_CLIENT_HEADERS`） | `[]` | 默认会移除的请求头（见下文）中，要原样转发给上游的那些 |
+| protected_paths | —（`TOKIWA_GATE__PROTECTED_PATHS`） | `[]` | 上游上**真实存在**但绝不能被提供的文件（真实的 `/.env`、`/.git/` 等）。精确路径，或以 `*` 结尾的前缀（`["/.env", "/.git/*"]`）。对匹配的请求及其写法变体，Gate 自己返回 **404**，并且不会转发到上游。与服务器策略无关（服务器不可达时也有效）。`/`、`/*` 这类会匹配整个站点的条目会给出警告并被忽略（设置 `TOKIWA_STRICT_CONFIG=1` 时拒绝启动） |
 | tarpit_max_concurrent / tarpit_max_per_client | — | 256 / 8 | tarpit 同时挂起的请求上限（总计 / 同一 IP）；超出的请求返回 429（0 表示不限制） |
 | trusted_proxies | —（`TOKIWA_GATE__TRUSTED_PROXIES`） | `[]` | 启用 `trust_forwarded_for` 时，仅当 TCP 对端在此列表中（IP / CIDR，例如 `["10.0.0.0/8"]`）才读取 `X-Forwarded-For`。为空时保持旧行为（信任任何对端）并在启动时警告；设置 `TOKIWA_STRICT_CONFIG=1` 时拒绝启动 |
 | body_idle_timeout_seconds / body_total_timeout_seconds | — | 15 / 120 | 请求体中断的最长时间 / 整个请求体的上限。超出时返回 408 并释放上游连接（标签 `gate:slow_body`；0 表示不限制） |
@@ -102,6 +103,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
   Gate 也不会补充客户端没有发送的 `User-Agent` 等请求头。
 - 诱饵路径匹配时，大小写、末尾的 `/` 或 `.`、`;` 之后的部分、`%5c`（`\`）、双重编码以及 overlong UTF-8（把 `/` 写成 `%c0%af`）的差异都视为同一路径
   （`/.ENV`、`/.env;x` 也会命中 `/.env` 诱饵）。包含这类变形的路径会带上标签 `gate:path_anomaly`。
+- **绝不能被提供的真实文件**（真实的 `/.env` 或 `/.git/`）请写入 `protected_paths`：Gate 始终返回 404，并且不会转发到上游。匹配使用与诱饵匹配相同的规范化（上面的所有变形），对所有客户端和所有方法生效，包括被封禁和被诱导的 IP（被封禁的客户端得到的是 404 而不是 403：此项在封禁之前判定）。同一路径同时是诱饵时，以 `protected_paths` 为准，不返回诱饵。事件仍会记录，状态为 404，带标签 `gate:protected_path` 和标签项 `gate.protected_path`（匹配到的条目）。**局限**：Gate 的 404 页面可能与上游自己的 404 页面看起来不同，谨慎的攻击者可据此推断该路径是特殊的。条件允许时，请同时让上游也不再提供该文件（`protected_paths` 是防止其被提供的虚拟补丁）。
 - Gate 自己返回的响应（封禁的 403、诱饵、上游故障时的 502/504 等）都带有 `Cache-Control: no-store`。如果在 Gate 前面放置 CDN，
   请确认 CDN 没有被设置为强制缓存 404 等响应。
 - `Content-Encoding: gzip` / `deflate` 的请求体会先解压再记录（标签 `gate:req_encoded`；发给上游的仍是压缩后的字节）。
@@ -134,7 +136,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
   `GET /api/v1/gate/policy-key` 获取，并 **通过服务器控制台等可信途径** 设置到 Gate 的 `TOKIWA_GATE__POLICY_PUBLIC_KEY`。
   未设置的 Gate 照旧接受策略，但健康状态中的 `policy.policy_signature` 为 `unverified`。更换密钥时，先把新密钥加入
   Gate 的固定设置（同时保留旧密钥），删除服务器的密钥文件，待所有 Gate 都持有新密钥后再去掉旧密钥。
-- **与服务器断开时、策略异常**：服务器在 5 分钟（`gate.server_degraded_after_minutes`）内没有确认策略时，
+- **与服务器断开时、策略异常**：服务器在 2 分钟（`gate.server_degraded_after_minutes`）内没有确认策略时，
   `/__tokiwa/health` 的正文会变为 `degraded`（仅限面向运维人员的正文，HTTP 仍为 200）。服务器恢复后，Gate 会报告在没有策略、使用保存的文件、
   使用最后一次策略的状态下运行了多长时间。签名验证失败、回退到旧策略、封禁或诱饵一次性消失也会报告，并在服务器上成为
   `sensor.gate_policy_health` 告警（无来源 IP。来自没有 `gate` 作用域的令牌的报告会被忽略）。

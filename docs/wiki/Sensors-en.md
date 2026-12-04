@@ -84,6 +84,7 @@ Settings take precedence in this order: "CLI flags > environment variables `TOKI
 | trust_forwarded_for | `--trust-forwarded-for` | false | Take the source IP from `X-Forwarded-For` (only from `trusted_proxies` peers; read from the right, skipping trusted proxies) |
 | max_request_headers | — (`TOKIWA_GATE__MAX_REQUEST_HEADERS`) | 100 | Requests with more header lines than this get 431 instead of being forwarded (0 disables) |
 | forward_client_headers | — (`TOKIWA_GATE__FORWARD_CLIENT_HEADERS`) | `[]` | Headers normally removed (see below) to pass to the upstream unchanged |
+| protected_paths | — (`TOKIWA_GATE__PROTECTED_PATHS`) | `[]` | Real files on the upstream that must never be served (a real `/.env`, `/.git/` ...). An exact path or a prefix ending in `*` (`["/.env", "/.git/*"]`). The Gate answers **404** itself for a matching request and its spelling variants and never forwards it upstream. Independent of the server policy (works while the server is unreachable). A catch-all such as `/` or `/*` is warned about and ignored (startup is refused with `TOKIWA_STRICT_CONFIG=1`) |
 | tarpit_max_concurrent / tarpit_max_per_client | — | 256 / 8 | Max requests held by the tarpit at once (in total / per IP); requests beyond get 429 (0 = no cap) |
 | trusted_proxies | — (`TOKIWA_GATE__TRUSTED_PROXIES`) | `[]` | With `trust_forwarded_for`, `X-Forwarded-For` is read only when the TCP peer is listed here (IPs / CIDRs, e.g. `["10.0.0.0/8"]`). Empty keeps the old behaviour (any peer is trusted) with a startup warning; `TOKIWA_STRICT_CONFIG=1` refuses to start |
 | body_idle_timeout_seconds / body_total_timeout_seconds | — | 15 / 120 | Max gap in a request body / max time for the whole body. Beyond it the Gate answers 408 and frees the upstream connection (tag `gate:slow_body`; 0 = no limit) |
@@ -103,6 +104,7 @@ Operational knobs that exist only on the CLI: `--upstream-timeout` (30 seconds),
   The Gate also never adds a `User-Agent` or similar header that the client did not send.
 - Decoy matching treats differences in case, a trailing `/` or `.`, anything after `;`, `%5c` (`\`), double encoding and overlong UTF-8 (`%c0%af` spelled as `/`) as the same path
   (`/.ENV` and `/.env;x` also hit a `/.env` decoy). Paths containing such variations get the tag `gate:path_anomaly`.
+- **Real files that must never be served** (a real `/.env` or `/.git/`) go in `protected_paths`: the Gate always answers 404 and never forwards them upstream. Matching uses the same normalisation as decoy matching (all the variations above) and covers every client and method, including blocked and deceived IPs (a blocked client gets 404, not 403: this is checked before blocks). If the same path is also a decoy, `protected_paths` wins and no decoy is served. The event is still recorded with status 404, the tag `gate:protected_path` and the label `gate.protected_path` (the matched entry). **Limit**: the Gate's 404 page can look different from the upstream's own 404 page, so a careful attacker may infer that the path is special. Where you can, also stop the upstream from serving the file (`protected_paths` is a virtual patch against it being served).
 - Responses the Gate generates itself (403 for blocks, decoys, 502/504 on upstream failures, ...) carry `Cache-Control: no-store`. If a CDN sits in front of the Gate,
   check that it is not configured to force-cache 404s and similar responses.
 - Request bodies with `Content-Encoding: gzip` / `deflate` are recorded decompressed (tag `gate:req_encoded`; the upstream still gets the compressed bytes).
@@ -136,7 +138,7 @@ Operational knobs that exist only on the CLI: `--upstream-timeout` (30 seconds),
   `GET /api/v1/gate/policy-key`, and set it in the Gate's `TOKIWA_GATE__POLICY_PUBLIC_KEY` **over a trusted path such as the server console**.
   A Gate without it accepts policies as before, but `policy.policy_signature` in its health shows `unverified`. To rotate the key, first add the new key to the
   Gates' pins (keeping the old one), delete the server's key file, and remove the old key once every Gate has the new one.
-- **When the server is unreachable, and policy anomalies**: when the server goes 5 minutes (`gate.server_degraded_after_minutes`) without confirming the policy,
+- **When the server is unreachable, and policy anomalies**: when the server goes 2 minutes (`gate.server_degraded_after_minutes`) without confirming the policy,
   the body of `/__tokiwa/health` becomes `degraded` (only the operator-facing body; HTTP stays 200). When the server is back, the Gate reports how long it ran with no policy, with the saved file and
   with the last policy. It also reports signature verification failures, rollbacks to an older policy and the sudden disappearance of blocks or decoys, which become
   `sensor.gate_policy_health` alerts on the server (no source IP; reports from a token without the `gate` scope are ignored).

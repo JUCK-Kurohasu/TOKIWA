@@ -3,6 +3,8 @@
 Request flow (first match wins)::
 
     /__tokiwa/health            -> gate health (never proxied, never captured)
+    path in gate.protected_paths -> 404 for every client and method (NEVER forwarded; a real file that must not be
+                                   served; checked before blocked / decoys, #213)
     websocket / Upgrade         -> 501 (v1 does not tunnel WebSockets)
     client IP in blocked        -> 403
     client IP in rate_limited   -> token bucket per client IP, 429 + Retry-After when empty
@@ -46,6 +48,7 @@ from tokiwa.gate.policy import (
     CompiledPolicy,
     PolicyEvent,
     PolicyManager,
+    ProtectedPaths,
     fold_overlong,
     path_anomalies,
     pinned_keys_from,
@@ -205,6 +208,7 @@ class Gate:
             h.strip().lower().encode("latin-1") for h in settings.forward_client_headers if h.strip()
         )
         self._trusted_proxies = _trusted_proxy_table(settings)
+        self.protected, self.protected_rejected = _protected_paths(settings)
         # forward_client_headers (e.g. CF-Connecting-IP) are only honoured from listed proxies when a list is set.
         self._proxy_peers: IpTable[bool] | None = (
             IpTable.build((p, True) for p in settings.trusted_proxies)[0]
@@ -325,6 +329,11 @@ class Gate:
             reasons.append(
                 f"policy_unconfirmed: {int(age // 60)} min since the server confirmed a policy ({what}); "
                 f"enforcing {enforcing}"
+            )
+        if self.protected_rejected:
+            reasons.append(
+                f"protected_paths_rejected: {len(self.protected_rejected)} entr(y/ies) would match the whole site "
+                f"and are ignored ({self.protected_rejected[0]!r})"
             )
         if self.policy.content_rejections:
             reasons.append(
@@ -456,6 +465,13 @@ class Gate:
             ex.tag("gate:path_anomaly")
             ex.labels["gate.path_anomaly"] = ",".join(anomalies)
 
+        # A real file that must never be served: 404 from here for everyone (blocked / deceived / any method), before
+        # anything else could forward or decorate the request. Local config: needs neither a policy nor the server.
+        protected = self._protected_match(scope, ex)
+        if protected is not None:
+            await self._serve_protected(receive, send, ex, protected)
+            return
+
         blocked = policy.blocked.lookup(ip)
         if blocked is not None:
             ex.tag("gate:blocked")
@@ -543,6 +559,30 @@ class Gate:
 
         ex.labels["gate.action"] = "proxy"
         await self._proxy(scope, receive, send, ex, policy)
+
+    # ---------------------------------------------------------------------------------------- protected paths
+    def _protected_match(self, scope: Scope, ex: Exchange) -> str | None:
+        """The ``gate.protected_paths`` entry this request asks for, or None (also through X-Original-URL & co.)."""
+        if not self.protected:
+            return None
+        hit = self.protected.match(ex.path, _raw_target(scope))
+        if hit is None:
+            override = _route_override_path(ex)
+            if override is not None:
+                hit = self.protected.match(override)
+                if hit is not None:
+                    ex.tag(
+                        "gate:route_override"
+                    )  # never reaches the upstream either, but it is the same probe
+        return hit
+
+    async def _serve_protected(self, receive: Receive, send: Send, ex: Exchange, entry: str) -> None:
+        """Answer 404 locally. The request (and its body) never reaches the upstream application (#213)."""
+        await self._read_local_body(receive, ex)
+        ex.tag("gate:protected_path")
+        ex.labels["gate.action"] = "protected_path"
+        ex.labels["gate.protected_path"] = entry
+        await self._respond(send, ex, 404, GENERIC_404, b"text/html; charset=utf-8")
 
     # -------------------------------------------------------------------------------------------- tarpit
     def _tarpit_acquire(self, key: str) -> bool:
@@ -983,6 +1023,24 @@ def _trusted_proxy_table(settings: GateSettings) -> IpTable[bool] | None:
         raise ConfigError("; ".join(problems) + " (TOKIWA_STRICT_CONFIG is set)")
     # A list whose entries all failed to parse trusts no peer (not "any peer"): a typo must not widen trust.
     return table if settings.trusted_proxies else None
+
+
+def _protected_paths(settings: GateSettings) -> tuple[ProtectedPaths, list[str]]:
+    """``gate.protected_paths`` compiled; a catch-all entry is warned about and ignored (refused under strict mode).
+
+    Ignoring is the safe side: a catch-all would answer 404 for the entire site. TOKIWA_STRICT_CONFIG=1 refuses to
+    start instead, like the other settings that cannot do what they say (the operator wanted something protected).
+    """
+    protected, rejected = ProtectedPaths.build(settings.protected_paths)
+    if rejected:
+        problem = (
+            "gate.protected_paths has entries that would match the whole site (a catch-all such as '/', '/*' or "
+            f"'/;x'), ignored: {', '.join(repr(r) for r in rejected)}"
+        )
+        log.warning("gate config: %s", problem)
+        if strict_config_enabled():
+            raise ConfigError(problem + " (TOKIWA_STRICT_CONFIG is set)")
+    return protected, rejected
 
 
 def _no_cookie_jar() -> CookieJar:

@@ -572,9 +572,11 @@ class GateSettings(BaseModel):
     # Audit #190: when no policy has been confirmed by the server (200 / 304 that passed the checks) for this many
     # minutes - server down, unreachable, or its answers refused - /__tokiwa/health reports status "degraded" to
     # operators (HTTP status stays 200, see docs/gate.md) and, once the server answers again, the Gate sends a
-    # gate.health event saying how long it ran without a policy / on the saved one. 5 = well past a server restart or
-    # upgrade, and past the 2 minutes after which the server itself calls a silent Gate stale. 0 = never degraded.
-    server_degraded_after_minutes: float = Field(default=5.0, ge=0)
+    # gate.health event saying how long it ran without a policy / on the saved one. 2 = a blip of tens of seconds
+    # (a server restart) does not flip it, yet the operator is told earlier than with the previous 5; the policy is
+    # fetched every policy_refresh_seconds (5 s), and the outage report needs 60 s regardless (OUTAGE_REPORT_MIN_SECONDS).
+    # 0 = never degraded.
+    server_degraded_after_minutes: float = Field(default=2.0, ge=0)
     # A saved policy older than this (by its generated_at) is not enforced at startup. 0 = no limit.
     policy_cache_max_age_hours: float = Field(default=168.0, ge=0)
     trust_forwarded_for: bool = False
@@ -592,6 +594,15 @@ class GateSettings(BaseModel):
     # trusted proxy in front of the Gate sets and the upstream reads (e.g. ["cf-connecting-ip"] behind Cloudflare)
     # to pass them through unchanged. Case-insensitive.
     forward_client_headers: list[str] = Field(default_factory=list)
+    # Real files on the upstream that must never be served (a virtual patch, #213): a real /.env or /.git/ in the
+    # webroot. The Gate answers 404 itself for these paths and every spelling variant of them (the decoy matching's
+    # normalisation: case, backslash as slash, ;params, NTFS ::$DATA, trailing dot / space, percent / double /
+    # overlong UTF-8 encodings) and never forwards the request, for every method and every client (blocked,
+    # deceived and allow-listed ones too). Syntax as decoy paths: an exact path, or a prefix ending in *
+    # (["/.env", "/.git/*"]). Gate-local on purpose (not part of the server policy): it works before the first
+    # policy and while the server is unreachable. A catch-all ("/", "/*") is refused: warned about and ignored, and
+    # TOKIWA_STRICT_CONFIG=1 refuses to start. The Gate's 404 page can differ from the upstream's own (docs/gate.md §8).
+    protected_paths: list[str] = Field(default_factory=list)
     # Tarpit holds each matching request for up to 30 s. Requests beyond these many held at once (in total / per
     # client IP) get 429 instead of a slot, so a flood of fire-and-forget requests cannot pile up in the Gate. 0 = no cap.
     tarpit_max_concurrent: int = Field(default=256, ge=0)

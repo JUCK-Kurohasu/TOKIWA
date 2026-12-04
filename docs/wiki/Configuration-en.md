@@ -197,6 +197,7 @@ See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-I
 | `gate.trust_forwarded_for` | false | Trust `X-Forwarded-For` |
 | `gate.max_request_headers` | 100 | Requests with more header lines than this get 431 instead of being forwarded (0 disables) |
 | `gate.forward_client_headers` | `[]` | Headers normally removed (`X-Real-IP`, `Forwarded`, `CF-Connecting-IP`, `X-Original-URL`, ...) to pass to the upstream unchanged (only ones a trusted proxy in front sets) |
+| `gate.protected_paths` | `[]` | Real files on the upstream that must never be served (a real `/.env`, `/.git/` ...). An exact path or a prefix ending in `*` (`["/.env", "/.git/*"]`). The Gate always answers 404 itself for a matching request and its spelling variants and never forwards it upstream. Independent of the server policy. A catch-all such as `/` or `/*` is warned about and ignored (startup is refused with `TOKIWA_STRICT_CONFIG=1`) |
 | `gate.tarpit_max_concurrent` / `gate.tarpit_max_per_client` | 256 / 8 | Max requests held by the tarpit at once (in total / per IP). Requests beyond get 429. 0 = no cap |
 | `gate.trusted_proxies` | `[]` | Peers whose `X-Forwarded-For` is read (IPs / CIDRs of the LB / CDN in front). Empty keeps the old behaviour (every peer trusted) with a warning |
 | `gate.body_idle_timeout_seconds` / `gate.body_total_timeout_seconds` | 15 / 120 | Max idle gap / total time for a request body. Beyond it: 408. 0 = no limit |
@@ -204,7 +205,7 @@ See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-I
 | `gate.inflight_report_seconds` / `gate.inflight_report_max_per_minute` | 15 / 30 | Seconds after which a request whose response has not finished is reported once, before it ends, as `gate.health` (tag `gate:in_progress`), and the cap per minute (0 seconds disables; 0 for the cap = unlimited). `inflight` in `/__tokiwa/health` shows the number in flight and the age in seconds of the oldest |
 | `gate.spool_max_mb` / `gate.spool_dir` | 256 / None (`<server.data_dir>/gate-spool-<sensor_id>`) | Upper limit (MiB; 0 = memory only) and location of the disk space that holds events waiting to be sent once they exceed half of the memory queue (`--max-queue`) while the server is down. They are sent oldest first after recovery |
 | `gate.persist_policy` / `gate.policy_cache_file` / `gate.policy_cache_max_age_hours` | true / none (`<server.data_dir>/gate-policy-<sensor_id>.json`) / 168 | Save the fetched policy and enforce it at startup when the server is unreachable |
-| `gate.server_degraded_after_minutes` | 5 | When the server has gone this many minutes without confirming the policy, the Gate's health (the operator-facing body) becomes `degraded` (HTTP stays 200). 0 disables |
+| `gate.server_degraded_after_minutes` | 2 | When the server has gone this many minutes without confirming the policy, the Gate's health (the operator-facing body) becomes `degraded` (HTTP stays 200). 0 disables |
 | `agent.server_url` | `http://127.0.0.1:8788` | TOKIWA server |
 | `agent.ingest_token` | None | API token (scope: ingest) |
 | `agent.interval_seconds` | 10 | Host sensor collection interval |

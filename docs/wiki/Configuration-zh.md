@@ -194,6 +194,7 @@ deception:
 | `gate.trust_forwarded_for` | false | 信任 `X-Forwarded-For` |
 | `gate.max_request_headers` | 100 | 请求头行数超过此值的请求不转发给上游，返回 431（0 表示不限制） |
 | `gate.forward_client_headers` | `[]` | 默认会移除的 `X-Real-IP`、`Forwarded`、`CF-Connecting-IP`、`X-Original-URL` 等请求头中，要原样转发给上游的那些（仅限前置的可信代理所添加的） |
+| `gate.protected_paths` | `[]` | 上游上真实存在但绝不能被提供的文件（真实的 `/.env`、`/.git/` 等）。精确路径，或以 `*` 结尾的前缀（`["/.env", "/.git/*"]`）。对匹配的请求及其写法变体，Gate 自己始终返回 404，并且不会转发到上游。与服务器策略无关。`/`、`/*` 这类会匹配整个站点的条目会给出警告并被忽略（设置 `TOKIWA_STRICT_CONFIG=1` 时拒绝启动） |
 | `gate.tarpit_max_concurrent` / `gate.tarpit_max_per_client` | 256 / 8 | tarpit 同时挂起的请求上限（总计 / 同一 IP）。超出的请求返回 429。0 表示不限制 |
 | `gate.trusted_proxies` | `[]` | 读取其 `X-Forwarded-For` 的对端（前置 LB / CDN 的 IP / CIDR）。为空时保持旧行为（信任所有对端）并警告 |
 | `gate.body_idle_timeout_seconds` / `gate.body_total_timeout_seconds` | 15 / 120 | 请求体的空闲 / 总时间上限。超出返回 408。0 表示不限制 |
@@ -201,7 +202,7 @@ deception:
 | `gate.inflight_report_seconds` / `gate.inflight_report_max_per_minute` | 15 / 30 | 响应迟迟没有结束的请求，在结束之前只通报 1 次（作为 `gate.health`，标签 `gate:in_progress`）所需经过的秒数，以及每分钟的上限（0 秒表示关闭，上限为 0 表示不限制）。`/__tokiwa/health` 的 `inflight` 中给出处理中的数量和最旧请求已持续的秒数 |
 | `gate.spool_max_mb` / `gate.spool_dir` | 256 / 无（`<server.data_dir>/gate-spool-<sensor_id>`） | 服务器停止期间，待发送事件超过内存队列（`--max-queue`）的一半后，存放它们的磁盘空间的上限（MiB；0 表示仅用内存）和位置。恢复后按从旧到新的顺序发送 |
 | `gate.persist_policy` / `gate.policy_cache_file` / `gate.policy_cache_max_age_hours` | true / 无（`<server.data_dir>/gate-policy-<sensor_id>.json`）/ 168 | 保存获取到的策略，启动时服务器不可达也强制执行 |
-| `gate.server_degraded_after_minutes` | 5 | 服务器在这么多分钟内没有确认策略时，Gate 的健康状态（面向运维人员的正文）变为 `degraded`（HTTP 仍为 200）。0 表示关闭 |
+| `gate.server_degraded_after_minutes` | 2 | 服务器在这么多分钟内没有确认策略时，Gate 的健康状态（面向运维人员的正文）变为 `degraded`（HTTP 仍为 200）。0 表示关闭 |
 | `agent.server_url` | `http://127.0.0.1:8788` | TOKIWA 服务器 |
 | `agent.ingest_token` | 无 | API 令牌（scope: ingest） |
 | `agent.interval_seconds` | 10 | 主机传感器的采集间隔 |
