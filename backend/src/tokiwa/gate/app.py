@@ -44,6 +44,7 @@ from tokiwa.gate.netmatch import IpTable, client_bucket_key, parse_ip, resolve_f
 from tokiwa.gate.policy import (
     TARPIT_MAX_MS,
     CompiledPolicy,
+    PolicyEvent,
     PolicyManager,
     fold_overlong,
     path_anomalies,
@@ -66,8 +67,9 @@ from tokiwa.gate.proxy import (
 )
 from tokiwa.gate.ratelimit import TokenBucketLimiter
 from tokiwa.gate.servertls import check_server_path, server_tls
-from tokiwa.gate.shipper import EventShipper
+from tokiwa.gate.shipper import HEALTH_DATASET, EventShipper
 from tokiwa.gate.tokens import TokenSource
+from tokiwa.schemas.events import Event, EventKind
 from tokiwa.schemas.response import DecoyRoute
 
 log = logging.getLogger(__name__)
@@ -175,6 +177,8 @@ class Gate:
             cache_file=_policy_cache_file(settings),
             cache_max_age_hours=settings.policy_cache_max_age_hours,
             pinned_keys=pinned_keys_from(settings),
+            clock=clock,
+            on_event=self._policy_event,
         )
         self.shipper = EventShipper(
             self.server_client,
@@ -284,11 +288,61 @@ class Gate:
                 await asyncio.sleep(1.0)
 
     # -------------------------------------------------------------------------------------------- health
+    def _policy_event(self, ev: PolicyEvent) -> None:
+        """Ship what the policy path wants the server to know (outage, refused policy ...) as a ``gate.health`` event.
+
+        Same dataset as the shipper's drop report: it is the one a bound token may always send (ingest
+        ALWAYS_ALLOWED_DATASETS), so the report cannot get a whole batch refused.
+        """
+        self.shipper.submit(
+            Event(
+                kind=EventKind.CUSTOM,
+                dataset=HEALTH_DATASET,
+                sensor_id=self.settings.sensor_id,
+                message=ev.message[:1000],
+                tags=["gate:health", f"gate:policy_{ev.kind}"],
+                labels=ev.labels,
+            )
+        )
+
+    def degraded_reasons(self) -> list[str]:
+        """Why the Gate is not fully doing its job right now (#190); empty = fine.
+
+        The status code of ``/__tokiwa/health`` stays 200 either way (Docker's HEALTHCHECK and the compose smoke test
+        read the status code, not the body, and a Gate that restarts because the *server* is down would make things
+        worse); this list is for whoever reads the body.
+        """
+        reasons: list[str] = []
+        minutes = self.settings.server_degraded_after_minutes
+        age = self.policy.unconfirmed_seconds()
+        if minutes > 0 and age >= minutes * 60:
+            what = self.policy.last_rejection or self.policy.last_error or "no answer"
+            enforcing = (
+                "no policy"
+                if self.policy.current.version is None
+                else f"policy {self.policy.source or 'held'}"
+            )
+            reasons.append(
+                f"policy_unconfirmed: {int(age // 60)} min since the server confirmed a policy ({what}); "
+                f"enforcing {enforcing}"
+            )
+        if self.policy.content_rejections:
+            reasons.append(
+                f"policy_content_rejected: {len(self.policy.content_rejections)} item(s) refused by the HTML / "
+                f"decoy allowlist ({self.policy.content_rejections[0]})"
+            )
+        return reasons
+
     async def health(self, request: Request) -> JSONResponse:
         body: dict[str, Any] = {"status": "ok"}
         peer = parse_ip(request.client.host if request.client else None)
-        # Details only for operators (loopback / private networks); the internet just sees "ok".
+        # Details only for operators (loopback / private networks); the internet just sees "ok" - an endpoint that
+        # told anyone "degraded" would also tell an attacker that cutting the Gate off from the server worked.
         if peer is not None and (peer.is_loopback or peer.is_private):
+            reasons = self.degraded_reasons()
+            if reasons:
+                body["status"] = "degraded"
+                body["degraded"] = reasons
             body.update(
                 sensor_id=self.settings.sensor_id,
                 upstream=self.settings.upstream,

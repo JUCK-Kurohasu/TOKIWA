@@ -140,6 +140,10 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   `GET /api/v1/gate/policy-key` で取り、**サーバーのコンソールなど信頼できる経路で** Gate の `TOKIWA_GATE__POLICY_PUBLIC_KEY` に設定します。
   設定しない Gate は従来どおり受け入れますが、ヘルスの `policy.policy_signature` は `unverified` になります。鍵を入れ替えるときは、先に新しい鍵を
   Gate のピン留めに足し（旧鍵も残す）、サーバーの鍵ファイルを削除し、全 Gate が新鍵を持ってから旧鍵を外します。
+- **サーバーと繋がらないとき・ポリシーの異常**: サーバーがポリシーを確認しない状態が 5 分（`gate.server_degraded_after_minutes`）続くと、
+  `/__tokiwa/health` の本文が `degraded` になります（運用者向けの本文だけ。HTTP は 200 のまま）。サーバーが戻ると、ポリシーなし・保存ファイル・
+  最後のポリシーで動いた時間を報告します。署名の検証失敗・古いポリシーへの巻き戻り・遮断やデコイの一括消失も報告し、サーバーでは
+  `sensor.gate_policy_health` のアラートになります（送信元 IP なし。`gate` スコープの無いトークンからの報告は無視）。
 - **挿入 HTML・デコイの許可リスト**: ポリシーが全ページに挿入する HTML（AI カナリア）とデコイは、Gate 自身が許可リストで検査します。`<script>` `<iframe>` `<form>`
   `<object>` `<embed>`、`on*` 属性、`javascript:` や外部への URL などは返さず、ポリシーの残りはそのまま強制します。拒否した内容は ERROR ログと
   `/__tokiwa/health` の `policy.content_rejected` / `content_rejections` に出ます。サーバーが既定で作るカナリア・デコイは全部通ります。自分で書いた

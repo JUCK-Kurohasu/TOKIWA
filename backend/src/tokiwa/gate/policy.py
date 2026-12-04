@@ -57,6 +57,26 @@ FULL_FETCH_SECONDS = 60.0
 
 
 @dataclass(frozen=True, slots=True)
+class PolicyEvent:
+    """Something about the policy path the server should hear about (shipped as a ``gate.health`` event).
+
+    ``kind``: ``outage`` (the Gate ran without a server-confirmed policy for a while, #190), ``rejected`` (a policy failed
+    the signature check), ``content_rejected`` (the HTML / decoy allowlist refused part of a policy), ``rollback`` and
+    ``purge`` (see :meth:`PolicyManager._check_rollback` / ``_check_purge``).
+    """
+
+    kind: str
+    message: str
+    labels: dict[str, str]
+
+
+OUTAGE_REPORT_MIN_SECONDS = 60.0  # shorter gaps (a server restart) are not worth an event
+REJECTION_EVENT_INTERVAL = 600.0  # a persisting rejection is re-reported at most this often
+# A purge (#139 (5)) = at least this many blocks in force and at most a tenth of them left in the next policy.
+PURGE_MIN_BLOCKED = 5
+
+
+@dataclass(frozen=True, slots=True)
 class Signed:
     """The signature the installed policy came with (also what is saved with it)."""
 
@@ -426,8 +446,10 @@ class PolicyManager:
         cache_file: Path | None = None,
         cache_max_age_hours: float = 168.0,
         pinned_keys: list[PinnedKey] | None = None,
+        on_event: Callable[[PolicyEvent], None] | None = None,
     ) -> None:
         self._client = client
+        self.on_event = on_event
         self.cache_file = cache_file
         self.cache_max_age = timedelta(hours=max(0.0, cache_max_age_hours))
         self.source: str | None = None  # "cache" until the first successful fetch, then "server"
@@ -463,6 +485,18 @@ class PolicyManager:
         # "html_injection:tag:script" / "decoy:/x:content_type:image/svg+xml".
         self.content_rejections: list[str] = []
         self.content_rejected_total = 0
+        # "Unconfirmed" = no verified answer from the server (200 / 304) since ``_unconfirmed_since``. Starts at process
+        # start; a start-up that gets its first answer in a second is not an outage. ``_outage_time`` is how long the
+        # Gate enforced nothing (``none``), the copy saved on disk (``saved``) or the last policy it had fetched
+        # (``held``) in that stretch, and ``_outage_cause`` what went wrong (#190).
+        self.started_monotonic = self._clock()
+        self._unconfirmed_since: float | None = self.started_monotonic
+        self._unconfirmed_tick = self.started_monotonic
+        self._outage_time: dict[str, float] = {"none": 0.0, "saved": 0.0, "held": 0.0}
+        self._outage_cause: str | None = None
+        self.outages = 0
+        self.longest_outage_seconds = 0.0
+        self._event_at: dict[str, float] = {}
 
     @property
     def signature_state(self) -> str:
@@ -470,6 +504,37 @@ class PolicyManager:
         if self._current.version is None and self._source is None:
             return "none"
         return "verified" if self._signed is not None and self._signed.verified else "unverified"
+
+    def unconfirmed_seconds(self) -> float:
+        """How long since the server last confirmed a policy (0 when it did just now). Monotonic clock."""
+        since = (
+            self.last_success_monotonic if self.last_success_monotonic is not None else self.started_monotonic
+        )
+        return max(0.0, self._clock() - since)
+
+    def _emit(self, event: PolicyEvent, *, key: str | None = None, min_interval: float = 0.0) -> None:
+        """Hand ``event`` to the Gate (which ships it); never raises. ``min_interval``: per ``key``, seconds."""
+        now = self._clock()
+        if key is not None and min_interval > 0:
+            last = self._event_at.get(key)
+            if last is not None and now - last < min_interval:
+                return
+            self._event_at[key] = now
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(event)
+        except Exception:  # reporting must never break the policy loop
+            log.exception("gate: could not report policy event %s", event.kind)
+
+    def _note_unconfirmed(self) -> None:
+        """Account the time since the last note to what the Gate was enforcing meanwhile."""
+        if self._unconfirmed_since is None:
+            return
+        now = self._clock()
+        mode = "none" if self._source is None else ("saved" if self.source == "cache" else "held")
+        self._outage_time[mode] += max(0.0, now - self._unconfirmed_tick)
+        self._unconfirmed_tick = now
 
     @property
     def current(self) -> CompiledPolicy:
@@ -487,6 +552,9 @@ class PolicyManager:
         """
         if policy.version == self._current.version:
             return False
+        if now is None:  # a fresh answer from the server (not the copy read back at start-up)
+            self._check_rollback(policy)
+            self._check_purge(policy)
         policy, content_rejections = sanitize_policy(policy)
         self.content_rejections = content_rejections
         if content_rejections:
@@ -497,6 +565,19 @@ class PolicyManager:
                 policy.version,
                 len(content_rejections),
                 "; ".join(content_rejections[:3]),
+            )
+            self._emit(
+                PolicyEvent(
+                    "content_rejected",
+                    f"Gate refused to serve {len(content_rejections)} item(s) of policy {policy.version} "
+                    "(outside the HTML / decoy allowlist): the AI canary or decoys are missing.",
+                    {
+                        "health.policy_event": "content_rejected",
+                        "health.policy_content_rejected": str(len(content_rejections)),
+                        "health.policy_content_first": content_rejections[0][:200],
+                        "health.policy_version": str(policy.version),
+                    },
+                )
             )
         received = self._clock()
         base = now or policy.generated_at
@@ -542,6 +623,7 @@ class PolicyManager:
 
     def _confirmed(self) -> None:
         """The server answered with a policy (or "unchanged") that passed the checks."""
+        self._end_outage()
         if self._consecutive_failures:
             log.info("gate policy fetch recovered after %d failures", self._consecutive_failures)
         self._consecutive_failures = 0
@@ -550,6 +632,109 @@ class PolicyManager:
         self.last_success = utcnow()
         self.last_success_monotonic = self._clock()
         self.source = "server"
+
+    def _check_rollback(self, new: GatePolicy) -> None:
+        """Report a policy whose ``generated_at`` is older than the one in force (audit #139 (5)).
+
+        A replayed older answer keeps a valid signature, so signing alone does not catch it; the server's clock
+        stepping back looks the same. Reported, not refused: refusing would freeze a Gate whose server clock was
+        corrected, and the newer policy is what the server will keep sending anyway.
+        """
+        old = self._source
+        if old is None or new.generated_at >= old.generated_at:
+            return
+        back = (old.generated_at - new.generated_at).total_seconds()
+        self._emit(
+            PolicyEvent(
+                "rollback",
+                f"Gate received policy {new.version} generated {int(back)} s before the one in force "
+                f"({old.version}): a replayed older answer or a server clock that stepped back.",
+                {
+                    "health.policy_event": "rollback",
+                    "health.policy_rollback_seconds": str(int(back)),
+                    "health.policy_version": str(new.version),
+                    "health.policy_previous_version": str(old.version),
+                },
+            ),
+            key="rollback",
+            min_interval=REJECTION_EVENT_INTERVAL,
+        )
+
+    def _check_purge(self, new: GatePolicy) -> None:
+        """Report a policy that drops most blocks or every decoy in one step (audit #139 (5)).
+
+        Compared with the policy in force *after* local expiry (entries the Gate already let run out are not in
+        ``_source`` any more), so blocks that simply expired are not a purge. A bulk revert on the server looks the
+        same as a wiped policy; the alert says so.
+        """
+        old = self._source
+        if old is None:
+            return
+        gone: list[str] = []
+        if len(old.blocked) >= PURGE_MIN_BLOCKED and len(new.blocked) * 10 <= len(old.blocked):
+            gone.append(f"blocked {len(old.blocked)} -> {len(new.blocked)}")
+        if old.decoys and not new.decoys:
+            gone.append(f"decoys {len(old.decoys)} -> 0")
+        if not gone:
+            return
+        self._emit(
+            PolicyEvent(
+                "purge",
+                f"Gate received policy {new.version} with {'; '.join(gone)} compared with the one in force "
+                f"({old.version}).",
+                {
+                    "health.policy_event": "purge",
+                    "health.policy_purge": "; ".join(gone),
+                    "health.policy_version": str(new.version),
+                    "health.policy_previous_version": str(old.version),
+                },
+            ),
+            key="purge",
+            min_interval=REJECTION_EVENT_INTERVAL,
+        )
+
+    def _end_outage(self) -> None:
+        if self._unconfirmed_since is None:
+            return
+        self._note_unconfirmed()
+        total = self._clock() - self._unconfirmed_since
+        times = dict(self._outage_time)
+        cause = self._outage_cause
+        self._unconfirmed_since = None
+        self._outage_time = {"none": 0.0, "saved": 0.0, "held": 0.0}
+        self._outage_cause = None
+        if total < OUTAGE_REPORT_MIN_SECONDS:
+            return
+        self.outages += 1
+        self.longest_outage_seconds = max(self.longest_outage_seconds, total)
+        parts = []
+        if times["none"] >= 1:
+            parts.append(f"{times['none'] / 60:.1f} min with no policy at all")
+        if times["saved"] >= 1:
+            parts.append(f"{times['saved'] / 60:.1f} min on the policy saved on disk")
+        if times["held"] >= 1:
+            parts.append(f"{times['held'] / 60:.1f} min on the last policy fetched")
+        message = (
+            f"Gate ran {total / 60:.1f} min without a server-confirmed policy ({'; '.join(parts) or 'no detail'}); "
+            f"cause: {cause or 'unknown'}. Blocks added in that window were not enforced, entries kept their "
+            "local expiry."
+        )
+        log.warning("gate policy: %s", message)
+        self._emit(
+            PolicyEvent(
+                "outage",
+                message,
+                {
+                    "health.policy_event": "outage",
+                    "health.policy_outage_seconds": str(int(total)),
+                    "health.policy_none_seconds": str(int(times["none"])),
+                    "health.policy_saved_seconds": str(int(times["saved"])),
+                    "health.policy_held_seconds": str(int(times["held"])),
+                    "health.policy_outage_cause": (cause or "unknown")[:200],
+                    "health.policy_version": str(self._current.version or ""),
+                },
+            )
+        )
 
     async def refresh(self) -> bool:
         """Fetch once. Never raises (fail-open); returns True when a new policy was installed."""
@@ -633,6 +818,22 @@ class PolicyManager:
                 self._current.version,
             )
         self._failed(f"policy rejected: {reason}", quiet=True)
+        self._emit(
+            PolicyEvent(
+                "rejected",
+                f"Gate refused a policy from the server ({reason}); it keeps enforcing policy {self._current.version}. "
+                "The answer was not signed by a pinned server key: a wrong pin, a rotated server key, an old "
+                "server, or someone on the path.",
+                {
+                    "health.policy_event": "rejected",
+                    "health.policy_rejection": reason,
+                    "health.policy_rejected_total": str(self.rejected),
+                    "health.policy_version": str(self._current.version or ""),
+                },
+            ),
+            key=f"rejected:{reason}",
+            min_interval=REJECTION_EVENT_INTERVAL,
+        )
 
     # ------------------------------------------------------------------ local copy (audit #32)
     def load_cache(self) -> bool:
@@ -759,6 +960,15 @@ class PolicyManager:
     def _failed(self, reason: str, *, quiet: bool = False) -> None:
         self.errors += 1
         self.last_error = reason
+        if self._unconfirmed_since is None:  # the first failure after a confirmed answer starts an outage
+            self._unconfirmed_since = self._unconfirmed_tick = self._clock()
+        self._note_unconfirmed()
+        rejected = reason.startswith("policy rejected")
+        if self._outage_cause is None or (rejected and not self._outage_cause.startswith("policy rejected")):
+            self._outage_cause = (
+                reason  # the first cause; a signature rejection is more telling than a timeout
+            )
+
         # Log the first failure loudly, then quietly until recovery (avoid flooding during an outage).
         if not quiet:
             level = logging.WARNING if self._consecutive_failures == 0 else logging.DEBUG
@@ -793,4 +1003,8 @@ class PolicyManager:
             # Audit #139: content refused by the HTML / decoy allowlist (the rest of the policy is enforced).
             "content_rejected": len(self.content_rejections),
             "content_rejections": self.content_rejections[:10],
+            # #190: how long since the server last confirmed a policy, and past outages.
+            "unconfirmed_seconds": int(self.unconfirmed_seconds()),
+            "outages": self.outages,
+            "longest_outage_seconds": int(self.longest_outage_seconds),
         }

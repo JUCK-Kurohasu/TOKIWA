@@ -543,6 +543,12 @@ class GateSettings(BaseModel):
     # (a typo must not quietly turn verification off).
     policy_public_key: str | None = None
     policy_public_key_file: Path | None = None
+    # Audit #190: when no policy has been confirmed by the server (200 / 304 that passed the checks) for this many
+    # minutes - server down, unreachable, or its answers refused - /__tokiwa/health reports status "degraded" to
+    # operators (HTTP status stays 200, see docs/gate.md) and, once the server answers again, the Gate sends a
+    # gate.health event saying how long it ran without a policy / on the saved one. 5 = well past a server restart or
+    # upgrade, and past the 2 minutes after which the server itself calls a silent Gate stale. 0 = never degraded.
+    server_degraded_after_minutes: float = Field(default=5.0, ge=0)
     # A saved policy older than this (by its generated_at) is not enforced at startup. 0 = no limit.
     policy_cache_max_age_hours: float = Field(default=168.0, ge=0)
     trust_forwarded_for: bool = False
