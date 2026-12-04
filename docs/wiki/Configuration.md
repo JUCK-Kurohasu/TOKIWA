@@ -186,6 +186,7 @@ deception:
 | `gate.body_idle_timeout_seconds` / `gate.body_total_timeout_seconds` | 15 / 120 | リクエストボディの無通信 / 全体の上限。超えると 408。0 で無制限 |
 | `gate.max_requests_per_client` | 64 | 同じ送信元 IP の処理中リクエスト数の上限。超えると 429。0 で無制限。LB の背後では `trust_forwarded_for` + `trusted_proxies` が前提（無いと全利用者が 1 アドレスに見える） |
 | `gate.persist_policy` / `gate.policy_cache_file` / `gate.policy_cache_max_age_hours` | true / なし（`<server.data_dir>/gate-policy-<sensor_id>.json`）/ 168 | 取得したポリシーを保存し、起動時にサーバー不達でも強制する |
+| `gate.server_degraded_after_minutes` | 5 | サーバーがポリシーを確認しない状態がこの分数続くと、Gate のヘルス（運用者向けの本文）が `degraded` になる（HTTP は 200 のまま）。0 で無効 |
 | `agent.server_url` | `http://127.0.0.1:8788` | TOKIWA サーバー |
 | `agent.ingest_token` | なし | API トークン（scope: ingest） |
 | `agent.interval_seconds` | 10 | ホストセンサーの収集間隔 |
