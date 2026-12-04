@@ -270,6 +270,10 @@ class WebDetectionSettings(BaseModel):
     bola_min_ids: int = Field(default=30, ge=3, le=256)  # sequential numeric IDs (UUIDs: twice this)
     bola_min_ids_mixed: int = Field(default=12, ge=3, le=256)  # IDs when 403/404 and 2xx answers are mixed
     bola_denied_statuses: list[int] = Field(default_factory=lambda: [403, 404])
+    # Severity of an enumeration by a caller that sent no credential at all (Gate events only; never high). Public
+    # catalogues (crawlers walk /products/1..N): "info". The default "low" is visible but opens no incident. APIs that
+    # return personal data without a login (sequential invoice URLs, unauthenticated IDOR): "medium".
+    bola_unauthenticated_severity: Literal["info", "low", "medium"] = "low"
     bola_exclude_path_regex: str = ""  # routes never counted (public catalogue crawls ...); case-insensitive
     bola_max_tracked: int = Field(
         default=4096, ge=16, le=1_000_000
@@ -316,9 +320,11 @@ class DetectionSettings(BaseModel):
     # that retries every few minutes is "one alert, count 5000" for weeks, with one triage and one notification). With
     # a value here a hit more than this many seconds after the alert's ``first_seen`` opens a new alert (linked to the
     # old one in ``details.continues_alert``), which is triaged and notified again: the cost is one more LLM triage
-    # and one more notification per attacker and period. 0 = no limit (the behaviour so far). 86400 (a day) is a
-    # sensible value for production; docs/detection/web.md section 5.
-    dedup_max_merge_seconds: int = Field(default=0, ge=0)
+    # and one more notification per attacker and period. Default 86400 (a day, decision 7a of the PR #243 review):
+    # a fingerprint that keeps hitting opens a new alert after a day and is notified again (daily thinning of those
+    # notifications is the notify module's job, not dedup's). 0 = no limit (the behaviour before); docs/detection/web.md
+    # section 5.
+    dedup_max_merge_seconds: int = Field(default=86_400, ge=0)
     # ADR-0008 C: an actor rotating addresses inside one prefix (IPv4 /24, IPv6 /64 by default) toward the same host
     # with the same kind of client is one campaign: web alerts dedupe per campaign instead of per address (#73).
     campaigns_enabled: bool = True
@@ -331,6 +337,11 @@ class DetectionSettings(BaseModel):
     prefix_rotation_enabled: bool = True
     prefix_rotation_window_seconds: float = Field(default=600.0, ge=10.0, le=86_400.0)
     prefix_rotation_min_addresses: int = Field(default=16, ge=2, le=100_000)
+    # Decision 3B (PR #243 review): the thresholds above are not measured on real traffic, so the detector starts in
+    # observation mode: every alert is INFO (never opens an incident, never reaches triage proposals) and
+    # ``details.severity_if_enforced`` says what it would have been (low / medium). Set false once the data shows the
+    # thresholds fit your network: LOW at the threshold, MEDIUM at 4x.
+    prefix_rotation_observe_only: bool = True
     # Paths of LLM-backed applications protected by TOKIWA (prompt-injection detection applies here).
     llm_app_paths: list[str] = Field(default_factory=lambda: ["/api/chat", "/v1/chat/completions", "/chat"])
     session_idle_timeout_seconds: int = 1800
