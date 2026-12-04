@@ -439,6 +439,14 @@ class GateSettings(BaseModel):
     # restarted during a server outage keeps blocking. None = <server.data_dir>/gate-policy-<sensor_id>.json.
     persist_policy: bool = True
     policy_cache_file: Path | None = None
+    # Audit #139: the server signs each policy with an Ed25519 key. Pin its public key here (``ed25519:<base64>`` from
+    # `tokiwa gate policy-key`; several keys separated by commas / spaces while the server key is rotated) and the Gate
+    # refuses an unsigned / wrongly signed policy - fetched or read from policy_cache_file - and keeps the last good
+    # one. Unset: policies are accepted without verification (health / stats say `unverified`; startup warns).
+    # policy_public_key_file: one key per line. A named file that is missing or holds no key refuses startup
+    # (a typo must not quietly turn verification off).
+    policy_public_key: str | None = None
+    policy_public_key_file: Path | None = None
     # A saved policy older than this (by its generated_at) is not enforced at startup. 0 = no limit.
     policy_cache_max_age_hours: float = Field(default=168.0, ge=0)
     trust_forwarded_for: bool = False

@@ -14,12 +14,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from tokiwa.gate.app import Gate
+from tokiwa.policy_signing import signature_headers
 from tokiwa.schemas.response import GatePolicy
 from tokiwa.util import utcnow
 
@@ -41,6 +43,12 @@ class FakeServer:
         self.batches: list[dict[str, Any]] = []
         self.policy_requests = 0
         self.tokens: list[str | None] = []
+        # Policy signing (audit #139): when ``signing_key`` is set the body is signed like the real server does;
+        # ``tamper`` may rewrite (headers, body) after signing to model an interceptor / a bad server.
+        self.signing_key: Ed25519PrivateKey | None = None
+        self.tamper: Callable[[dict[str, str], bytes], tuple[dict[str, str], bytes]] | None = None
+        self.etag_support = False  # answer If-None-Match with 304 like the real endpoint
+        self.conditional_requests = 0
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         if self.down:
@@ -52,7 +60,17 @@ class FakeServer:
                 return httpx.Response(200, json=self.raw_policy)
             if self.policy is None or self.policy_status != 200:
                 return httpx.Response(self.policy_status if self.policy_status != 200 else 404)
-            return httpx.Response(200, json=self.policy.model_dump(mode="json"))
+            if request.headers.get("if-none-match"):
+                self.conditional_requests += 1
+                if self.etag_support and request.headers["if-none-match"] == f'"{self.policy.version}"':
+                    return httpx.Response(304, headers={"etag": f'"{self.policy.version}"'})
+            body = json.dumps(self.policy.model_dump(mode="json")).encode()
+            headers = {"content-type": "application/json"}
+            if self.signing_key is not None:
+                headers.update(signature_headers(self.signing_key, body))
+            if self.tamper is not None:
+                headers, body = self.tamper(headers, body)
+            return httpx.Response(200, content=body, headers=headers)
         if request.url.path == "/api/v1/ingest/events":
             if self.ingest_status != 200:
                 return httpx.Response(self.ingest_status, json={"detail": "nope"})

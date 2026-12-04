@@ -50,6 +50,8 @@ def resolve_settings(
     server_client_cert: Path | None = None,
     server_client_key: Path | None = None,
     allow_insecure_server: bool | None = None,
+    policy_public_key: str | None = None,
+    policy_public_key_file: Path | None = None,
     sensor_id: str | None = None,
     capture_body_bytes: int | None = None,
     trust_forwarded_for: bool | None = None,
@@ -81,6 +83,10 @@ def resolve_settings(
         update["server_client_key"] = server_client_key
     if allow_insecure_server is not None:
         update["allow_insecure_server"] = allow_insecure_server
+    if policy_public_key:
+        update["policy_public_key"] = policy_public_key
+    if policy_public_key_file is not None:
+        update["policy_public_key_file"] = policy_public_key_file
     if sensor_id:
         update["sensor_id"] = sensor_id
     if capture_body_bytes is not None:
@@ -94,6 +100,52 @@ def resolve_settings(
     if flush_interval is not None:
         update["flush_interval_seconds"] = flush_interval
     return base.model_copy(update=update)
+
+
+@app.command("policy-key")
+def policy_key(
+    json_out: bool = typer.Option(False, "--json", help="Print JSON instead of text"),
+) -> None:
+    """Print the server's policy signing PUBLIC key, to pin on each Gate (run on the server host / in its container).
+
+    Reads ``<server.data_dir>/gate-policy-signing.key`` and creates it (mode 600) when the server has not yet. Only the
+    public half is printed. Pin it: ``tokiwa gate run --policy-public-key ed25519:...`` (or
+    ``TOKIWA_GATE__POLICY_PUBLIC_KEY``). Deleting the key file rotates the key: pinned Gates then refuse the
+    server until they get the new one.
+    """
+    import json
+
+    from tokiwa.policy_signing import (
+        ALGORITHM,
+        key_file,
+        key_id_of,
+        load_signing_key,
+        public_key_text,
+    )
+
+    data_dir = get_settings().server.data_dir
+    try:
+        key = load_signing_key(data_dir)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"error: policy signing key unavailable ({key_file(data_dir)}): {exc}", err=True)
+        raise typer.Exit(1) from exc
+    assert key is not None
+    public = key.public_key()
+    info = {
+        "algorithm": ALGORITHM,
+        "key_id": key_id_of(public),
+        "public_key": public_key_text(public),
+        "key_file": str(key_file(data_dir)),
+    }
+    if json_out:
+        typer.echo(json.dumps(info))
+        return
+    typer.echo(f"key id:     {info['key_id']}")
+    typer.echo(f"key file:   {info['key_file']}  (private; back it up with the database)")
+    typer.echo(f"public key: {info['public_key']}")
+    typer.echo(
+        "pin it:     TOKIWA_GATE__POLICY_PUBLIC_KEY=<public key>  (or --policy-public-key / --policy-public-key-file)"
+    )
 
 
 @app.command("run")
@@ -123,6 +175,14 @@ def run(
         None,
         "--allow-insecure-server/--no-allow-insecure-server",
         help="The path to the server is private (compose network, VPN): do not warn about plain http:// / --no-verify-tls",
+    ),
+    policy_public_key: str | None = typer.Option(
+        None,
+        help="Server's policy signing key (ed25519:<base64>, from `tokiwa gate policy-key`); with it the Gate "
+        "refuses a policy that is not signed by it. Several keys: comma-separated",
+    ),
+    policy_public_key_file: Path | None = typer.Option(
+        None, help="File with the server's policy public key(s), one per line (see --policy-public-key)"
     ),
     sensor_id: str | None = typer.Option(None, help="Sensor id recorded on events (default gate-1)"),
     capture_body_bytes: int | None = typer.Option(None, help="Request body prefix to capture (bytes)"),
@@ -175,6 +235,8 @@ def run(
         server_client_cert=server_client_cert,
         server_client_key=server_client_key,
         allow_insecure_server=allow_insecure_server,
+        policy_public_key=policy_public_key,
+        policy_public_key_file=policy_public_key_file,
         sensor_id=sensor_id,
         capture_body_bytes=capture_body_bytes,
         trust_forwarded_for=trust_forwarded_for,

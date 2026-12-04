@@ -169,6 +169,8 @@ API トークンで認証されるので、これらのパスは除外するか�
 ログイン中のセッションが無効になります（API トークンは DB 内のハッシュなので影響しません）。
 デセプションの鍵リング `deception.key`（同じく `/data`）も一緒に保存してください。失うとデコイ内の偽の認証情報・カナリアの値が変わり、既に攻撃者の手に渡った値が検知されなくなります（[デセプション](Deception)）。
 
+Gate のポリシー署名鍵 `gate-policy-signing.key`（同じく `/data`。初回のポリシー配信で作られます）も保存してください。失うと、公開鍵をピン留めした Gate は新しい公開鍵を渡すまでサーバーを拒否します（[センサー](Sensors) の「ポリシーの署名」）。
+
 SQLite は WAL モードなので、稼働中にファイルを直接コピーせず、オンラインバックアップ API を使います。
 
 ```bash
@@ -178,6 +180,7 @@ mkdir -p backups
 $C cp tokiwa:/data/backup.db  "backups/tokiwa-$(date +%F).db"
 $C cp tokiwa:/data/secret.key "backups/secret-$(date +%F).key"
 $C cp tokiwa:/data/deception.key "backups/deception-$(date +%F).key"
+$C cp tokiwa:/data/gate-policy-signing.key "backups/gate-policy-signing-$(date +%F).key"
 $C exec -T tokiwa rm /data/backup.db
 ```
 
@@ -188,11 +191,12 @@ $C stop tokiwa
 $C cp backups/tokiwa-YYYY-MM-DD.db  tokiwa:/data/tokiwa.db
 $C cp backups/secret-YYYY-MM-DD.key tokiwa:/data/secret.key
 $C cp backups/deception-YYYY-MM-DD.key tokiwa:/data/deception.key
+$C cp backups/gate-policy-signing-YYYY-MM-DD.key tokiwa:/data/gate-policy-signing.key
 $C run --rm --entrypoint sh tokiwa -c 'rm -f /data/tokiwa.db-wal /data/tokiwa.db-shm'
 $C start tokiwa
 ```
 
-PostgreSQL の場合は `pg_dump -Fc` / `pg_restore` を使い、`secret.key` と `deception.key` は別途保存します。
+PostgreSQL の場合は `pg_dump -Fc` / `pg_restore` を使い、`secret.key`・`deception.key`・`gate-policy-signing.key` は別途保存します。
 
 ## アップグレード
 

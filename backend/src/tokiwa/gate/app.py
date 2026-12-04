@@ -40,7 +40,13 @@ from starlette.routing import Mount, Route
 from tokiwa.config import ConfigError, GateSettings, RedactionSettings, get_settings, strict_config_enabled
 from tokiwa.gate.capture import BodyCapture, EventBuilder, Exchange, mime_type
 from tokiwa.gate.netmatch import IpTable, client_bucket_key, parse_ip, resolve_forwarded_client
-from tokiwa.gate.policy import TARPIT_MAX_MS, CompiledPolicy, PolicyManager, path_anomalies
+from tokiwa.gate.policy import (
+    TARPIT_MAX_MS,
+    CompiledPolicy,
+    PolicyManager,
+    path_anomalies,
+    pinned_keys_from,
+)
 from tokiwa.gate.proxy import (
     HOP_BY_HOP,
     HTTPX_FRAMING,
@@ -166,6 +172,7 @@ class Gate:
             refresh_seconds=settings.policy_refresh_seconds,
             cache_file=_policy_cache_file(settings),
             cache_max_age_hours=settings.policy_cache_max_age_hours,
+            pinned_keys=pinned_keys_from(settings),
         )
         self.shipper = EventShipper(
             self.server_client,

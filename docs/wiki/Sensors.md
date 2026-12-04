@@ -78,6 +78,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | server_ca_file | `--server-ca-file` | なし | サーバー証明書を発行した CA の PEM。公開 CA の一覧の**代わりに**これだけを信頼する。Gate は環境変数 `SSL_CERT_FILE` を読まないので、社内 CA・自己署名のサーバーに `https://` で繋ぐときに指定する。ファイルが読めないと起動を拒否する |
 | verify_tls | `--verify-tls/--no-verify-tls` | true | サーバー証明書を検証する（`agent.verify_tls` と同じ）。false は検証用だけ |
 | server_client_cert / server_client_key | `--server-client-cert` / `--server-client-key` | なし | 相互 TLS を要求するサーバー / プロキシ用のクライアント証明書（鍵が同じ PEM なら `key` は省略可） |
+| policy_public_key / policy_public_key_file | `--policy-public-key` / `--policy-public-key-file` | なし | サーバーのポリシー署名鍵（公開鍵）のピン留め。設定すると、署名のない・鍵の違う・改ざんされたポリシー（取得分も保存ファイルも）を拒否して最後の正しいポリシーを使い続けます。未設定は検証せず受け入れ（ヘルスは `unverified`、起動時に警告）。取り出し方は下の「ポリシーの署名」 |
 | allow_insecure_server | `--allow-insecure-server` | false | `server_url` が非ループバックへの平文 `http://`（または `verify_tls=false`）だと起動時に警告します（トークンが平文で流れ、経路上の誰でもサーバーになりすませるため）。`TOKIWA_STRICT_CONFIG=1` なら起動を拒否。docker 内部ネットワークや VPN など経路が私的なら true にして止めます（同梱の deploy / lab compose は true） |
 | ingest_token | `--token-file`（`--token` は `ps` で見えるので使わない） | なし | スコープ `ingest` と `gate` が必要。環境変数 `TOKIWA_GATE__INGEST_TOKEN` でも可 |
 | capture_body_bytes | `--capture-body-bytes` | 4096 | 捕捉するリクエストボディの先頭バイト数（0 で捕捉しない） |
@@ -121,6 +122,12 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   タイムアウトを持つ nginx やロードバランサを前に置いてください。
 - **再起動時のポリシー**: 最後に取得したポリシー（遮断・デコイ・カナリア）をファイルに保存し、起動直後にサーバーへ繋がらなくても
   それを強制します。期限の過ぎた項目は外します。Docker では `/data` にボリュームが要ります（`deploy/compose.yaml` の `gate-state`）。
+- **ポリシーの署名**: サーバーはポリシーを Ed25519 鍵で署名して返します（鍵は `data_dir/gate-policy-signing.key`、権限 600、初回に自動作成。バックアップ対象）。
+  Gate に公開鍵をピン留めすると、署名のない・違う鍵の・改ざんされたポリシー（保存ファイルも）を拒否し、最後の正しいポリシーを使い続けます。
+  公開鍵はサーバーで `tokiwa gate policy-key`（Docker なら `docker compose exec tokiwa tokiwa gate policy-key`）か、管理者の
+  `GET /api/v1/gate/policy-key` で取り、**サーバーのコンソールなど信頼できる経路で** Gate の `TOKIWA_GATE__POLICY_PUBLIC_KEY` に設定します。
+  設定しない Gate は従来どおり受け入れますが、ヘルスの `policy.policy_signature` は `unverified` になります。鍵を入れ替えるときは、先に新しい鍵を
+  Gate のピン留めに足し（旧鍵も残す）、サーバーの鍵ファイルを削除し、全 Gate が新鍵を持ってから旧鍵を外します。
 - **イベントの破棄**: サーバー停止中に送信待ちがあふれると、まず普通のページ閲覧（GET/HEAD・2xx/3xx・クエリなし・タグなし）から捨てます。
   捨てた件数は次にサーバーへ届く送信で `gate.health` イベントとして報告し、検知 `sensor.events_dropped` が出ます。
 - **隠された攻撃の形**: Gate がマスクや長さの上限で隠した値（Cookie・`X-Api-Key` の中身、上限を超えた部分、取り込み範囲より後ろの本文）に
