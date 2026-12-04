@@ -43,8 +43,33 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   | P6 スケール / 新機能 | #77 #81 / #116 #28 | ADR から |
 
 - **P1・P2 の進め方（このセッション）**: 統合担当（メイン）が worktree のサブエージェント（Sonnet、effort high。ユーザー指定で token 節約）
-  にレーン分けして実装させ、統合・全チェック・push・ドラフト PR まで行う。レーンと結果は下に追記する。
-- **次の一手**: P1・P2 の結果を確認 → ユーザーの判断（上の 6 件）→ P3・P4・P5 と方針 ADR（P7・P9・P10・P12）を振る。
+  にレーン分けして実装させ、統合・全チェック・push・ドラフト PR（JUCK-Kurohasu/TOKIWA#243）まで行う。
+- **レーンと状態（2026-12-04 05:50 UTC）**: 4 レーン中 3 レーンが **Sonnet の 5 時間上限（09:10 UTC リセット）で途中停止**。コミット済みの分だけを
+  メインのブランチにマージ済み。未コミットの作業は各 worktree（`.claude/worktrees/agent-<id>`、git 管理外）に残っている。09:15 UTC に同じエージェントを
+  再開する予約あり（新しいエージェントは起動しない）。**別セッションで引き継ぐ場合、worktree はこのコンテナにしか無い**ので、未コミット分はやり直しになる。
+
+  | レーン | マージ済み | 残り |
+  |---|---|---|
+  | P1-A #139 #190 | #139 (1) CA・verify・クライアント証明書、(2) 平文 http の警告（strict で拒否）、(3) Ed25519 のポリシー署名、(4) 挿入 HTML・デコイの許可リスト | #139 (5) 巻き戻し・全消去の検知、#190（worktree に未コミット） |
+  | P1-B #213 #191 #193 #201 | 全部（レーン完了） | #201 の相関・トリアージが `source.ip_prefix` を使う部分（担当外） |
+  | P2-A #50 | 検知器 10 個（nosql_injection・proto_pollution・mass_assignment・graphql_abuse・open_redirect・crlf_injection・host_header_poisoning・dangerous_upload・bola・jwt_header） | 良性コーパス L16/pass2 での 0 件確認・最終報告（レーン側の確認が未報告） |
+  | P2-B #212 #185 #198 | #212 先頭 + 末尾の検査、#185 Gate の捕捉を検査範囲に揃え末尾も捕捉（LLM の上限とは別の設定） | #198（worktree に未コミット） |
+
+- **統合後のチェック（マージ後の head）**: backend 2737 passed / 0 failed、ruff・format 緑、mypy は既知の 4 件のみ、server-env の生成ブロックは同期済み。
+  eval の tolerances と PostgreSQL は CI で確認する（PR を参照）。Wiki は日本語版だけ更新済み（`-en` / `-zh` / `-es` は全レーンの完了後に 1 体でまとめて揃える）。
+- **既定動作の変更（マージ済みの分）**:
+  - Gate: overlong UTF-8（`%c0%af` 等）でもデコイに当たる。処理中リクエストを health に出し、15 秒（`gate.inflight_report_seconds`）を超えたものは完了前に
+    `gate.health` で 1 回だけ知らせる（毎分 30 件まで）。**送信待ちのディスク退避が既定で有効**（`<data_dir>/gate-spool-<sensor_id>`、600、上限 256 MiB）。
+    `server_url` が非 loopback の `http://` なら起動時に警告（`TOKIWA_STRICT_CONFIG=1` で拒否）。ポリシーは常に署名され（鍵 `data_dir/gate-policy-signing.key`）、
+    Gate が公開鍵をピン留めしていなければ従来どおり受け入れて health に `unverified`。挿入 HTML・デコイは Gate が許可リストで検査し、自作の
+    `content_template` の HTML（`<style>`・`id`/`class` 等）は拒否されることがある。
+  - 検知: `net.prefix_rotation`（IPv6 の同じ /64 内でアドレス急増。既定 600 秒に 16 アドレスで LOW、4 倍で MEDIUM。未調整）と #50 の検知器 10 個が既定で有効。
+    Web 検知は長い値の末尾も検査する。`Endpoint.ip_prefix`（任意フィールド）をサーバーの enrich が付ける。
+  - 依存の追加: `cryptography`（ポリシー署名。要判断）。
+- **要判断（P1・P2 由来）**: (1) `cryptography` の追加。(2) ディスク退避を既定で有効・256 MiB にするか。(3) `net.prefix_rotation` の閾値（実測なし）。
+  (4) #213 は上流タイプ別の設定にせず全プロファイルの和集合で照合（デコイは実在しないパスなので余分な一致は無害、という判断）。
+- **次の一手**: 09:15 UTC 以降に 3 レーンを再開 → 完了ごとにマージ・チェック・push → Wiki の翻訳 → HANDOFF 更新。その後、ユーザーの判断（上の 6 件 + P1・P2 の要判断）
+  → P3・P4・P5 と方針 ADR（P7・P9・P10・P12）を振る。
 
 ## 簡単な Issue の片付け（2026-12-03、ブランチ `claude/nifty-hypatia-w9l629`、PR JUCK-Kurohasu/TOKIWA#242 は 2026-12-04 に main へマージ済み）— #111 #82 #207 #113 #214 #229 #232 #206
 
