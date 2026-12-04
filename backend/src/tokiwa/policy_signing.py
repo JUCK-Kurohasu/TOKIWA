@@ -4,7 +4,9 @@ Why: the policy decides what the protected site answers - blocks, decoy pages, a
 page. Over a network the Gate cannot fully trust (plain http://, a TLS-intercepting proxy, a hijacked DNS name) whoever
 answers ``GET /api/v1/gate/policy`` could rewrite the site. TLS alone authenticates the *connection*; this signs the
 *content*, so a Gate that has the server's public key pinned also rejects a tampered saved copy
-(``gate.policy_cache_file``) and a replayed older response.
+(``gate.policy_cache_file``). It does not prove freshness: a recorded older response still carries a valid signature.
+The Gate reports one whose ``generated_at`` is older than the policy in force (``PolicyManager._check_rollback``,
+audit #139 (5)) but applies it.
 
 What is signed: the **bytes of the response body exactly as sent**, prefixed with :data:`DOMAIN` (so the key can never
 be coaxed into signing something else that happens to be the same bytes). The Gate verifies ``response.content``
