@@ -201,7 +201,7 @@ deception:
 | `gate.inflight_report_seconds` / `gate.inflight_report_max_per_minute` | 15 / 30 | 応答が終わらない要求を、終わる前に 1 回だけ `gate.health`（タグ `gate:in_progress`）で知らせるまでの秒数と、1 分あたりの上限（0 秒で無効、上限 0 で無制限）。`/__tokiwa/health` の `inflight` に処理中の件数と最古の経過秒数 |
 | `gate.spool_max_mb` / `gate.spool_dir` | 256 / なし（`<server.data_dir>/gate-spool-<sensor_id>`） | サーバー停止中にメモリ（`--max-queue`）の半分を超えた送信待ちを置くディスクの上限（MiB。0 でメモリのみ）と場所。復旧後に古い順に送る |
 | `gate.persist_policy` / `gate.policy_cache_file` / `gate.policy_cache_max_age_hours` | true / なし（`<server.data_dir>/gate-policy-<sensor_id>.json`）/ 168 | 取得したポリシーを保存し、起動時にサーバー不達でも強制する |
-| `gate.server_degraded_after_minutes` | 5 | サーバーがポリシーを確認しない状態がこの分数続くと、Gate のヘルス（運用者向けの本文）が `degraded` になる（HTTP は 200 のまま）。0 で無効 |
+| `gate.server_degraded_after_minutes` | 2 | サーバーがポリシーを確認しない状態がこの分数続くと、Gate のヘルス（運用者向けの本文）が `degraded` になる（HTTP は 200 のまま）。0 で無効 |
 | `agent.server_url` | `http://127.0.0.1:8788` | TOKIWA サーバー |
 | `agent.ingest_token` | なし | API トークン（scope: ingest） |
 | `agent.interval_seconds` | 10 | ホストセンサーの収集間隔 |

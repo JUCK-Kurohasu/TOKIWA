@@ -199,7 +199,7 @@ deception:
 | `gate.inflight_report_seconds` / `gate.inflight_report_max_per_minute` | 15 / 30 | 响应迟迟没有结束的请求，在结束之前只通报 1 次（作为 `gate.health`，标签 `gate:in_progress`）所需经过的秒数，以及每分钟的上限（0 秒表示关闭，上限为 0 表示不限制）。`/__tokiwa/health` 的 `inflight` 中给出处理中的数量和最旧请求已持续的秒数 |
 | `gate.spool_max_mb` / `gate.spool_dir` | 256 / 无（`<server.data_dir>/gate-spool-<sensor_id>`） | 服务器停止期间，待发送事件超过内存队列（`--max-queue`）的一半后，存放它们的磁盘空间的上限（MiB；0 表示仅用内存）和位置。恢复后按从旧到新的顺序发送 |
 | `gate.persist_policy` / `gate.policy_cache_file` / `gate.policy_cache_max_age_hours` | true / 无（`<server.data_dir>/gate-policy-<sensor_id>.json`）/ 168 | 保存获取到的策略，启动时服务器不可达也强制执行 |
-| `gate.server_degraded_after_minutes` | 5 | 服务器在这么多分钟内没有确认策略时，Gate 的健康状态（面向运维人员的正文）变为 `degraded`（HTTP 仍为 200）。0 表示关闭 |
+| `gate.server_degraded_after_minutes` | 2 | 服务器在这么多分钟内没有确认策略时，Gate 的健康状态（面向运维人员的正文）变为 `degraded`（HTTP 仍为 200）。0 表示关闭 |
 | `agent.server_url` | `http://127.0.0.1:8788` | TOKIWA 服务器 |
 | `agent.ingest_token` | 无 | API 令牌（scope: ingest） |
 | `agent.interval_seconds` | 10 | 主机传感器的采集间隔 |

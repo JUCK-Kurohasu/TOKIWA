@@ -136,7 +136,7 @@ Operational knobs that exist only on the CLI: `--upstream-timeout` (30 seconds),
   `GET /api/v1/gate/policy-key`, and set it in the Gate's `TOKIWA_GATE__POLICY_PUBLIC_KEY` **over a trusted path such as the server console**.
   A Gate without it accepts policies as before, but `policy.policy_signature` in its health shows `unverified`. To rotate the key, first add the new key to the
   Gates' pins (keeping the old one), delete the server's key file, and remove the old key once every Gate has the new one.
-- **When the server is unreachable, and policy anomalies**: when the server goes 5 minutes (`gate.server_degraded_after_minutes`) without confirming the policy,
+- **When the server is unreachable, and policy anomalies**: when the server goes 2 minutes (`gate.server_degraded_after_minutes`) without confirming the policy,
   the body of `/__tokiwa/health` becomes `degraded` (only the operator-facing body; HTTP stays 200). When the server is back, the Gate reports how long it ran with no policy, with the saved file and
   with the last policy. It also reports signature verification failures, rollbacks to an older policy and the sudden disappearance of blocks or decoys, which become
   `sensor.gate_policy_health` alerts on the server (no source IP; reports from a token without the `gate` scope are ignored).

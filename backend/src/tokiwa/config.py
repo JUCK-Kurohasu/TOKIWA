@@ -560,9 +560,11 @@ class GateSettings(BaseModel):
     # Audit #190: when no policy has been confirmed by the server (200 / 304 that passed the checks) for this many
     # minutes - server down, unreachable, or its answers refused - /__tokiwa/health reports status "degraded" to
     # operators (HTTP status stays 200, see docs/gate.md) and, once the server answers again, the Gate sends a
-    # gate.health event saying how long it ran without a policy / on the saved one. 5 = well past a server restart or
-    # upgrade, and past the 2 minutes after which the server itself calls a silent Gate stale. 0 = never degraded.
-    server_degraded_after_minutes: float = Field(default=5.0, ge=0)
+    # gate.health event saying how long it ran without a policy / on the saved one. 2 = a blip of tens of seconds
+    # (a server restart) does not flip it, yet the operator is told earlier than with the previous 5; the policy is
+    # fetched every policy_refresh_seconds (5 s), and the outage report needs 60 s regardless (OUTAGE_REPORT_MIN_SECONDS).
+    # 0 = never degraded.
+    server_degraded_after_minutes: float = Field(default=2.0, ge=0)
     # A saved policy older than this (by its generated_at) is not enforced at startup. 0 = no limit.
     policy_cache_max_age_hours: float = Field(default=168.0, ge=0)
     trust_forwarded_for: bool = False

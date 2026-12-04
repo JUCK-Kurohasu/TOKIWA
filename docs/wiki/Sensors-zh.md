@@ -134,7 +134,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
   `GET /api/v1/gate/policy-key` 获取，并 **通过服务器控制台等可信途径** 设置到 Gate 的 `TOKIWA_GATE__POLICY_PUBLIC_KEY`。
   未设置的 Gate 照旧接受策略，但健康状态中的 `policy.policy_signature` 为 `unverified`。更换密钥时，先把新密钥加入
   Gate 的固定设置（同时保留旧密钥），删除服务器的密钥文件，待所有 Gate 都持有新密钥后再去掉旧密钥。
-- **与服务器断开时、策略异常**：服务器在 5 分钟（`gate.server_degraded_after_minutes`）内没有确认策略时，
+- **与服务器断开时、策略异常**：服务器在 2 分钟（`gate.server_degraded_after_minutes`）内没有确认策略时，
   `/__tokiwa/health` 的正文会变为 `degraded`（仅限面向运维人员的正文，HTTP 仍为 200）。服务器恢复后，Gate 会报告在没有策略、使用保存的文件、
   使用最后一次策略的状态下运行了多长时间。签名验证失败、回退到旧策略、封禁或诱饵一次性消失也会报告，并在服务器上成为
   `sensor.gate_policy_health` 告警（无来源 IP。来自没有 `gate` 作用域的令牌的报告会被忽略）。

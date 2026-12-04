@@ -136,7 +136,7 @@ Opciones operativas disponibles solo en la CLI: `--upstream-timeout` (30 s), `--
   `GET /api/v1/gate/policy-key` de administrador, y se define en `TOKIWA_GATE__POLICY_PUBLIC_KEY` de Gate **por una vía de confianza, como la consola del servidor**.
   Un Gate sin ella acepta las políticas como antes, pero `policy.policy_signature` en su estado muestra `unverified`. Para cambiar la clave, añada primero la nueva
   a las claves fijadas en los Gate (conservando la antigua), borre el archivo de clave del servidor y quite la antigua cuando todos los Gate tengan la nueva.
-- **Cuando no hay conexión con el servidor y anomalías de la política**: si el servidor pasa 5 minutos (`gate.server_degraded_after_minutes`) sin confirmar la política,
+- **Cuando no hay conexión con el servidor y anomalías de la política**: si el servidor pasa 2 minutos (`gate.server_degraded_after_minutes`) sin confirmar la política,
   el cuerpo de `/__tokiwa/health` pasa a `degraded` (solo el cuerpo dirigido a operadores; HTTP sigue en 200). Cuando el servidor vuelve, Gate informa de cuánto tiempo funcionó sin política, con el archivo guardado y
   con la última política. También informa de fallos de verificación de la firma, retrocesos a una política anterior y la desaparición repentina de bloqueos o señuelos, que en el servidor
   pasan a ser alertas `sensor.gate_policy_health` (sin IP de origen; los informes de un token sin el ámbito `gate` se ignoran).

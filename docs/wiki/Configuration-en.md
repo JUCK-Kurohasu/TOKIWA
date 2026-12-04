@@ -202,7 +202,7 @@ See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-I
 | `gate.inflight_report_seconds` / `gate.inflight_report_max_per_minute` | 15 / 30 | Seconds after which a request whose response has not finished is reported once, before it ends, as `gate.health` (tag `gate:in_progress`), and the cap per minute (0 seconds disables; 0 for the cap = unlimited). `inflight` in `/__tokiwa/health` shows the number in flight and the age in seconds of the oldest |
 | `gate.spool_max_mb` / `gate.spool_dir` | 256 / None (`<server.data_dir>/gate-spool-<sensor_id>`) | Upper limit (MiB; 0 = memory only) and location of the disk space that holds events waiting to be sent once they exceed half of the memory queue (`--max-queue`) while the server is down. They are sent oldest first after recovery |
 | `gate.persist_policy` / `gate.policy_cache_file` / `gate.policy_cache_max_age_hours` | true / none (`<server.data_dir>/gate-policy-<sensor_id>.json`) / 168 | Save the fetched policy and enforce it at startup when the server is unreachable |
-| `gate.server_degraded_after_minutes` | 5 | When the server has gone this many minutes without confirming the policy, the Gate's health (the operator-facing body) becomes `degraded` (HTTP stays 200). 0 disables |
+| `gate.server_degraded_after_minutes` | 2 | When the server has gone this many minutes without confirming the policy, the Gate's health (the operator-facing body) becomes `degraded` (HTTP stays 200). 0 disables |
 | `agent.server_url` | `http://127.0.0.1:8788` | TOKIWA server |
 | `agent.ingest_token` | None | API token (scope: ingest) |
 | `agent.interval_seconds` | 10 | Host sensor collection interval |
