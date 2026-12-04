@@ -65,7 +65,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   修正後は googlebot が low 2 件・提案なし（提案 5 → 4。残る 4 件は `text_user` と `internal_authorised_scan` で、監査時から既知の形）。
   low でも新しいインシデントは開く（`correlate.service.NEW_INCIDENT_MIN_SEVERITY = LOW`、共有モジュールなので触っていない）。
   `text_user` の `web.nosql_injection` low 1 件は正規の Mongo フィルタ API（`$in` / `$gt`）で、設計どおりの low（演算子だけでは low）。
-- **統合後のチェック（このブランチの head）**: backend 全テスト **2761 passed / 0 failed**（SQLite）、ruff・format 緑、mypy は既知の 4 件のみ、
+- **統合後のチェック（このブランチの head）**: 判断 7 件の統合後（15e44b0）に backend 全テスト **2853 passed / 0 failed**（SQLite）、CI 評価 **tolerances: ok**（指標は下と同じ）、gitleaks 全履歴 0 件。判断の前は 2761 passed、ruff・format 緑、mypy は既知の 4 件のみ、
   server-env の生成ブロックは同期済み、`scripts/check_wiki.py` OK。CI 評価（`sim generate --profile ci --seed 7` → `eval run` → `check-tolerances`）は
   BOLA 修正の前後とも **tolerances: ok**、主要指標も同じ（攻撃セッション medium 以上 203/203、良性 FPR 0/50）。
   **CI の赤 2 件を修正**（d9fa50b の push で判明）: gitleaks（全履歴）がテストの 2 件（ダミーの `api_key` 値・テスト用鍵属性の型注釈）を検出 →
