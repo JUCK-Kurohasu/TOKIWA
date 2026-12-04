@@ -49,6 +49,7 @@ def resolve_settings(
     server_ca_file: Path | None = None,
     server_client_cert: Path | None = None,
     server_client_key: Path | None = None,
+    allow_insecure_server: bool | None = None,
     sensor_id: str | None = None,
     capture_body_bytes: int | None = None,
     trust_forwarded_for: bool | None = None,
@@ -78,6 +79,8 @@ def resolve_settings(
         update["server_client_cert"] = server_client_cert
     if server_client_key is not None:
         update["server_client_key"] = server_client_key
+    if allow_insecure_server is not None:
+        update["allow_insecure_server"] = allow_insecure_server
     if sensor_id:
         update["sensor_id"] = sensor_id
     if capture_body_bytes is not None:
@@ -115,6 +118,11 @@ def run(
     ),
     server_client_key: Path | None = typer.Option(
         None, help="Private key for --server-client-cert (omit when the key is in the same PEM file)"
+    ),
+    allow_insecure_server: bool | None = typer.Option(
+        None,
+        "--allow-insecure-server/--no-allow-insecure-server",
+        help="The path to the server is private (compose network, VPN): do not warn about plain http:// / --no-verify-tls",
     ),
     sensor_id: str | None = typer.Option(None, help="Sensor id recorded on events (default gate-1)"),
     capture_body_bytes: int | None = typer.Option(None, help="Request body prefix to capture (bytes)"),
@@ -166,6 +174,7 @@ def run(
         server_ca_file=server_ca_file,
         server_client_cert=server_client_cert,
         server_client_key=server_client_key,
+        allow_insecure_server=allow_insecure_server,
         sensor_id=sensor_id,
         capture_body_bytes=capture_body_bytes,
         trust_forwarded_for=trust_forwarded_for,

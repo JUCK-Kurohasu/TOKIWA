@@ -57,7 +57,7 @@ from tokiwa.gate.proxy import (
     stripped_client_headers,
 )
 from tokiwa.gate.ratelimit import TokenBucketLimiter
-from tokiwa.gate.servertls import server_tls
+from tokiwa.gate.servertls import check_server_path, server_tls
 from tokiwa.gate.shipper import EventShipper
 from tokiwa.gate.tokens import TokenSource
 from tokiwa.schemas.response import DecoyRoute
@@ -147,6 +147,9 @@ class Gate:
             trust_env=False,
             cookies=_no_cookie_jar(),
         )
+        check_server_path(
+            settings
+        )  # plain http:// to a non-loopback server: warn / refuse under strict (#139)
         # CA / client certificate come from gate.server_ca_file / server_client_cert (audit #139): trust_env=False
         # also means SSL_CERT_FILE is not read, so a private CA has to be named in the settings.
         self.server_client = httpx.AsyncClient(

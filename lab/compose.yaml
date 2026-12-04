@@ -98,6 +98,7 @@ services:
       TOKIWA_GATE__TOKEN_FILE: /run/tokiwa-token/token
       TOKIWA_GATE__UPSTREAM: http://victim:3000
       TOKIWA_GATE__SERVER_URL: http://tokiwa:8788
+      TOKIWA_GATE__ALLOW_INSECURE_SERVER: "true" # the lab network is private (audit #139)
       TOKIWA_GATE__LISTEN_HOST: 0.0.0.0
       TOKIWA_GATE__LISTEN_PORT: "8080"
       TOKIWA_GATE__SENSOR_ID: lab-gate

@@ -421,6 +421,11 @@ class GateSettings(BaseModel):
     server_ca_file: Path | None = None
     server_client_cert: Path | None = None
     server_client_key: Path | None = None
+    # A plain http:// server_url to a non-loopback host (or https with verify_tls off) sends the API token and the
+    # policy in the clear / to whoever answers, and the policy decides what the protected site serves (audit #139).
+    # Warned about at startup; TOKIWA_STRICT_CONFIG=1 refuses to start. true = "this path is private" (e.g. the
+    # compose network, a VPN): no warning, no refusal.
+    allow_insecure_server: bool = False
     ingest_token: SecretStr | None = None
     # File holding the token (preferred). Re-read when it changes and after a 401, so a rotated token is
     # picked up without restarting the gate. Takes precedence over ingest_token when readable.

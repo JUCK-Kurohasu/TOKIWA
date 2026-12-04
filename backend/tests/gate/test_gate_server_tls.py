@@ -133,3 +133,91 @@ def test_cli_flags_reach_the_settings(tmp_path: Path) -> None:
     assert s.server_client_cert == tmp_path / "c.pem" and s.server_client_key == tmp_path / "c.key"
     untouched = resolve_settings(GateSettings(verify_tls=False))
     assert untouched.verify_tls is False  # no flag: the configured value stays
+
+
+# ------------------------------------------------------------------ plain http:// to a non-loopback server (#139)
+
+
+@pytest.mark.parametrize(
+    ("url", "loopback"),
+    [
+        ("http://127.0.0.1:8788", True),
+        ("http://localhost:8788", True),
+        ("http://tokiwa.localhost", True),
+        ("http://[::1]:8788", True),
+        ("http://127.1.2.3", True),
+        ("http://tokiwa:8788", False),  # a compose / DNS name is not loopback, whatever it resolves to
+        ("http://10.0.0.5:8788", False),
+        ("http://localhost.example.com", False),
+        ("http://127.0.0.1.example.com", False),
+        ("http://soc.example.com", False),
+    ],
+)
+def test_loopback_means_literal_loopback(url: str, loopback: bool) -> None:
+    from tokiwa.gate.servertls import server_path_problems
+
+    assert (server_path_problems(GateSettings(server_url=url)) == []) is loopback
+
+
+def test_plain_http_is_warned_about_not_refused(caplog: pytest.LogCaptureFixture) -> None:
+    from tokiwa.gate.servertls import check_server_path
+
+    with caplog.at_level("WARNING", logger="tokiwa.gate.servertls"):
+        check_server_path(GateSettings(server_url="http://soc.example.com:8788"))
+    assert "plain HTTP" in caplog.text and "soc.example.com" in caplog.text
+    assert "tkw_" not in caplog.text
+
+
+def test_strict_config_refuses_plain_http(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tokiwa.gate.servertls import check_server_path
+
+    monkeypatch.setenv("TOKIWA_STRICT_CONFIG", "1")
+    with pytest.raises(ConfigError, match="plain HTTP"):
+        check_server_path(GateSettings(server_url="http://soc.example.com:8788"))
+    with pytest.raises(ConfigError, match="verify_tls"):
+        check_server_path(GateSettings(server_url="https://soc.example.com", verify_tls=False))
+    # Fine under strict: loopback, https with verification, and an explicit "this path is private".
+    check_server_path(GateSettings(server_url="http://127.0.0.1:8788"))
+    check_server_path(GateSettings(server_url="https://soc.example.com"))
+    check_server_path(GateSettings(server_url="http://tokiwa:8788", allow_insecure_server=True))
+    check_server_path(
+        GateSettings(server_url="https://soc.example.com", verify_tls=False, allow_insecure_server=True)
+    )
+
+
+def test_allow_insecure_server_silences_the_warning(caplog: pytest.LogCaptureFixture) -> None:
+    from tokiwa.gate.servertls import check_server_path
+
+    with caplog.at_level("WARNING", logger="tokiwa.gate.servertls"):
+        check_server_path(GateSettings(server_url="http://tokiwa:8788", allow_insecure_server=True))
+    assert caplog.text == ""
+
+
+def test_gate_construction_applies_the_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tokiwa.gate.app import Gate
+
+    monkeypatch.setenv("TOKIWA_STRICT_CONFIG", "1")
+    transport = httpx.MockTransport(lambda r: httpx.Response(404))
+    with pytest.raises(ConfigError):
+        Gate(GateSettings(server_url="http://soc.example.com:8788"), server_transport=transport)
+    Gate(
+        GateSettings(server_url="http://soc.example.com:8788", allow_insecure_server=True),
+        server_transport=transport,
+    )
+
+
+def test_cli_flag_reaches_the_settings() -> None:
+    assert resolve_settings(GateSettings(), allow_insecure_server=True).allow_insecure_server is True
+    assert resolve_settings(GateSettings(allow_insecure_server=True)).allow_insecure_server is True
+
+
+def test_bundled_compose_files_declare_their_private_server_path() -> None:
+    """deploy / lab Gates reach the server over the compose network with plain HTTP: they must say so, or
+    TOKIWA_STRICT_CONFIG=1 (set in .env for the server) would turn the warning into a refusal."""
+    import re
+
+    root = Path(__file__).resolve().parents[3]
+    for name in ("deploy/compose.yaml", "lab/compose.yaml"):
+        text = (root / name).read_text(encoding="utf-8")
+        assert re.search(r"TOKIWA_GATE__SERVER_URL: http://\S+", text), name
+        assert re.search(r'TOKIWA_GATE__ALLOW_INSECURE_SERVER: "true"', text), name
