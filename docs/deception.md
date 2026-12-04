@@ -156,6 +156,10 @@ DB が初期化されていない文脈（他モジュールの単体テスト�
 - `GatePolicy.decoys`: 完全一致ルートを優先し、次に最長の前方一致（`*` 終端）。デコイ応答は上流へ転送しない。
 - デコイ応答は **1 リクエストにつき 1 イベント**（`kind=deception`, `deception.asset_id` 付き, `http` も埋める）。
   HTTP イベントと二重に送るとトリップ数が 2 回加算される。
+- **Gate は受け取った HTML を許可リストで検査する**（監査 #139、`docs/gate.md` §5「挿入 HTML・デコイの許可リスト」）。`script` `iframe` `form`（スニペット側）`object` `embed`、`on*`、
+  外部 URL、`id` / `class`（スニペット側）などを含む `html_injection`、許可外の `Content-Type`（svg・xml・javascript など）や `<script>` を含む `text/html` のデコイは、Gate が**黙って出さない**。
+  既定のテンプレート・カナリア・迷路は全部通る（`tests/gate/test_gate_htmlcheck_server_content.py`）。テンプレート（`templates.py` / `labyrinth.py` / `render.py`）を変えたらこのテストを回すこと。
+  運用者が資産の `content_template` に書く HTML も同じ検査を受ける。
 - `html_injection` は `text/html` 応答に挿入（ON/OFF は `deception.ai_canaries` と `deception.html_injection`）。
   位置は `GatePolicy.html_injection_positions`（`deception.html_injection_positions`、監査 #41）: `body_start`
   （最初の本物の `<body …>` の直後。`<script>`/`<style>`/`<title>`/`<textarea>`/`<template>`/コメント内の文字列と、

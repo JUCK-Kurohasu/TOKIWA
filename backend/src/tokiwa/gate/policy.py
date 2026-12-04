@@ -37,6 +37,7 @@ import httpx
 from pydantic import ValidationError
 
 from tokiwa.config import ConfigError, GateSettings
+from tokiwa.gate.htmlcheck import check_html, decoy_problem, safe_decoy_headers
 from tokiwa.gate.netmatch import IpTable
 from tokiwa.gate.proxy import LEGACY_POSITIONS
 from tokiwa.gate.tokens import TokenSource
@@ -262,6 +263,40 @@ class CompiledPolicy:
         }
 
 
+def sanitize_policy(policy: GatePolicy) -> tuple[GatePolicy, list[str]]:
+    """``policy`` without the content the Gate refuses to serve, and why (audit #139, :mod:`tokiwa.gate.htmlcheck`).
+
+    ``html_injection`` outside the HTML allowlist is dropped; a decoy whose content type / body / status is not allowed
+    is dropped; denied decoy headers are removed (the decoy is still served). Done once when a policy is installed
+    (``_source`` holds the sanitised copy, so every recompile after an entry expired reuses it), never per request.
+    """
+    reasons: list[str] = []
+    update: dict[str, object] = {}
+    if policy.html_injection:
+        problem = check_html(policy.html_injection, "snippet")
+        if problem is not None:
+            reasons.append(f"html_injection:{problem}")
+            update["html_injection"] = None
+            update["html_injection_positions"] = None
+    decoys: list[DecoyRoute] = []
+    changed = False
+    for route in policy.decoys:
+        problem = decoy_problem(route.content_type, route.body, route.status_code, route.headers)
+        if problem is not None:
+            reasons.append(f"decoy:{route.path}:{problem}")
+            changed = True
+            continue
+        headers, dropped = safe_decoy_headers(route.headers)
+        if dropped:
+            reasons.append(f"decoy:{route.path}:header:{','.join(dropped)}(dropped, decoy still served)")
+            route = route.model_copy(update={"headers": headers})
+            changed = True
+        decoys.append(route)
+    if changed:
+        update["decoys"] = decoys
+    return (policy.model_copy(update=update) if update else policy), reasons
+
+
 def pinned_keys_from(settings: GateSettings) -> list[PinnedKey]:
     """The server public keys the operator pinned (``gate.policy_public_key`` / ``_file``); empty = not pinned.
 
@@ -363,6 +398,10 @@ class PolicyManager:
         self._warned_unverified = False
         self.rejected = 0
         self.last_rejection: str | None = None
+        # Content of the installed policy that the Gate refused to serve (htmlcheck allowlist), e.g.
+        # "html_injection:tag:script" / "decoy:/x:content_type:image/svg+xml".
+        self.content_rejections: list[str] = []
+        self.content_rejected_total = 0
 
     @property
     def signature_state(self) -> str:
@@ -387,6 +426,17 @@ class PolicyManager:
         """
         if policy.version == self._current.version:
             return False
+        policy, content_rejections = sanitize_policy(policy)
+        self.content_rejections = content_rejections
+        if content_rejections:
+            self.content_rejected_total += len(content_rejections)
+            log.error(
+                "gate policy %s: refused to serve %d item(s) outside the HTML / decoy allowlist, e.g. %s. "
+                "Decoys and the AI canary are silently missing until the content is fixed on the server",
+                policy.version,
+                len(content_rejections),
+                "; ".join(content_rejections[:3]),
+            )
         received = self._clock()
         base = now or policy.generated_at
         deadlines: list[tuple[float, str, str]] = []
@@ -679,4 +729,7 @@ class PolicyManager:
             "pinned_keys": len(self.pinned),
             "rejected": self.rejected,
             "last_rejection": self.last_rejection,
+            # Audit #139: content refused by the HTML / decoy allowlist (the rest of the policy is enforced).
+            "content_rejected": len(self.content_rejections),
+            "content_rejections": self.content_rejections[:10],
         }

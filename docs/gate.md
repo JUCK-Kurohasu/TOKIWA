@@ -154,6 +154,33 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   （`invalid_utf8` の印だけ）。サーバー側の検証・保存（`normalize_path`、docs/deception.md）は大文字小文字を保つ。
 - デコイヘッダ: hop-by-hop・Content-Length/Type/Encoding・Date・CR/LF を含むものは除外。
 
+### 挿入 HTML・デコイの許可リスト（監査 #139）
+
+`html_injection` は保護対象サイトの**全 HTML ページ**に挿入され、デコイ本文はサイト自身のオリジンで返る。ポリシーの出どころがどうであれ
+（署名の検証に通った内容でも、サーバーのテンプレート設定でも）、Gate 自身が許可リスト（`gate/htmlcheck.py`）で検査し、外れるものは**返さない**。
+検査は 1 つのポリシーを採用するとき 1 回だけ（リクエストごとではない）。ポリシーの残りはそのまま強制する。
+
+- **方針は「パーサーの解釈違いに頼らない」**: ブラウザと Python の HTML パーサーは変な記法で解釈が割れる（`<scr<script>ipt>`、`<a/onclick=...>`、
+  `--!>` で終わるコメント、引用符なしの属性）。そこで正規の狭い部分集合だけを字句解析し、**解釈できない `<` はエラー**にする。属性値は引用符つきのみで
+  `<` `>` を含まず、空白は HTML の空白のみ（Unicode の空白は不可）。
+- **挿入スニペット**（`snippet`）: タグは `div span p a br hr em strong b i u small code pre blockquote ul ol li section article aside nav header footer main h1-h6
+  table系 dl dt dd`。属性は `hidden aria-hidden aria-label role style title lang dir` と `a` の `href rel tabindex` のみ（**`id` `name` `class` と `on*` は不可**。
+  DOM clobbering を避ける）。`style` は `display:none`（`!important` 可）だけ。URL は **同一サイトのパス**（`/` 始まりで `//` `/\` でない・空白や制御文字なし、`#` も可）だけで、
+  実体参照を展開した後に判定する（`javascript:` `data:` `java&#9;script:` を個別に見分けなくてよい）。コメントは `<` `>` `--` を含まず `[` `!` で始まらない。
+  `script iframe form object embed svg math style link base meta textarea img` などは許可リストに無い。32 KiB まで。末尾の閉じ忘れ・対応しない閉じタグも拒否
+  （`body_start` に挿入すると以降のページを隠してしまうため）。
+- **デコイ**: `Content-Type` は `text/plain` `text/markdown` `text/csv` `text/yaml` `application/json` `application/yaml` `application/octet-stream` `application/sql`
+  と、検査を通る `text/html`（`page`: 上のタグに `html head body title meta form label input button` と `class`、`meta` は `charset` か `name`+`content`
+  で `http-equiv` は不可、`form action` は同一サイトのパス）。`svg` `xml` `xhtml` `javascript` `css` `wasm` などは出さない。ステータスは 200–599（3xx は同一サイトの
+  `Location` つきのみ）。ヘッダは `Set-Cookie` `Refresh` `Link` `Content-Location` `Access-Control-*` `Clear-Site-Data` と外部向けの `Location` を除く（デコイ自体は返す）。
+- **見え方**: ログ ERROR（「デコイとカナリアが黙って欠ける」旨）、`/__tokiwa/health` の `policy.content_rejected` / `content_rejections`（先頭 10 件の理由。例
+  `html_injection:tag:script`、`decoy:/x.svg:content_type:image/svg+xml`）。拒否した `html_injection` は注入されず、拒否したデコイのパスは上流（本物のアプリ）が応答する。
+- **サーバーの既定の出力は全部通る**ことをテストで保証している（既定のカナリア・全言語・全テンプレート・迷路・各種デコイ。`tests/gate/test_gate_htmlcheck_server_content.py`）。
+  通らないとデセプションが黙って止まるため、**サーバーのテンプレートを変えたらこのテストを回す**。運用者が `content_template` に書いた HTML（`<style>` やスクリプトなど）は拒否されうる。
+  調整するには許可リストの定数（`gate/htmlcheck.py` の `_TAGS` / `_GLOBAL_ATTRS` / `_TEXTUAL_TYPES`）を変える（設定項目は用意していない）。
+- **やっていないこと**: Issue が挙げた「デコイは上流に既にあるパスを上書きしない」は未対応（Gate は上流のパスの一覧を持たず、ポリシー採用時に判定できない。
+  デコイのパスはサーバー側で運用者が決める）。
+
 ### ポリシーの署名（監査 #139）
 
 ポリシーは「保護対象サイトが何を返すか」（遮断・デコイページ・全ページに入る HTML）を決める。経路が信用できない構成（平文 `http://`、
