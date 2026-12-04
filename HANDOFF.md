@@ -91,12 +91,21 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   1. `cryptography` の追加 → **採用**（Ed25519 のまま）。耐量子署名（ML-DSA-65 とのハイブリッド）と TLS のハイブリッド鍵交換の確認は
      別 Issue JUCK-Kurohasu/TOKIWA#244 に切り出し（lock の `cryptography` 51.0.1 に ML-DSA があることは確認済み）。
   2. ディスク退避 → **既定で有効・256 MiB のまま**。置き場所・権限・平文保存・残骸は別 Issue JUCK-Kurohasu/TOKIWA#245。
-  3. `net.prefix_rotation` → **観測モードを既定に**（`detection.prefix_rotation_observe_only` = true: 全部 info、details に本来の重さ）。実装中。
-  4. #213 の和集合での照合 → **維持**。加えて **守る実在パス `gate.protected_paths`**（同じ正規化で、変形を含め Gate が常に 404・上流へ渡さない）を実装中。
-  5. `web.bola` の資格情報なし → **設定 `web.bola_unauthenticated_severity`（info / low / medium、既定 low）**。実装中。
-  6. degraded までの時間 → **2 分**（既定を 5 から変更、実装中）。巻き戻し・全消去は**報告のみのまま**。
-  7. `detection.dedup_max_merge_seconds` → **既定 86400（1 日）**（実装中）。`web.fingerprint_split` は `none` のまま。
-  実装は Sonnet High のサブエージェント 2 体（検知側 3・5・7、Gate 側 4・6）。統合後にこの節を更新する。
+  3. `net.prefix_rotation` → **観測モードを既定に**（`detection.prefix_rotation_observe_only` = true: 全部 info、`details.severity_if_enforced` に
+     本来の重さ、タグ `observe_only`）。済み。観測中は 4 倍のアラートを別の指紋（末尾 `|4x`）にした（同じ指紋だと info 同士のまとめで最初の行の
+     details しか残らず、medium 側のデータが DB に残らないため。レーンの判断。1 行にしたければ `|4x` の 3 行を消す）。
+  4. #213 の和集合での照合 → **維持**。加えて **守る実在パス `gate.protected_paths`**（Gate のローカル設定。`TOKIWA_GATE__PROTECTED_PATHS` に JSON の
+     リスト。CLI フラグは無し = 他のリスト設定と同じ）。済み。デコイと同じ正規化・書式（`*` で前方一致）で、変形を含め Gate が常に 404 を返し上流へ
+     渡さない。判定はブロック・レート制限・デコイより前（ブロック中の相手も 404、デコイより優先）。`X-Original-URL` 等で頼んでも 404。全体を覆う
+     項目（`/`・`/*` 等）は警告して無視、strict では起動拒否、health の `degraded` に `protected_paths_rejected`。イベントはタグ `gate:protected_path`・
+     ラベル `gate.protected_path`。**既知の限界**: Gate の 404 ページは上流の 404 と違いうる（上流の 404 を真似る仕組みは未実装。必要なら Issue 化）。
+     前方一致はデコイと同じ文字列の前方一致なので `/.env*` は `/.envrc` も含む（`/.env` と書けば完全一致）。
+  5. `web.bola` の資格情報なし → **設定 `web.bola_unauthenticated_severity`（info / low / medium、既定 low）**。済み（high にはならない。
+     low は提案しないがインシデントは開く。info は開かない）。
+  6. degraded までの時間 → **2 分**（既定を 5 から変更）。済み。巻き戻し・全消去は**報告のみのまま**。
+  7. `detection.dedup_max_merge_seconds` → **既定 86400（1 日）**。済み（続くアラートは `details.continues_alert` で前のアラートを指す。
+     1 日ごとの再通知の間引きは notify = P3 の範囲）。`web.fingerprint_split` は `none` のまま。
+  実装は Sonnet High のサブエージェント 2 体（検知側 3・5・7 = ed09744、Gate 側 4・6 = f138172・1b72481）。統合後のチェックは下の「統合後のチェック」。
 - **次の一手**: (a) ~~Wiki の翻訳~~（済み）。(b) ~~PR JUCK-Kurohasu/TOKIWA#243 の CI~~（全緑）→ ユーザーのレビュー・マージ。
   (c) P1・P2 の判断 7 件は決定済み（上）。残りは冒頭の「判断だけで閉じられる」6 件 → P3・P4・P5 と方針 ADR（P7・P9・P10・P12）を振る。
   任意: Wiki の es で「cabeceras」/「encabezados」が混在（翻訳前からの揺れ）。
