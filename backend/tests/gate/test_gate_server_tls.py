@@ -197,6 +197,8 @@ def test_gate_construction_applies_the_check(monkeypatch: pytest.MonkeyPatch) ->
     from tokiwa.gate.app import Gate
 
     monkeypatch.setenv("TOKIWA_STRICT_CONFIG", "1")
+    # CI's PostgreSQL job sets this conftest-only variable; strict mode would refuse it as an unknown setting.
+    monkeypatch.delenv("TOKIWA_TEST_DATABASE_URL", raising=False)
     transport = httpx.MockTransport(lambda r: httpx.Response(404))
     with pytest.raises(ConfigError):
         Gate(GateSettings(server_url="http://soc.example.com:8788"), server_transport=transport)
