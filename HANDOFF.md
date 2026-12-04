@@ -60,6 +60,8 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   `web.bola` **high** → インシデント → **rate_limit 提案**になっていた。BOLA は「ログインした利用者が他人のオブジェクトを読む」認可の欠陥なので、
   資格情報ヘッダ（`Authorization` / `Proxy-Authorization` / `Cookie` / `X-Api-Key` / `X-Auth-Token`。値は伏字でも名前は残る）で上限を決めた:
   ありなら従来どおり、**Gate で無しなら low（`bola.unauthenticated`、high にならない）**、ヘッダを記録しないアクセスログ由来は最大 medium。
+  資格情報は（主体, ルート）の窓内のどれか 1 件にあれば「あり」（閾値を越える 1 件だけ Cookie を外す回避を塞ぐ）。`X-Api-Key` / `X-Auth-Token` を
+  Gate の `PRIORITY_HEADERS` に追加（それまではダミーヘッダ 64 個の後ろに置くとイベントから落ち、「資格情報なし = low」に誤って下がり得た。57 / 64 枠）。
   修正後は googlebot が low 2 件・提案なし（提案 5 → 4。残る 4 件は `text_user` と `internal_authorised_scan` で、監査時から既知の形）。
   low でも新しいインシデントは開く（`correlate.service.NEW_INCIDENT_MIN_SEVERITY = LOW`、共有モジュールなので触っていない）。
   `text_user` の `web.nosql_injection` low 1 件は正規の Mongo フィルタ API（`$in` / `$gt`）で、設計どおりの low（演算子だけでは low）。
@@ -68,7 +70,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   BOLA 修正の前後とも **tolerances: ok**、主要指標も同じ（攻撃セッション medium 以上 203/203、良性 FPR 0/50）。
   **CI の赤 2 件を修正**（d9fa50b の push で判明）: gitleaks（全履歴）がテストの 2 件（ダミーの `api_key` 値・テスト用鍵属性の型注釈）を検出 →
   `.gitleaksignore` に指紋を追加（CI と同じ v8.30.1 をローカルに入れて全履歴 0 件を確認）。PostgreSQL ジョブは strict 設定のテストが CI 専用の
-  `TOKIWA_TEST_DATABASE_URL` を未知キーとして拒否 → テスト内で外した。PostgreSQL の残りは CI で確認する。
+  `TOKIWA_TEST_DATABASE_URL` を未知キーとして拒否 → テスト内で外した。37f82cd 以降のコミットの PostgreSQL での結果は、この push の CI 待ち。
   **Wiki は日本語版だけ更新済み**（`-en` / `-zh` / `-es` は未反映。差分は約 30 KB、大半が Sensors。`check_wiki.py` は構造しか見ないので通る）。
 - **既定動作の変更**:
   - Gate: overlong UTF-8（`%c0%af` 等）でもデコイに当たる。処理中リクエストを health に出し、15 秒（`gate.inflight_report_seconds`）を超えたものは完了前に
