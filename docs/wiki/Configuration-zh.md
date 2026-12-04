@@ -39,7 +39,7 @@
 - 不对应任何设置项的 `TOKIWA_*` 环境变量（`TOKIWA_LLM__PROVIDR`，或把 `__` 写成一个 `_` 的 `TOKIWA_LLM_PROVIDER` 等）
 - `TOKIWA_CONFIG` 指定的文件不存在或是目录（Docker 的 bind mount 在源文件不存在时会创建目录）
 
-设置 `TOKIWA_STRICT_CONFIG=1` 后，存在上述问题时拒绝启动（默认只警告）。Compose、健康检查和实验环境脚本使用的非设置变量
+设置 `TOKIWA_STRICT_CONFIG=1` 后，存在上述问题时拒绝启动。`TOKIWA_ENV=prod`（Docker 镜像的默认值）时，仅配置文件本身的问题（YAML 中的未知键、`TOKIWA_CONFIG` 指向的文件不存在或是目录）默认就会拒绝启动（设置 `TOKIWA_STRICT_CONFIG=0` 可改回只警告）。`TOKIWA_*` 环境变量的问题仍然只警告，因为 CI 和 Kubernetes 的 Service 也会自动添加这类变量。`dev` / `test` 下默认只警告。Compose、健康检查和实验环境脚本使用的非设置变量
 （`TOKIWA_BIND`、`TOKIWA_HEALTHCHECK_URL` 等）以及邮件通知的密码变量不在检查范围内。`tokiwa serve` 的启动日志还会以 INFO 输出一行：
 读取的配置文件、`data_dir`、数据库（密码已遮蔽）和 LLM 提供方。
 
@@ -78,7 +78,7 @@ deception:
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `env` | `dev` | `dev` / `prod` / `test` |
+| `env` | `dev` | `dev` / `prod` / `test`（环境变量 `TOKIWA_ENV`；Docker 镜像使用 `prod`）。`prod` 时 API 文档默认不公开，配置文件有问题则拒绝启动 |
 | `log_level` | `INFO` | 日志级别 |
 | `server.host` / `server.port` | `0.0.0.0` / `8788` | 监听 |
 | `server.base_url` | `http://localhost:8788` | 用户访问的 URL（用于通知中的链接等） |
@@ -90,7 +90,7 @@ deception:
 | `auth.setup_code_required` | `true` | 初始设置（创建第一个管理员）时要求输入启动日志和 `data_dir/setup-code` 中的一次性设置码 |
 | `server.max_body_bytes` | 1048576（1 MiB） | 请求体上限，超过返回 413。适用于除摄取（ingest）以外的所有 API |
 | `server.security_headers` | `true` | 为所有响应添加 CSP、`X-Frame-Options: DENY`、`nosniff` 和 `Referrer-Policy: no-referrer`。仅当代理自行设置策略或定制的 UI 与 CSP 不兼容时设为 `false` |
-| `server.expose_docs` | `true` | 无需认证即可访问 API 文档（`/api/docs`、`/api/openapi.json`）。生产环境建议设为 `false` |
+| `server.expose_docs` | 自动 | 是否无需认证即可访问 API 文档（`/api/docs`、`/api/openapi.json`）。未设置时，`env=prod` 下不公开，其他情况下公开。写入 `true` / `false` 则以该值为准 |
 | `server.max_ingest_body_bytes` | 33554432（32 MiB） | `/api/v1/ingest/` 的请求体上限。超过的批次返回 413，Gate / 代理会**丢弃**该批次；增大 `batch_size` 时请一并调高 |
 | `auth.login_max_failures` | 5 | 同一用户名 × 来源 IP 的登录失败达到此次数后，暂时拒绝（429）。0 表示禁用 |
 | `auth.login_max_failures_per_ip` | 30 | 单个来源 IP 的失败次数上限（不区分用户名，防密码喷洒）。0 表示禁用 |
@@ -195,6 +195,7 @@ deception:
 | `gate.max_request_headers` | 100 | 请求头行数超过此值的请求不转发给上游，返回 431（0 表示不限制） |
 | `gate.forward_client_headers` | `[]` | 默认会移除的 `X-Real-IP`、`Forwarded`、`CF-Connecting-IP`、`X-Original-URL` 等请求头中，要原样转发给上游的那些（仅限前置的可信代理所添加的） |
 | `gate.protected_paths` | `[]` | 上游上真实存在但绝不能被提供的文件（真实的 `/.env`、`/.git/` 等）。精确路径，或以 `*` 结尾的前缀（`["/.env", "/.git/*"]`）。对匹配的请求及其写法变体，Gate 自己返回 404（被封禁或限速的客户端得到与其他路径相同的 403 / 429），并且不会转发到上游。与服务器策略无关。`/`、`/*` 这类会匹配整个站点的条目会给出警告并被忽略（设置 `TOKIWA_STRICT_CONFIG=1` 时拒绝启动） |
+| `gate.cdn_no_store` | false | 用于在 Gate 前面放置 CDN 的情形。对于 Gate 自己带有 `Cache-Control: no-store` 的响应（封禁的 403、deceive 的 404、诱饵、上游故障的 502 等），再附加 `CDN-Cache-Control: no-store` 和 `Surrogate-Control: no-store`（适用于 CDN 的设置会覆盖 `Cache-Control` 的情况）。诱饵自身带有 `Cache-Control` 时不附加。没有 CDN 时，这些响应头会到达用户，成为识别出这是 Gate 响应的线索，因此默认为 false |
 | `gate.tarpit_max_concurrent` / `gate.tarpit_max_per_client` | 256 / 8 | tarpit 同时挂起的请求上限（总计 / 同一 IP）。超出的请求返回 429。0 表示不限制 |
 | `gate.trusted_proxies` | `[]` | 读取其 `X-Forwarded-For` 的对端（前置 LB / CDN 的 IP / CIDR）。为空时保持旧行为（信任所有对端）并警告 |
 | `gate.body_idle_timeout_seconds` / `gate.body_total_timeout_seconds` | 15 / 120 | 请求体的空闲 / 总时间上限。超出返回 408。0 表示不限制 |
@@ -208,7 +209,7 @@ deception:
 | `agent.interval_seconds` | 10 | 主机传感器的采集间隔 |
 | `agent.nginx_json_logs` / `caddy_json_logs` / `suricata_eve_logs` / `zeek_log_dirs` | `[]` | 要接入的日志 |
 | `agent.verify_tls` | true | 校验服务器的 TLS 证书 |
-| `agent.send_cmdline` | true | 发送进程的命令行（机密在发送前遮盖）。false 时只发送名称、可执行文件和用户 |
+| `agent.send_cmdline` | false | 发送进程的命令行（机密在发送前遮盖，但遮盖基于启发式规则）。默认只发送名称、可执行文件和用户。随附的检测器和 Sigma 规则不使用命令行。若要使用自编的 Sigma 规则（`process.cmdline`）、命令行中蜜罐令牌的匹配或调查界面，请设为 true |
 | `agent.max_connections_per_cycle` | 1000 | 每个周期发送的新连接上限（超出部分顺延到下一个周期） |
 | `agent.log_timezone` | 无 | 不带偏移的日志时间的时区（`Asia/Tokyo`・`+09:00`・`UTC`）。未设置时视为 UTC 并警告 |
 | `agent.health_report_seconds` | 300 | 报告无法读取的行／时间的最短间隔（`agent.health` 事件） |

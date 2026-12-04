@@ -42,7 +42,7 @@ lo siguiente (solo nombres y rutas, nunca valores):
 - Variables `TOKIWA_*` que no corresponden a ningún ajuste (`TOKIWA_LLM__PROVIDR`, o `TOKIWA_LLM_PROVIDER` con un guion bajo en lugar de dos)
 - Un archivo indicado en `TOKIWA_CONFIG` que no existe o es un directorio (un bind mount de Docker crea un directorio si falta el archivo de origen)
 
-Con `TOKIWA_STRICT_CONFIG=1` el servidor se niega a arrancar si encuentra alguno de estos problemas (por defecto solo avisa). Las
+Con `TOKIWA_STRICT_CONFIG=1` el servidor se niega a arrancar si encuentra alguno de estos problemas. Con `TOKIWA_ENV=prod` (el valor por defecto de la imagen Docker), solo los problemas del propio archivo de configuración (claves YAML desconocidas, un archivo de `TOKIWA_CONFIG` que no existe o es un directorio) rechazan el arranque por defecto (con `TOKIWA_STRICT_CONFIG=0` vuelve a ser solo un aviso). Los problemas de las variables de entorno `TOKIWA_*` siguen siendo avisos, porque CI y los Service de Kubernetes también añaden automáticamente variables de este tipo. Con `dev` / `test` el valor por defecto es solo avisar. Las
 variables que usan Compose, el healthcheck y los scripts del laboratorio en lugar de los ajustes (`TOKIWA_BIND`,
 `TOKIWA_HEALTHCHECK_URL`, ...) y las variables de contraseña del correo no se notifican. El registro de arranque de `tokiwa serve`
 incluye además una línea INFO con el archivo de configuración leído, `data_dir`, la base de datos (contraseña oculta) y el proveedor LLM.
@@ -82,7 +82,7 @@ deception:
 
 | Clave | Por defecto | Descripción |
 |---|---|---|
-| `env` | `dev` | `dev` / `prod` / `test` |
+| `env` | `dev` | `dev` / `prod` / `test` (variable de entorno `TOKIWA_ENV`; la imagen Docker usa `prod`). Con `prod`, la documentación de la API no se publica por defecto y los problemas del archivo de configuración rechazan el arranque |
 | `log_level` | `INFO` | Nivel de log |
 | `server.host` / `server.port` | `0.0.0.0` / `8788` | Dirección y puerto de escucha |
 | `server.base_url` | `http://localhost:8788` | URL que abren los usuarios (enlaces de las notificaciones, etc.) |
@@ -94,7 +94,7 @@ deception:
 | `auth.setup_code_required` | `true` | La configuración inicial (crear el primer administrador) exige el código de un solo uso que aparece en el log de arranque y en `data_dir/setup-code` |
 | `server.max_body_bytes` | 1048576 (1 MiB) | Límite del cuerpo de la petición; si se supera, 413. Se aplica a toda la API salvo la ingesta (ingest) |
 | `server.security_headers` | `true` | Añade CSP, `X-Frame-Options: DENY`, `nosniff` y `Referrer-Policy: no-referrer` a todas las respuestas. Use `false` solo si un proxy aplica su propia política o una UI personalizada no encaja con la CSP |
-| `server.expose_docs` | `true` | Publica la documentación de la API (`/api/docs`, `/api/openapi.json`) sin autenticación. En producción se recomienda `false` |
+| `server.expose_docs` | automático | Si se publica la documentación de la API (`/api/docs`, `/api/openapi.json`) sin autenticación. Si no se define, no se publica con `env=prod` y sí en los demás casos. Si se escribe `true` / `false`, ese valor tiene prioridad |
 | `server.max_ingest_body_bytes` | 33554432 (32 MiB) | Límite del cuerpo para `/api/v1/ingest/`. Un lote mayor recibe 413 y el Gate / agente **descarta** ese lote; súbalo junto con un `batch_size` mayor |
 | `auth.login_max_failures` | 5 | Tras este número de fallos de inicio de sesión para el mismo usuario + IP de origen, se rechazan los intentos durante un tiempo (429). 0 lo desactiva |
 | `auth.login_max_failures_per_ip` | 30 | Límite de fallos desde una IP de origen con cualquier usuario (password spraying). 0 lo desactiva |
@@ -199,6 +199,7 @@ Consulte [Engaño (Mirage)](Deception-es) e [Inteligencia de vulnerabilidades](T
 | `gate.max_request_headers` | 100 | Las solicitudes con más líneas de encabezado reciben 431 en lugar de reenviarse (0 = sin límite) |
 | `gate.forward_client_headers` | `[]` | Encabezados que normalmente se eliminan (`X-Real-IP`, `Forwarded`, `CF-Connecting-IP`, `X-Original-URL`, ...) y que se pasan sin cambios al upstream (solo los que añade un proxy de confianza situado delante) |
 | `gate.protected_paths` | `[]` | Archivos reales del upstream que nunca deben servirse (un `/.env` o `/.git/` real, etc.). Una ruta exacta o un prefijo que termina en `*` (`["/.env", "/.git/*"]`). Gate responde 404 por sí mismo a la solicitud coincidente y a sus variantes de escritura (un cliente bloqueado o limitado recibe el mismo 403 / 429 que en otras rutas), y nunca la reenvía al upstream. Independiente de la política del servidor. Una entrada que coincida con todo el sitio, como `/` o `/*`, se avisa y se ignora (con `TOKIWA_STRICT_CONFIG=1` se rechaza el arranque) |
+| `gate.cdn_no_store` | false | Para cuando hay una CDN delante de Gate. En las respuestas a las que el propio Gate añade `Cache-Control: no-store` (el 403 de bloqueo, el 404 de deceive, señuelos, el 502 por fallos del upstream, etc.) añade también `CDN-Cache-Control: no-store` y `Surrogate-Control: no-store` (para configuraciones de CDN que sobrescriben `Cache-Control`). No se añaden cuando el señuelo tiene su propio `Cache-Control`. Sin CDN, estas cabeceras llegan al usuario y dan una pista de que la respuesta viene de Gate, por lo que el valor por defecto es false |
 | `gate.tarpit_max_concurrent` / `gate.tarpit_max_per_client` | 256 / 8 | Máximo de solicitudes retenidas a la vez por el tarpit (en total / por IP). Las que excedan reciben 429. 0 = sin límite |
 | `gate.trusted_proxies` | `[]` | Pares cuyo `X-Forwarded-For` se lee (IP / CIDR del LB / CDN delante). Vacía mantiene el comportamiento anterior (se confía en todos) con advertencia |
 | `gate.body_idle_timeout_seconds` / `gate.body_total_timeout_seconds` | 15 / 120 | Pausa máxima / tiempo total del cuerpo de la solicitud. Por encima: 408. 0 = sin límite |
@@ -212,7 +213,7 @@ Consulte [Engaño (Mirage)](Deception-es) e [Inteligencia de vulnerabilidades](T
 | `agent.interval_seconds` | 10 | Intervalo de recopilación del sensor de host |
 | `agent.nginx_json_logs` / `caddy_json_logs` / `suricata_eve_logs` / `zeek_log_dirs` | `[]` | Logs que se ingieren |
 | `agent.verify_tls` | true | Verificar el certificado TLS del servidor |
-| `agent.send_cmdline` | true | Enviar la línea de comandos de los procesos (secretos enmascarados antes del envío). false: solo nombre, ejecutable y usuario |
+| `agent.send_cmdline` | false | Enviar la línea de comandos de los procesos (los secretos se enmascaran antes del envío, pero el enmascarado es heurístico). Por defecto solo se envían nombre, ejecutable y usuario. Los detectores y las reglas Sigma incluidos no usan la línea de comandos. Póngalo en true si usa reglas Sigma propias (`process.cmdline`), la coincidencia de honeytokens en la línea de comandos o la pantalla de investigación |
 | `agent.max_connections_per_cycle` | 1000 | Conexiones nuevas enviadas por ciclo (el exceso pasa al ciclo siguiente) |
 | `agent.log_timezone` | ninguno | Zona horaria de las horas de log sin desplazamiento (`Asia/Tokyo`, `+09:00`, `UTC`). Sin configurar: UTC con aviso |
 | `agent.health_report_seconds` | 300 | Intervalo mínimo para informar de líneas / horas ilegibles (evento `agent.health`) |

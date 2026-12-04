@@ -244,7 +244,7 @@ curl -X POST http://127.0.0.1:8788/api/v1/ingest/events \
   超えると先頭だけを残して切り詰め、イベントにタグ `truncated` とラベル `tokiwa.truncated`（`フィールド:元の長さ`）を付けます
   （拒否はしません。検知は切り詰め後の値で行われます）。
 - `kind` には `http` / `port_snapshot` / `connection` / `ids_alert` / `dns` / `process` / `auth` / `deception` /
-  `llm_app` / `custom` などがあります。スキーマの詳細は、サーバーの API ドキュメント（`http://<server>:8788/api/docs`）を参照してください。
+  `llm_app` / `custom` などがあります。スキーマの詳細は、サーバーの API ドキュメント（`http://<server>:8788/api/docs`）を参照してください（Docker イメージ（`TOKIWA_ENV=prod`）では既定で非公開。`TOKIWA_SERVER__EXPOSE_DOCS=true` で公開されます）。
 - ⚠️ **取り込み API ではサーバー側のマスキングは行われません**（Gate と Agent は送信前にマスクします）。
   直接送る場合は、パスワードやトークンなどの秘密を含めないでください。なお、LLM に渡す直前には必ずマスクされます。
 

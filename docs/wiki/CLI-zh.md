@@ -35,8 +35,9 @@ tokiwa serve [--host HOST] [--port 8788] [--reload] [--no-jobs]
 | `--no-jobs` | 不启动定时作业（情报同步、过期处理等） |
 
 API 文档位于 `http://<server>:8788/api/docs`，健康检查为 `/api/v1/health`。
-API 文档（`/api/docs`、`/api/openapi.json`）无需认证即可访问，生产环境建议通过 `server.expose_docs: false`
-（环境变量 `TOKIWA_SERVER__EXPOSE_DOCS=false`）将其关闭。健康检查无需认证，但只有已登录时才返回版本号。
+API 文档（`/api/docs`、`/api/openapi.json`）无需认证即可访问。`TOKIWA_ENV=prod`（Docker 镜像的默认值）时
+默认关闭，其他情况（例如 `uv run tokiwa serve` 默认的 `dev`）下开启。若在 `server.expose_docs`（环境变量
+`TOKIWA_SERVER__EXPOSE_DOCS`）中写入 `true` / `false`，则以该值为准。健康检查无需认证，但只有已登录时才返回版本号。
 
 ## tokiwa user create
 

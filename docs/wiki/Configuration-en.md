@@ -41,7 +41,7 @@ startup (names and paths only, never values):
 - `TOKIWA_*` environment variables that name no setting (`TOKIWA_LLM__PROVIDR`, or `TOKIWA_LLM_PROVIDER` with one underscore instead of two)
 - A file named in `TOKIWA_CONFIG` that does not exist or is a directory (a Docker bind mount creates a directory when the source file is missing)
 
-With `TOKIWA_STRICT_CONFIG=1` the server refuses to start when any of these is found (the default only warns). Variables used by
+With `TOKIWA_STRICT_CONFIG=1` the server refuses to start when any of these is found. With `TOKIWA_ENV=prod` (the Docker image default), problems with the config file itself (unknown YAML keys, a `TOKIWA_CONFIG` file that is missing or is a directory) alone refuse startup by default (`TOKIWA_STRICT_CONFIG=0` brings that back to a warning only). Problems with `TOKIWA_*` environment variables stay warnings, because CI and Kubernetes Services also add such variables automatically. With `dev` / `test` the default is a warning only. Variables used by
 Compose, the healthcheck and the lab scripts rather than by the settings (`TOKIWA_BIND`, `TOKIWA_HEALTHCHECK_URL`, ...) and e-mail
 password variables are not reported. The `tokiwa serve` startup log also has one INFO line with the config file that was read,
 `data_dir`, the database (password masked) and the LLM provider.
@@ -81,7 +81,7 @@ deception:
 
 | Key | Default | Description |
 |---|---|---|
-| `env` | `dev` | `dev` / `prod` / `test` |
+| `env` | `dev` | `dev` / `prod` / `test` (environment variable `TOKIWA_ENV`; the Docker image uses `prod`). With `prod`, the API docs are off by default and problems with the config file refuse startup |
 | `log_level` | `INFO` | Log level |
 | `server.host` / `server.port` | `0.0.0.0` / `8788` | Listen address |
 | `server.base_url` | `http://localhost:8788` | URL that users open (used for links in notifications and so on) |
@@ -93,7 +93,7 @@ deception:
 | `auth.setup_code_required` | `true` | First-run setup (creating the first admin) requires the single-use code printed in the startup log and saved to `data_dir/setup-code` |
 | `server.max_body_bytes` | 1048576 (1 MiB) | Request body limit; larger bodies get 413. Applies to every API except ingest |
 | `server.security_headers` | `true` | Add CSP, `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: no-referrer` to every response. Set `false` only if a proxy sets its own policy or a customised UI does not fit the CSP |
-| `server.expose_docs` | `true` | Serve the API docs (`/api/docs`, `/api/openapi.json`) without authentication. `false` is recommended in production |
+| `server.expose_docs` | automatic | Whether to serve the API docs (`/api/docs`, `/api/openapi.json`) without authentication. If unset, they are not served when `env=prod` and are served otherwise. Writing `true` / `false` takes precedence |
 | `server.max_ingest_body_bytes` | 33554432 (32 MiB) | Body limit for `/api/v1/ingest/`. A batch above it gets 413 and the Gate / agent **drops** that batch; raise it together with a larger `batch_size` |
 | `auth.login_max_failures` | 5 | After this many failed logins for the same user name + source IP, further attempts are refused for a while (429). 0 disables |
 | `auth.login_max_failures_per_ip` | 30 | Limit on failures from one source IP across all user names (password spraying). 0 disables |
@@ -198,6 +198,7 @@ See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-I
 | `gate.max_request_headers` | 100 | Requests with more header lines than this get 431 instead of being forwarded (0 disables) |
 | `gate.forward_client_headers` | `[]` | Headers normally removed (`X-Real-IP`, `Forwarded`, `CF-Connecting-IP`, `X-Original-URL`, ...) to pass to the upstream unchanged (only ones a trusted proxy in front sets) |
 | `gate.protected_paths` | `[]` | Real files on the upstream that must never be served (a real `/.env`, `/.git/` ...). An exact path or a prefix ending in `*` (`["/.env", "/.git/*"]`). The Gate answers 404 itself for a matching request and its spelling variants (a blocked or rate-limited client gets the same 403 / 429 as on other paths) and never forwards it upstream. Independent of the server policy. A catch-all such as `/` or `/*` is warned about and ignored (startup is refused with `TOKIWA_STRICT_CONFIG=1`) |
+| `gate.cdn_no_store` | false | For when a CDN sits in front of the Gate. On responses where the Gate itself adds `Cache-Control: no-store` (the 403 for blocks, the 404 for deceive, decoys, the 502 on upstream failures, and so on) it also adds `CDN-Cache-Control: no-store` and `Surrogate-Control: no-store` (for CDN setups that override `Cache-Control`). Not added when the decoy has its own `Cache-Control`. Without a CDN these headers reach the user and give a clue that the response came from the Gate, so the default is false |
 | `gate.tarpit_max_concurrent` / `gate.tarpit_max_per_client` | 256 / 8 | Max requests held by the tarpit at once (in total / per IP). Requests beyond get 429. 0 = no cap |
 | `gate.trusted_proxies` | `[]` | Peers whose `X-Forwarded-For` is read (IPs / CIDRs of the LB / CDN in front). Empty keeps the old behaviour (every peer trusted) with a warning |
 | `gate.body_idle_timeout_seconds` / `gate.body_total_timeout_seconds` | 15 / 120 | Max idle gap / total time for a request body. Beyond it: 408. 0 = no limit |
@@ -211,7 +212,7 @@ See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-I
 | `agent.interval_seconds` | 10 | Host sensor collection interval |
 | `agent.nginx_json_logs` / `caddy_json_logs` / `suricata_eve_logs` / `zeek_log_dirs` | `[]` | Logs to ingest |
 | `agent.verify_tls` | true | Verify the server's TLS certificate |
-| `agent.send_cmdline` | true | Send process command lines (secrets masked before sending). false: only name, executable and user |
+| `agent.send_cmdline` | false | Send process command lines (secrets are masked before sending, but the masking is heuristic). By default only name, executable and user are sent. The bundled detectors and Sigma rules do not use command lines. Set true if you use your own Sigma rules (`process.cmdline`), matching of honeytokens in command lines, or the investigation screen |
 | `agent.max_connections_per_cycle` | 1000 | New connections sent per cycle (the overflow goes to the next cycle) |
 | `agent.log_timezone` | none | Time zone of log timestamps without an offset (`Asia/Tokyo`, `+09:00`, `UTC`). Unset: read as UTC with a warning |
 | `agent.health_report_seconds` | 300 | Minimum interval for reporting unreadable lines / timestamps (`agent.health` event) |

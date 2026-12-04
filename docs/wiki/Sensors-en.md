@@ -85,6 +85,7 @@ Settings take precedence in this order: "CLI flags > environment variables `TOKI
 | max_request_headers | — (`TOKIWA_GATE__MAX_REQUEST_HEADERS`) | 100 | Requests with more header lines than this get 431 instead of being forwarded (0 disables) |
 | forward_client_headers | — (`TOKIWA_GATE__FORWARD_CLIENT_HEADERS`) | `[]` | Headers normally removed (see below) to pass to the upstream unchanged |
 | protected_paths | — (`TOKIWA_GATE__PROTECTED_PATHS`) | `[]` | Real files on the upstream that must never be served (a real `/.env`, `/.git/` ...). An exact path or a prefix ending in `*` (`["/.env", "/.git/*"]`). The Gate answers **404** itself for a matching request and its spelling variants and never forwards it upstream. Independent of the server policy (works while the server is unreachable). A catch-all such as `/` or `/*` is warned about and ignored (startup is refused with `TOKIWA_STRICT_CONFIG=1`) |
+| cdn_no_store | — (`TOKIWA_GATE__CDN_NO_STORE`) | false | Also adds `CDN-Cache-Control: no-store` and `Surrogate-Control: no-store`, aimed at CDNs, to the Gate's own responses (when a CDN sits in front of the Gate and its settings override `Cache-Control`; see the note below) |
 | tarpit_max_concurrent / tarpit_max_per_client | — | 256 / 8 | Max requests held by the tarpit at once (in total / per IP); requests beyond get 429 (0 = no cap) |
 | trusted_proxies | — (`TOKIWA_GATE__TRUSTED_PROXIES`) | `[]` | With `trust_forwarded_for`, `X-Forwarded-For` is read only when the TCP peer is listed here (IPs / CIDRs, e.g. `["10.0.0.0/8"]`). Empty keeps the old behaviour (any peer is trusted) with a startup warning; `TOKIWA_STRICT_CONFIG=1` refuses to start |
 | body_idle_timeout_seconds / body_total_timeout_seconds | — | 15 / 120 | Max gap in a request body / max time for the whole body. Beyond it the Gate answers 408 and frees the upstream connection (tag `gate:slow_body`; 0 = no limit) |
@@ -106,7 +107,10 @@ Operational knobs that exist only on the CLI: `--upstream-timeout` (30 seconds),
   (`/.ENV` and `/.env;x` also hit a `/.env` decoy). Paths containing such variations get the tag `gate:path_anomaly`.
 - **Real files that must never be served** (a real `/.env` or `/.git/`) go in `protected_paths`: the Gate answers 404 and never forwards them upstream. Matching uses the same normalisation as decoy matching (all the variations above) and covers every method. It is checked after blocks, rate limits and the tarpit, so a blocked client gets the same 403 as on any other path, and a rate-limited client with no budget left gets 429 (checked first, only the protected paths would answer 404 to a blocked client, which would let anyone outside count exactly the files you protect). Either way the request is never forwarded upstream. If the same path is also a decoy, `protected_paths` wins and no decoy is served. The event is still recorded with status 404, the tag `gate:protected_path` and the label `gate.protected_path` (the matched entry). **Limit**: the Gate's 404 page can look different from the upstream's own 404 page, so a careful attacker may infer that the path is special. Where you can, also stop the upstream from serving the file (`protected_paths` is a virtual patch against it being served).
 - Responses the Gate generates itself (403 for blocks, decoys, 502/504 on upstream failures, ...) carry `Cache-Control: no-store`. If a CDN sits in front of the Gate,
-  check that it is not configured to force-cache 404s and similar responses.
+  check that it is not configured to force-cache 404s and similar responses. If the CDN's settings override `Cache-Control`,
+  `gate.cdn_no_store=true` (`TOKIWA_GATE__CDN_NO_STORE=true`) also adds `CDN-Cache-Control: no-store` and
+  `Surrogate-Control: no-store` (off by default: without a CDN these headers reach the user and give a clue that the response
+  came from the Gate).
 - Request bodies with `Content-Encoding: gzip` / `deflate` are recorded decompressed (tag `gate:req_encoded`; the upstream still gets the compressed bytes).
   br and zstd cannot be decompressed; only the tag `gate:req_encoding_unknown` is recorded.
 - Captured data is **redacted on the Gate before it is sent** (header values such as `Authorization` and `Cookie`,
@@ -189,12 +193,14 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
 - Reading other users' process information may require root-equivalent privileges.
 - Listeners found in the first port snapshot are, by default (`agent.ports_first_snapshot: info`), recorded with severity "info"
   (with `learn`, they are not recorded and are only memorized as the baseline). After that, any new listener that appears is detected.
-- **Command lines**: the agent masks secrets in the command line of listening / connected processes before sending
+- **Command lines**: not sent by default (`agent.send_cmdline=false`; audit #215: the bundled detectors and Sigma rules do not use
+  command lines). Only the process name, executable and user are sent. Set `TOKIWA_AGENT__SEND_CMDLINE=true` if you use your own
+  Sigma rules (`process.cmdline` / `CommandLine`), matching of honeytokens in command lines, or the investigation screen. When
+  they are sent, the agent masks secrets in the command line of listening / connected processes before sending
   (arguments named like a secret such as `--password X` / `--api-key X`, options of common tools such as `mysql -pX`,
   `redis-cli -a X`, `sshpass -p X`, `curl -u user:X`, `smbclient -U user%X`, environment assignments such as `*_KEY=X`,
   credentials in URLs). Program names, option names and paths are kept. Passwords passed as positional arguments and the like
-  may not be masked, so on hosts that put secrets in argv we recommend `TOKIWA_AGENT__SEND_CMDLINE=false` (sends only name,
-  executable and user). Honeytokens passed as arguments are masked too and are not matched by deception.
+  may not be masked. Honeytokens passed as arguments are masked too and are not matched by deception.
   TOKIWA's own processes (`tokiwa gate` / `agent` / `serve`, `python -m tokiwa`) are sent without any arguments, only the
   subcommand, e.g. `tokiwa gate run [arguments withheld]`, so an API token in their argv never reaches the DB, UI or LLM (#214).
 - **Limit on new connections**: when one cycle has more new connections than `agent.max_connections_per_cycle` (default 1000),
@@ -239,7 +245,7 @@ curl -X POST http://127.0.0.1:8788/api/v1/ingest/events \
   than 65,536 characters is truncated to its beginning, and the event gets the tag `truncated` and the label `tokiwa.truncated`
   (`field:original length`). The event is not rejected; detection runs on the truncated values.
 - `kind` values include `http` / `port_snapshot` / `connection` / `ids_alert` / `dns` / `process` / `auth` / `deception` /
-  `llm_app` / `custom`. For schema details, see the server's API docs (`http://<server>:8788/api/docs`).
+  `llm_app` / `custom`. For schema details, see the server's API docs (`http://<server>:8788/api/docs`; off by default in the Docker image (`TOKIWA_ENV=prod`), turned on with `TOKIWA_SERVER__EXPOSE_DOCS=true`).
 - ⚠️ **The ingest API does not redact anything on the server side** (the Gate and the Agent redact before sending).
   When you send directly, do not include secrets such as passwords or tokens. Note that data is always redacted right before it is passed to the LLM.
 

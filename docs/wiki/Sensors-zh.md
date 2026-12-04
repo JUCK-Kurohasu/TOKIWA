@@ -84,6 +84,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | max_request_headers | —（`TOKIWA_GATE__MAX_REQUEST_HEADERS`） | 100 | 请求头行数超过此值的请求不转发给上游，返回 431（0 表示不限制） |
 | forward_client_headers | —（`TOKIWA_GATE__FORWARD_CLIENT_HEADERS`） | `[]` | 默认会移除的请求头（见下文）中，要原样转发给上游的那些 |
 | protected_paths | —（`TOKIWA_GATE__PROTECTED_PATHS`） | `[]` | 上游上**真实存在**但绝不能被提供的文件（真实的 `/.env`、`/.git/` 等）。精确路径，或以 `*` 结尾的前缀（`["/.env", "/.git/*"]`）。对匹配的请求及其写法变体，Gate 自己返回 **404**，并且不会转发到上游。与服务器策略无关（服务器不可达时也有效）。`/`、`/*` 这类会匹配整个站点的条目会给出警告并被忽略（设置 `TOKIWA_STRICT_CONFIG=1` 时拒绝启动） |
+| cdn_no_store | —（`TOKIWA_GATE__CDN_NO_STORE`） | false | 在 Gate 自己的响应中再附加面向 CDN 的 `CDN-Cache-Control: no-store` 和 `Surrogate-Control: no-store`（在 Gate 前面放置 CDN 且 CDN 的设置会覆盖 `Cache-Control` 时使用。见下面的注意事项） |
 | tarpit_max_concurrent / tarpit_max_per_client | — | 256 / 8 | tarpit 同时挂起的请求上限（总计 / 同一 IP）；超出的请求返回 429（0 表示不限制） |
 | trusted_proxies | —（`TOKIWA_GATE__TRUSTED_PROXIES`） | `[]` | 启用 `trust_forwarded_for` 时，仅当 TCP 对端在此列表中（IP / CIDR，例如 `["10.0.0.0/8"]`）才读取 `X-Forwarded-For`。为空时保持旧行为（信任任何对端）并在启动时警告；设置 `TOKIWA_STRICT_CONFIG=1` 时拒绝启动 |
 | body_idle_timeout_seconds / body_total_timeout_seconds | — | 15 / 120 | 请求体中断的最长时间 / 整个请求体的上限。超出时返回 408 并释放上游连接（标签 `gate:slow_body`；0 表示不限制） |
@@ -105,7 +106,9 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
   （`/.ENV`、`/.env;x` 也会命中 `/.env` 诱饵）。包含这类变形的路径会带上标签 `gate:path_anomaly`。
 - **绝不能被提供的真实文件**（真实的 `/.env` 或 `/.git/`）请写入 `protected_paths`：Gate 返回 404，并且不会转发到上游。匹配使用与诱饵匹配相同的规范化（上面的所有变形），对所有方法生效。此项在封禁、限速和 tarpit 之后判定，因此被封禁的客户端得到与其他路径相同的 403，限速额度用尽的客户端得到 429（若先于封禁判定，被封禁的客户端只在受保护路径上得到 404，外部就能准确列举出你所保护的文件）。无论哪种情况，请求都不会转发到上游。同一路径同时是诱饵时，以 `protected_paths` 为准，不返回诱饵。事件仍会记录，状态为 404，带标签 `gate:protected_path` 和标签项 `gate.protected_path`（匹配到的条目）。**局限**：Gate 的 404 页面可能与上游自己的 404 页面看起来不同，谨慎的攻击者可据此推断该路径是特殊的。条件允许时，请同时让上游也不再提供该文件（`protected_paths` 是防止其被提供的虚拟补丁）。
 - Gate 自己返回的响应（封禁的 403、诱饵、上游故障时的 502/504 等）都带有 `Cache-Control: no-store`。如果在 Gate 前面放置 CDN，
-  请确认 CDN 没有被设置为强制缓存 404 等响应。
+  请确认 CDN 没有被设置为强制缓存 404 等响应。如果 CDN 的设置会覆盖 `Cache-Control`，
+  可以通过 `gate.cdn_no_store=true`（`TOKIWA_GATE__CDN_NO_STORE=true`）再附加 `CDN-Cache-Control: no-store` 和
+  `Surrogate-Control: no-store`（默认不附加。没有 CDN 时，这些响应头会到达用户，成为识别出这是 Gate 响应的线索）。
 - `Content-Encoding: gzip` / `deflate` 的请求体会先解压再记录（标签 `gate:req_encoded`；发给上游的仍是压缩后的字节）。
   br、zstd 无法解压，只记录标签 `gate:req_encoding_unknown`。
 - 捕获的数据会 **在发送前由 Gate 端脱敏**（`Authorization`、`Cookie` 等请求头的值，
@@ -183,10 +186,11 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
 - 读取其他用户的进程信息时，可能需要相当于 root 的权限。
 - 端口首次快照中发现的监听，在默认设置（`agent.ports_first_snapshot: info`）下会以严重级别“信息”记录
   （设为 `learn` 则不记录，只作为基准学习）。此后出现新的监听时就会被检测到。
-- **命令行**：监听／连接所属进程的命令行在发送前由代理遮盖其中的机密（`--password X`・`--api-key X` 等名称表明是机密的参数、
+- **命令行**：默认不发送（`agent.send_cmdline=false`。审计 #215：随附的检测器和 Sigma 规则不使用命令行）。只发送进程的名称、
+  可执行文件和用户。若要使用自编的 Sigma 规则（`process.cmdline` / `CommandLine`）、命令行中蜜罐令牌的匹配或调查界面，
+  请设置 `TOKIWA_AGENT__SEND_CMDLINE=true`。发送时，监听／连接所属进程的命令行在发送前由代理遮盖其中的机密（`--password X`・`--api-key X` 等名称表明是机密的参数、
   `mysql -pX`・`redis-cli -a X`・`sshpass -p X`・`curl -u user:X`・`smbclient -U user%X` 等常见工具的选项、`*_KEY=X` 等环境变量赋值、
-  URL 中的凭据）。程序名、选项名和路径会保留。作为位置参数传入的密码等可能不会被遮盖，因此在把机密放进参数的主机上，建议设置
-  `TOKIWA_AGENT__SEND_CMDLINE=false`（只发送名称、可执行文件和用户）。作为参数传入的蜜罐令牌也会被遮盖，不会参与欺骗匹配。
+  URL 中的凭据）。程序名、选项名和路径会保留。作为位置参数传入的密码等可能不会被遮盖。作为参数传入的蜜罐令牌也会被遮盖，不会参与欺骗匹配。
   TOKIWA 自身的进程（`tokiwa gate` / `agent` / `serve`、`python -m tokiwa`）不发送任何参数，只发送子命令，例如
   `tokiwa gate run [arguments withheld]`，这样即使参数里有 API 令牌也不会到达 DB、UI 或 LLM（#214）。
 - **新连接上限**：一个周期内的新连接超过 `agent.max_connections_per_cycle`（默认 1000）时，优先发送已建立、出站、进程可知的连接，
@@ -227,7 +231,7 @@ curl -X POST http://127.0.0.1:8788/api/v1/ingest/events \
 - 请求体默认最大 32 MiB（`server.max_ingest_body_bytes`，超过返回 413）。单个字符串字段超过 65,536 个字符时只保留开头部分，
   并给事件加上标签 `truncated` 和标记 `tokiwa.truncated`（`字段:原始长度`）。事件不会被拒绝，检测基于截断后的值进行。
 - `kind` 包括 `http` / `port_snapshot` / `connection` / `ids_alert` / `dns` / `process` / `auth` / `deception` /
-  `llm_app` / `custom` 等。Schema 详情请参阅服务器的 API 文档（`http://<server>:8788/api/docs`）。
+  `llm_app` / `custom` 等。Schema 详情请参阅服务器的 API 文档（`http://<server>:8788/api/docs`。Docker 镜像（`TOKIWA_ENV=prod`）中默认不公开，设置 `TOKIWA_SERVER__EXPOSE_DOCS=true` 即可公开）。
 - ⚠️ **摄取 API 不会在服务器端进行脱敏**（Gate 和 Agent 会在发送前脱敏）。
   直接发送时，请不要包含密码、令牌等机密信息。另外，在传给 LLM 之前一定会进行脱敏。
 
