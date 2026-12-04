@@ -1,4 +1,8 @@
-"""web.bola (audit #50 a): object-ID enumeration, state bounds and the false-positive shapes."""
+"""web.bola (audit #50 a): object-ID enumeration, state bounds and the false-positive shapes.
+
+Most cases send a (masked) session cookie: BOLA needs a logged-in caller, and a Gate request without any credential
+header is capped at low (audit L16 benign corpus: a crawler walking a catalogue came out high).
+"""
 
 from __future__ import annotations
 
@@ -16,6 +20,9 @@ from tokiwa.schemas.events import Event
 from tokiwa.util import utcnow
 
 T0 = utcnow().replace(microsecond=0)
+UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36"
+# What the Gate records for a logged-in browser: the header name with the value masked.
+LOGGED_IN = {"user-agent": UA, "cookie": "[REDACTED:cookie]"}
 
 
 async def feed(
@@ -43,6 +50,7 @@ async def test_sequential_walk_fires_once_at_the_threshold(
         DetectionContext(settings),
         make_http_event,
         [(f"/api/orders/{1000 + i}", 200) for i in range(60)],
+        headers=LOGGED_IN,
     )
     assert len(out) == 1
     d = out[0]
@@ -50,7 +58,7 @@ async def test_sequential_walk_fires_once_at_the_threshold(
     assert d.details["distinct_ids"] == 30 and d.details["id_range"] == [1000, 1029]
     assert d.details["denied"] == 0 and d.details["sequential_ratio"] == 1.0
     assert d.fingerprint == "web.bola|203.0.113.10|GET /api/orders/{n}"
-    assert d.details["actor_unit"] == "ip"
+    assert d.details["actor_unit"] == "ip" and d.details["credentials"] == "present"
     assert len(d.evidence_event_ids) == 20
 
 
@@ -58,7 +66,7 @@ async def test_mixed_403_and_200_fires_early_then_escalates_to_high(
     det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
 ) -> None:
     reqs = [(f"/api/users/{i}/profile", 200 if i % 3 else 403) for i in range(1, 61)]
-    out = await feed(det("web.bola"), DetectionContext(settings), make_http_event, reqs)
+    out = await feed(det("web.bola"), DetectionContext(settings), make_http_event, reqs, headers=LOGGED_IN)
     assert [d.severity for d in out] == [Severity.MEDIUM, Severity.HIGH]
     first, second = out
     assert first.details["signatures"] == ["bola.enumeration_mixed"] and first.details["distinct_ids"] == 12
@@ -66,6 +74,72 @@ async def test_mixed_403_and_200_fires_early_then_escalates_to_high(
     assert (
         first.fingerprint == second.fingerprint
     )  # the engine folds them into one alert (count / severity rise)
+
+
+async def test_an_anonymous_crawler_stays_low(
+    det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    """The L16 benign corpus shape: a crawler without cookies walks a catalogue, 404 past the last product."""
+    rng = random.Random(3)
+    ids = list(range(1, 60))
+    rng.shuffle(ids)
+    reqs = [(f"/products/{i}", 200 if i <= 40 else 404) for i in ids]
+    out = await feed(
+        det("web.bola"),
+        DetectionContext(settings),
+        make_http_event,
+        reqs,
+        ua="Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+    )
+    assert out and {d.severity for d in out} == {Severity.LOW}  # visible, never a proposal
+    assert all("bola.unauthenticated" in d.details["signatures"] for d in out)
+    assert all(d.details["credentials"] == "absent" for d in out)
+    # the same walk behind a login is the attack shape
+    logged_in = await feed(
+        det("web.bola"), DetectionContext(settings), make_http_event, reqs, headers=LOGGED_IN
+    )
+    assert Severity.HIGH in {d.severity for d in logged_in}
+
+
+async def test_any_credential_header_counts(
+    det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    reqs = [(f"/api/users/{i}/profile", 200 if i % 3 else 403) for i in range(1, 61)]
+    for name in ("authorization", "proxy-authorization", "cookie", "x-api-key", "x-auth-token"):
+        out = await feed(
+            det("web.bola"),
+            DetectionContext(settings),
+            make_http_event,
+            reqs,
+            headers={"user-agent": UA, name: f"[REDACTED:{name}]"},
+        )
+        assert out[-1].severity == Severity.HIGH, name
+    # an empty value is no credential
+    out = await feed(
+        det("web.bola"),
+        DetectionContext(settings),
+        make_http_event,
+        reqs,
+        headers={"user-agent": UA, "cookie": ""},
+    )
+    assert {d.severity for d in out} == {Severity.LOW}
+
+
+async def test_a_source_without_request_headers_is_capped_at_medium(
+    det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    """nginx / Zeek access logs do not record cookies: nothing shows a principal, so never high."""
+    d = det("web.bola")
+    ctx = DetectionContext(settings)
+    out: list[Any] = []
+    for i in range(1, 61):
+        ev = make_http_event(
+            f"/api/users/{i}/profile", status=200 if i % 3 else 403, ts=T0 + timedelta(seconds=2 * i)
+        ).model_copy(update={"dataset": "nginx.access"})
+        out.extend(await d.process(ev, ctx))
+    assert [a.severity for a in out] == [Severity.MEDIUM]
+    assert out[0].details["credentials"] == "unknown"
+    assert "bola.unauthenticated" not in out[0].details["signatures"]
 
 
 async def test_uuid_ids_need_twice_the_count(

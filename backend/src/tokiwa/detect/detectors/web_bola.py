@@ -29,13 +29,32 @@ When it fires (``details`` has every number)
   does or does not own. medium, 0.65.
 * ``bola.enumeration_sequential`` - at least ``bola_min_ids`` (30) distinct numeric IDs, at least 70% of them within 5 of
   the next-smaller one (a counter being walked); for non-numeric IDs (UUIDs) twice that count. medium, 0.55.
-* high (0.8) - sequential, at least ``bola_min_ids`` IDs *and* at least 5 denied: a counter walked at scale with the
-  server visibly refusing part of it.
+* high (0.8) - sequential, at least ``bola_min_ids`` IDs *and* at least 5 denied, by a caller that sent a credential:
+  a counter walked at scale with the server visibly refusing part of it.
+
+Who is asking (audit L16 benign corpus)
+---------------------------------------
+BOLA is an *authorization* flaw: someone logged in as one user reads another user's object. Without a credential there
+is no principal whose authority could be exceeded, and an anonymous client walking IDs is a crawler or a scraper far more
+often than an exploit (the benign corpus has a search-engine crawler walking ``/products/1..59`` with 404s past the last
+product, which used to come out high, open an incident and propose a rate limit). So the request's credential decides
+the ceiling - ``details["credentials"]``:
+
+* ``present`` - an ``Authorization`` / ``Proxy-Authorization`` / ``Cookie`` / ``X-Api-Key`` / ``X-Auth-Token`` header
+  with a value (the sensors keep the name and mask the value, which is all this needs): the levels above apply.
+* ``absent`` - a Gate event (``gate.*``: the Gate always records those headers) without any of them: low (0.4) with
+  ``bola.unauthenticated``, never high - still visible, never a proposal.
+* ``unknown`` - a source that does not record request headers (nginx / Zeek access logs): at most medium, because
+  nothing shows an authenticated principal; the first two signatures are unchanged.
+
+An analytics-only cookie counts as a credential (the value is masked, so it cannot be told apart): a crawler that keeps
+a cookie jar is treated as logged in.
 
 An alert is raised again for the same (actor, route) only when its level rises, or one window after the last alert.
 
 Known limits and false positives: public catalogue or archive crawlers (``/product/1`` .. ``/product/500``) look like
-sequential enumeration by design (medium; add the route to ``bola_exclude_path_regex``); pagination such as
+sequential enumeration by design (low without credentials, medium behind a login; add the route to
+``bola_exclude_path_regex``); pagination such as
 ``/page/1..40`` is a counter too; a deleted-item list that 404s next to 200s can look mixed. Slow enumeration spread over
 more than the window, and enumeration with random order, are not seen. TODO(verify): the thresholds are not measured on
 real traffic (the evaluation sets have no BOLA scenario yet).
@@ -78,6 +97,11 @@ SEQUENTIAL_RATIO = 0.7
 MIN_DENIED_MIXED = 3
 MIN_OK_MIXED = 2
 MIN_DENIED_HIGH = 5
+# Request headers that carry who the caller is. Sensors mask the values ("[REDACTED:cookie]") but keep the names.
+CREDENTIAL_HEADERS = ("authorization", "proxy-authorization", "cookie", "x-api-key", "x-auth-token")
+# Datasets whose sensor always records the credential headers above when they are sent (gate.capture
+# PRIORITY_HEADERS), so their absence means the request carried none.
+HEADER_COMPLETE_DATASETS = ("gate.",)
 
 
 @dataclass(slots=True)
@@ -156,6 +180,13 @@ def route_ids(view: HttpView) -> tuple[str, str, int | None] | None:
     return f"{view.method} {template}", "|".join(ids), num
 
 
+def credential_state(event: Event, view: HttpView) -> str:
+    """``present`` / ``absent`` / ``unknown``: whether the request is known to carry a credential (see the module doc)."""
+    if any(view.headers.get(h, "").strip() for h in CREDENTIAL_HEADERS):
+        return "present"
+    return "absent" if event.dataset.startswith(HEADER_COMPLETE_DATASETS) else "unknown"
+
+
 def sequential_ratio(seen: list[_Seen]) -> float | None:
     """Share of consecutive (sorted, distinct) numeric IDs that are within SEQUENTIAL_GAP; None when not numeric."""
     nums = sorted({s.num for s in seen if s.num is not None})
@@ -222,7 +253,8 @@ class BolaDetector(Detector):
         mixed = denied >= MIN_DENIED_MIXED and ok >= MIN_OK_MIXED
         if not (mixed or sequential):
             return []
-        high = sequential and ratio is not None and denied >= MIN_DENIED_HIGH
+        credentials = credential_state(event, view)
+        high = sequential and ratio is not None and denied >= MIN_DENIED_HIGH and credentials == "present"
         level = 3 if high else 2 if mixed else 1
         if level <= track.alerted_level and abs(ts - track.alerted_ts) < cfg.bola_window_seconds:
             return []
@@ -230,9 +262,13 @@ class BolaDetector(Detector):
         sigs = [
             *(["bola.enumeration_mixed"] if mixed else []),
             *(["bola.enumeration_sequential"] if sequential else []),
+            *(["bola.unauthenticated"] if credentials == "absent" else []),
         ]
-        severity = Severity.HIGH if high else Severity.MEDIUM
-        confidence = 0.8 if high else 0.65 if mixed else 0.55
+        if credentials == "absent":
+            severity, confidence = Severity.LOW, 0.4
+        else:
+            severity = Severity.HIGH if high else Severity.MEDIUM
+            confidence = 0.8 if high else 0.65 if mixed else 0.55
         nums = [s.num for s in seen if s.num is not None]
         details: dict[str, object] = {
             "signatures": sigs,
@@ -246,6 +282,7 @@ class BolaDetector(Detector):
             "actor_unit": actor.split(":", 1)[0],
             "id_range": [min(nums), max(nums)] if nums else None,
             "method": view.method,
+            "credentials": credentials,
         }
         entities = view.entities()
         if event.campaign_id:
