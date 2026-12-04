@@ -246,6 +246,14 @@ class WebDetectionSettings(BaseModel):
     # "example.com" for "login.example.com"; ports ignored). Empty = no allow-list: an X-Forwarded-Host that differs
     # from Host is then flagged only on Gate events the client sent itself (not via a trusted proxy).
     host_allowed: list[str] = Field(default_factory=list)
+    # web.dangerous_upload: extensions (without the dot) a web server may execute as code. ".pl" / ".py" / ".cgi" /
+    # ".cer" are left out on purpose: legitimate uploads far more often than attacks.
+    upload_dangerous_extensions: list[str] = Field(
+        default_factory=lambda: [
+            "php", "php2", "php3", "php4", "php5", "php6", "php7", "php8", "pht", "phtm", "phtml", "phar", "phps",
+            "pgif", "shtml", "jsp", "jspx", "jspf", "jsw", "jsv", "asp", "aspx", "ashx", "asmx", "ascx", "asa", "cfm",
+        ]
+    )  # fmt: skip
 
 
 def default_sigma_rule_dirs(package_file: Path | None = None, prefix: Path | None = None) -> list[Path]:
