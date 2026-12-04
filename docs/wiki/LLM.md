@@ -115,6 +115,6 @@ LLM に渡すログは、攻撃者が中身を自由に書けるデータです�
 | `sensitive_headers` | `authorization`, `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`, `x-csrf-token` | 値を丸ごと伏せるヘッダ |
 | `mask_emails` | true | メールアドレス |
 | `mask_ips` | false | IP アドレス（分析に必要なので既定は伏せない） |
-| `max_field_chars` | 2,048 | 1 フィールドの最大文字数 |
+| `max_field_chars` | 2,048 | 1 フィールドの最大文字数（LLM に渡すプロンプトの大きさ＝費用を決める）。Gate が保存するパス・クエリ・ヘッダの長さは `gate.capture_field_chars` / `gate.capture_tail_chars` で別に決まる |
 
 この設定は、Gate と Agent が送信前にかけるマスキングにも使われます。

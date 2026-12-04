@@ -174,6 +174,7 @@ deception:
 | `gate.ingest_token` | なし | API トークン（scope: ingest + gate） |
 | `gate.token_file` | なし | API トークンのファイル。変更時と 401 受信時に読み直す（ローテーション時に再起動不要）。読めれば `ingest_token` より優先 |
 | `gate.capture_body_bytes` | 4096 | 捕捉するボディの先頭バイト数 |
+| `gate.capture_field_chars` / `gate.capture_tail_chars` | 8192 / 4096 | パス・クエリ・ヘッダ値（とボディ）で残す先頭 / 末尾の文字数。超えた間は省き、`gate:truncated` とラベル `gate.truncated` に省いた量を残す。サーバーの検査範囲（`detection.web.max_inspect_chars` / `inspect_tail_chars`）と同じ値にしておく。`llm.redaction.max_field_chars` とは別 |
 | `gate.trust_forwarded_for` | false | `X-Forwarded-For` を信頼する |
 | `gate.max_request_headers` | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431 を返す（0 で無効） |
 | `gate.forward_client_headers` | `[]` | 既定では除去する `X-Real-IP`・`Forwarded`・`CF-Connecting-IP`・`X-Original-URL` 等のうち、そのまま上流へ渡すもの（前段の信頼できるプロキシが付けるものだけ） |

@@ -116,6 +116,8 @@ class RedactionSettings(BaseModel):
     )
     mask_emails: bool = True
     mask_ips: bool = False  # source IPs are usually needed for analysis; enable for privacy-sensitive labs
+    # Size of one field in an LLM prompt / stored by the log adapters. The Gate has its own, wider capture limits
+    # (gate.capture_field_chars / capture_tail_chars, audit #185).
     max_field_chars: int = 2048
 
 
@@ -424,6 +426,18 @@ class GateSettings(BaseModel):
     token_file: Path | None = None
     sensor_id: str = "gate-1"
     capture_body_bytes: int = 4096
+    # Audit #185 (#21). What an event keeps of a long value, after masking: the first ``capture_field_chars`` characters
+    # of the path, the query and every header value (the cut used to be llm.redaction.max_field_chars = 2048, a limit
+    # chosen for the size of an LLM prompt, so a signature never saw characters 2048-8192 that the server inspects);
+    # and the last ``capture_tail_chars`` of those values and of the body (``capture_body_bytes`` is the body's head;
+    # the tail is in bytes), so padding in front of a payload does not push it out of the event. A cut leaves an
+    # inline marker "...[truncated N chars]...", the tag ``gate:truncated`` and the label ``gate.truncated``. The
+    # defaults equal the server's inspection window (detection.web.max_inspect_chars / inspect_tail_chars); a smaller
+    # value here shrinks what the detectors can see, a larger one is stored but not inspected. Larger values cost
+    # storage only for requests that exceed them (typical requests are unchanged). Does not change what the LLM
+    # sees: llm.redaction.max_field_chars still sizes the prompts. 0 for the tail = head only.
+    capture_field_chars: int = Field(default=8192, ge=64)
+    capture_tail_chars: int = Field(default=4096, ge=0)
     batch_size: int = 100
     flush_interval_seconds: float = 1.0
     policy_refresh_seconds: float = 5.0

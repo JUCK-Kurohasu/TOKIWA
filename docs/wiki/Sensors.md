@@ -77,6 +77,8 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | server_url | `--server` | `http://127.0.0.1:8788` | TOKIWA サーバー |
 | ingest_token | `--token-file`（`--token` は `ps` で見えるので使わない） | なし | スコープ `ingest` と `gate` が必要。環境変数 `TOKIWA_GATE__INGEST_TOKEN` でも可 |
 | capture_body_bytes | `--capture-body-bytes` | 4096 | 捕捉するリクエストボディの先頭バイト数（0 で捕捉しない） |
+| capture_field_chars | （環境変数 / YAML） | 8192 | パス・クエリ・ヘッダ値で、伏字のあとに残す先頭の文字数。`llm.redaction.max_field_chars` とは別 |
+| capture_tail_chars | （環境変数 / YAML） | 4096 | 上の値とボディについて、先頭に加えて残す末尾の文字数（ボディはバイト）。0 で先頭だけ。サーバーの `detection.web.max_inspect_chars` / `inspect_tail_chars` と同じ値にしておく。長い値を持つ要求だけ保存が増える |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | ポリシーを取りに行く間隔 |
 | trust_forwarded_for | `--trust-forwarded-for` | false | `X-Forwarded-For` から送信元 IP を決める（`trusted_proxies` の接続元からだけ。右から読み、信頼プロキシを飛ばす） |
 | max_request_headers | —（`TOKIWA_GATE__MAX_REQUEST_HEADERS`） | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431（0 で無効） |

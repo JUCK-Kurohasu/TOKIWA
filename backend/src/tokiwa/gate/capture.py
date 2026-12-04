@@ -9,6 +9,7 @@ headers are attacker-controlled *and* may contain real user secrets, everything 
 from __future__ import annotations
 
 import codecs
+import re
 import time
 import zlib
 from collections.abc import Iterable
@@ -16,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from tokiwa import payload_shapes
-from tokiwa.config import RedactionSettings
+from tokiwa.config import GateSettings, RedactionSettings
 from tokiwa.gate.netmatch import parse_ip
 from tokiwa.llm.redact import redact_headers, redact_text
 from tokiwa.schemas.events import DeceptionInfo, Endpoint, Event, EventKind, HttpInfo
@@ -284,18 +285,32 @@ def decode_request_body(
 
 
 class BodyCapture:
-    """Keeps the first ``limit`` bytes of a streamed body and counts the total size.
+    """Keeps the first ``limit`` bytes of a streamed body, the last ``tail_limit`` bytes, and counts the total size.
 
-    Bytes past the kept prefix are never stored, but up to ``payload_shapes.MAX_SCAN_CHARS`` of them are classified
-    as they stream by (ADR-0007 C, audit #21): padding a payload past the capture limit no longer hides it entirely,
-    the event says which attack shapes were beyond the limit (classes only).
+    Bytes between the two are never stored, but up to ``payload_shapes.MAX_SCAN_CHARS`` of those past the head are
+    classified as they stream by (ADR-0007 C, audit #21): padding a payload past the capture limit no longer hides
+    it entirely, the event says which attack shapes were beyond the limit (classes only). The tail (audit #185)
+    makes the common layout "padding, then the payload" visible to the signature detectors themselves; a body that
+    fits in head + tail is kept whole (``gap`` = 0, ``prefix`` is all of it).
     """
 
-    __slots__ = ("_buf", "_scan_tail", "_scanned", "beyond_classes", "complete", "limit", "size")
+    __slots__ = (
+        "_buf",
+        "_scan_tail",
+        "_scanned",
+        "_tail",
+        "beyond_classes",
+        "complete",
+        "limit",
+        "size",
+        "tail_limit",
+    )
 
-    def __init__(self, limit: int) -> None:
+    def __init__(self, limit: int, tail_limit: int = 0) -> None:
         self.limit = max(0, limit)
+        self.tail_limit = max(0, tail_limit) if self.limit else 0  # limit 0 = capture off, tail included
         self._buf = bytearray()
+        self._tail = bytearray()
         self.size = 0
         self.complete = False  # True once the whole body went through feed()
         self.beyond_classes: set[str] = set()
@@ -312,6 +327,10 @@ class BodyCapture:
             rest = chunk[room:]
         else:
             rest = chunk
+        if rest and self.tail_limit:
+            self._tail += rest[-self.tail_limit :]
+            if len(self._tail) > self.tail_limit:
+                del self._tail[: -self.tail_limit]
         if rest and self._scanned < payload_shapes.MAX_SCAN_CHARS:
             part = rest[: payload_shapes.MAX_SCAN_CHARS - self._scanned].decode("utf-8", "replace")
             self._scanned += len(part)
@@ -320,16 +339,31 @@ class BodyCapture:
             self._scan_tail = text[-256:]
 
     @property
-    def prefix(self) -> bytes:
+    def gap(self) -> int:
+        """Bytes of the body kept neither in the head nor in the tail (0 when everything was kept)."""
+        return max(0, self.size - len(self._buf) - len(self._tail))
+
+    @property
+    def head(self) -> bytes:
         return bytes(self._buf)
 
     @property
+    def tail(self) -> bytes:
+        """The last bytes, when something lies between them and the head (else they are part of :attr:`prefix`)."""
+        return bytes(self._tail) if self.gap else b""
+
+    @property
+    def prefix(self) -> bytes:
+        """The head, plus the tail when nothing lies between them (the whole body)."""
+        return bytes(self._buf) + (b"" if self.gap else bytes(self._tail))
+
+    @property
     def truncated(self) -> bool:
-        return self.size > len(self._buf) or not self.complete
+        return self.gap > 0 or not self.complete
 
     def text(self, content_type: str | None) -> str | None:
         """Decoded prefix for textual bodies; None for binary or empty bodies (size is still recorded)."""
-        return body_text(bytes(self._buf), self.truncated, content_type)
+        return body_text(self.prefix, self.truncated, content_type)
 
 
 @dataclass(slots=True)
@@ -449,6 +483,90 @@ def _endpoint(host: str | None, port: int | None) -> Endpoint:
     return Endpoint(ip=str(ip), port=port)
 
 
+def clip_value(text: str, head: int, tail: int) -> tuple[str, int]:
+    """``(value, omitted)``: the first ``head`` and last ``tail`` characters of ``text`` around a marker.
+
+    Applied to values that were already masked (the whole value is masked first, so a secret cannot be cut in two
+    and half of it kept). The marker ``...[truncated N chars]...`` says how much is missing; the server drops it again
+    when its window (detection.web.max_inspect_chars / inspect_tail_chars) equals head / tail, and inspects the two
+    ends as separate targets (audit #185, #212). ``tail`` = 0 keeps the head and a trailing marker only.
+    """
+    n = len(text)
+    if n <= head + tail:
+        return text, 0
+    omitted = n - head - tail
+    if tail <= 0:
+        return f"{text[:head]}...[truncated {omitted} chars]", omitted
+    return f"{text[:head]}...[truncated {omitted} chars]...{text[-tail:]}", omitted
+
+
+# The characters the value pattern of ``tokiwa.llm.redact`` ("password=<value>") stops at: whatever follows one of
+# them is not part of the value in front of it.
+_TAIL_TERMINATORS = frozenset(" \t\r\n&;,\"'{}")
+_TAIL_TERMINATOR_CHARS = " \t\r\n&;,\"'{}"
+# "Bearer <token>" / "Basic <credentials>" cut inside the word: what follows it is the secret.
+_AUTH_WORD_ENDS = frozenset(w[i:] for w in ("bearer", "basic") for i in range(len(w)))
+_TAIL_LEAD_LIMIT = 256  # a token longer than this at the start of a tail is dropped up to here, then cut
+_VALUE_POINTER = re.compile(r"""\s*[:=]\s*["']?""")
+_PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+
+
+def _skip_token(text: str, start: int) -> tuple[int, int]:
+    """``(token_start, end)``: the next token at or after ``start`` and the terminator behind it (all bounded).
+
+    Terminators in front of the token are skipped first: a tail that starts with ``"`` or a space may start at the
+    opening quote of a value, so the value behind it has to go too.
+    """
+    n = len(text)
+    i = start
+    while i < n and i - start < _TAIL_LEAD_LIMIT and text[i] in _TAIL_TERMINATORS:
+        i += 1
+    token_start = i
+    stop = min(n, token_start + _TAIL_LEAD_LIMIT)
+    while i < stop and text[i] not in _TAIL_TERMINATORS:
+        i += 1
+    if i < n and text[i] in _TAIL_TERMINATORS:
+        i += 1
+    return token_start, i
+
+
+def trim_tail_start(text: str) -> tuple[str, str]:
+    """``(text, dropped)``: a captured tail without its first, probably partial token (and the value it led to).
+
+    A tail starts at an arbitrary byte. If a secret was cut there, the part that follows the cut has lost its
+    ``password=`` key, so the masking would not recognise it and it would be stored in clear. The first token is
+    therefore dropped, and so is the next one when the dropped token ended with ``:`` / ``=`` or was ``Bearer`` /
+    ``Basic`` (or its end), or when the text now starts with ``=`` / ``:`` (a key cut in two: ``ord":"hunter2"``).
+    A private key whose ``BEGIN`` line is in the omitted part is masked up to its ``END`` line. The head needs none
+    of this: it starts at the start of the body. Residual risk: a secret without a key or marker (a card number, a
+    bare token) cut exactly at the start of the tail leaves a fragment of at most the first token's length; what
+    the masking recognises in the rest is masked as usual.
+    """
+    token_start, pos = _skip_token(text, 0)
+    for _ in range(4):
+        last = text[token_start:pos].rstrip(_TAIL_TERMINATOR_CHARS)
+        pointer = _VALUE_POINTER.match(text, pos)
+        if pos < len(text) and (last.endswith((":", "=")) or last.lower() in _AUTH_WORD_ENDS):
+            token_start, pos = _skip_token(text, pos)
+        elif pointer is not None and pointer.end() > pos and any(c in pointer.group(0) for c in ":="):
+            token_start, pos = _skip_token(text, pointer.end())
+        else:
+            break
+    rest = text[pos:]
+    end = _PEM_END.search(rest)
+    if end is not None and "-----BEGIN" not in rest[: end.start()]:
+        rest = "[REDACTED:private_key]" + rest[end.end() :]
+    return rest, text[:pos]
+
+
+def decode_tail(tail: bytes) -> tuple[str, int]:
+    """``(text, skipped)``: UTF-8 with replacement; continuation bytes of a character cut by the capture start are dropped."""
+    i = 0
+    while i < len(tail) and i < 3 and 0x80 <= tail[i] <= 0xBF:
+        i += 1
+    return tail[i:].decode("utf-8", "replace"), i
+
+
 class EventBuilder:
     """Builds redacted events. Holds the redaction config so the hot path does no settings lookups."""
 
@@ -459,14 +577,17 @@ class EventBuilder:
         capture_body_bytes: int,
         redaction: RedactionSettings,
         priority_headers: Iterable[str] = (),
+        capture_field_chars: int = GateSettings.model_fields["capture_field_chars"].default,
+        capture_tail_chars: int = GateSettings.model_fields["capture_tail_chars"].default,
     ) -> None:
         self.sensor_id = sensor_id
         self.capture_body_bytes = capture_body_bytes
+        self.capture_field_chars = capture_field_chars
+        self.capture_tail_chars = capture_tail_chars
         self.redaction = redaction
-        # Bodies may legitimately be longer than the generic per-field cap; let the capture limit govern.
-        self.body_redaction = redaction.model_copy(
-            update={"max_field_chars": max(redaction.max_field_chars or 0, capture_body_bytes)}
-        )
+        # What the event keeps of a value is decided by the capture limits (gate.capture_*), not by
+        # llm.redaction.max_field_chars, which sizes LLM prompts (audit #185): mask the whole value, cut afterwards.
+        self.field_redaction = redaction.model_copy(update={"max_field_chars": 0})
         # e.g. the deception canary header: following the AI-canary instruction must stay visible (#140)
         self.priority_headers = PRIORITY_HEADERS | {h.strip().lower() for h in priority_headers if h.strip()}
 
@@ -504,10 +625,38 @@ class EventBuilder:
             ex.tag("gate:req_decode_failed")  # declared gzip/deflate but not a valid stream
         return body
 
+    def _clip_field(self, text: str, where: str, cuts: dict[str, int]) -> str:
+        """Cut an already masked value to the capture window; record how much was left out under ``where``."""
+        out, omitted = clip_value(text, self.capture_field_chars, self.capture_tail_chars)
+        if omitted:
+            cuts[where] = max(cuts.get(where, 0), omitted)
+        return out
+
+    def _field(self, text: str | None, where: str, cuts: dict[str, int]) -> str | None:
+        masked = redact_text(text, self.field_redaction)
+        return None if masked is None else self._clip_field(masked, where, cuts)
+
+    def _body_tail(self, ex: Exchange, content_type: str | None, body: DecodedBody) -> str | None:
+        """The masked text of the body's last bytes (with a truncation marker in front), or None.
+
+        Only for an unencoded textual body with something between the head and the tail: an encoded body (the tail
+        of a gzip stream cannot be inflated) and binary data stay head-only. The tail is masked on its own, after
+        its first partial token was dropped (:func:`trim_tail_start`), with the same settings as the head.
+        """
+        tail = ex.body.tail
+        if not tail or body.status != "identity":
+            return None
+        kind = classify_content_type(content_type)
+        if kind is False or (kind is None and not looks_textual(tail[:512])):
+            return None
+        decoded, skipped = decode_tail(tail)
+        text, dropped = trim_tail_start(decoded)
+        left_out = ex.body.gap + skipped + len(dropped.encode("utf-8", "replace"))
+        return f"...[truncated {left_out} bytes]...{redact_text(text, self.field_redaction) or ''}"
+
     def http_info(
         self, ex: Exchange, cap: HeaderCapture | None = None, body: DecodedBody | None = None
     ) -> HttpInfo:
-        cfg = self.redaction
         cap = cap or capture_headers(ex.raw_headers, priority=self.priority_headers)
         headers, order = cap.headers, cap.order
         content_type = headers.get("content-type")
@@ -522,21 +671,33 @@ class EventBuilder:
             )
         # An unsupported coding stays opaque bytes: sniffing them could only produce garbage "text".
         text = body_text(body.data, body.truncated, content_type) if body.status != "unknown" else None
-        shown_headers = redact_headers(headers, cfg)
-        shown_body = redact_text(text, self.body_redaction) if text else None
-        shown_path = redact_text(ex.path, cfg)
-        shown_query = redact_text(ex.query, cfg) if ex.query else None
-        self._mark_hidden(ex, shown_path, shown_query, shown_headers, text, shown_body)
+        cuts: dict[str, int] = {}
+        shown_headers = {
+            k: self._clip_field(v, f"header:{k[:48]}", cuts)
+            for k, v in redact_headers(headers, self.field_redaction).items()
+        }
+        shown_body = redact_text(text, self.field_redaction) if text else None
+        shown_tail = self._body_tail(ex, content_type, body) if text else None
+        if shown_body is not None and shown_tail is not None:
+            shown_body += shown_tail
+        if shown_body is not None and ex.body.gap:
+            cuts["body"] = ex.body.gap
+        shown_path = self._field(ex.path, "path", cuts) or ""
+        shown_query = self._field(ex.query, "query", cuts) if ex.query else None
+        self._mark_hidden(ex, shown_path, shown_query, shown_headers, text, shown_body, shown_tail)
+        if cuts:
+            ex.tag("gate:truncated")
+            ex.labels["gate.truncated"] = ",".join(f"{k}:{n}" for k, n in sorted(cuts.items()))[:512]
         return HttpInfo(
             method=ex.method,
             scheme=ex.scheme,
-            host=redact_text(headers.get("host"), cfg),
+            host=shown_headers.get("host"),
             path=shown_path,
             query=shown_query,
             headers=shown_headers,
             header_order=order,
-            user_agent=redact_text(headers.get("user-agent"), cfg),
-            referrer=redact_text(headers.get("referer"), cfg),
+            user_agent=shown_headers.get("user-agent"),
+            referrer=shown_headers.get("referer"),
             content_type=content_type,
             request_body_size=body_size,
             request_body=shown_body,
@@ -555,6 +716,7 @@ class EventBuilder:
         shown_headers: dict[str, str],
         body: str | None,
         shown_body: str | None,
+        shown_tail: str | None = None,
     ) -> None:
         """Label the attack shapes that masking or cutting hid from the server (ADR-0007 C; classes only).
 
@@ -580,7 +742,8 @@ class EventBuilder:
             raw_value = ", ".join(values)
             note(f"header:{name[:48]}", payload_shapes.hidden_classes(raw_value, shown_headers.get(name)))
         note("body", payload_shapes.hidden_classes(body, shown_body))
-        note("body_beyond", set(ex.body.beyond_classes))
+        # The tail the server reads (audit #185) is no longer beyond the capture: only what it does not show is hidden.
+        note("body_beyond", set(ex.body.beyond_classes) - payload_shapes.classify(shown_tail))
         label = payload_shapes.format_label(hidden)
         if label:
             ex.tag("gate:hidden_signals")

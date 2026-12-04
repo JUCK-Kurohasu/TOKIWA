@@ -228,7 +228,7 @@ medium は LLM トリアージ（`triage.min_severity_for_llm` 既定 medium）�
 ## 6. 既知の限界
 
 - **ボディが見えないログ**（nginx/caddy アクセスログ）では body 由来の検知（JSON/フォーム内の SQLi、XXE、
-  デシリアライズ、RSC）は不可能。Gate（全 HTTP 捕捉）が前提。Gate も既定で先頭 4 KiB しか捕捉しない。
+  デシリアライズ、RSC）は不可能。Gate（全 HTTP 捕捉）が前提。Gate は既定でボディの先頭 4 KiB + 末尾 4 KiB、パス・クエリ・ヘッダ値の先頭 8192 + 末尾 4096 文字を捕捉する（#185。`gate.capture_*`。サーバーの検査範囲と同じ値）。それより間にあるものは、Gate が種類だけラベル（`gate:hidden_signals`）にする。
 - センサーが**正規化済みパス**（nginx `$uri`）を記録すると、パス中のトラバーサルやエンコード回避は見えない。
 - Gate のマスキングで Cookie / Authorization / `password=` 等の値は `[REDACTED:...]` になる。Cookie 内の
   シリアライズオブジェクトや password 欄の SQLi は検知できないことがある。メールアドレスのマスクにより

@@ -30,7 +30,9 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | token_file | `--token-file` | なし | 変更（mtime/サイズ/inode）時と 401 受信時に読み直す。空・読めないときは直前のトークンを維持 |
 | ingest_token | `--token-file` / env（`--token` は非推奨） | なし | scope `ingest` と `gate` が必要（`token create` の既定は `ingest` のみなので `--scope gate` を明示）。`--token` は引数が `ps`・`docker inspect` に見えるので起動時に警告する（監査 #143、docs/deploy.md §4） |
 | sensor_id | `--sensor-id` | gate-1 | イベントの `sensor_id` |
-| capture_body_bytes | `--capture-body-bytes` | 4096 | 0 で本文捕捉なし |
+| capture_body_bytes | `--capture-body-bytes` | 4096 | 本文の先頭の捕捉バイト数。0 で本文捕捉なし（末尾も捕捉しない） |
+| capture_field_chars | env / YAML | 8192 | パス・クエリ・各ヘッダ値（UA・Referer・Host も）で、伏字のあとに残す先頭の文字数（#185）。`llm.redaction.max_field_chars`（2048、LLM プロンプトの大きさ）とは別 |
+| capture_tail_chars | env / YAML | 4096 | 上の値と本文について、先頭に加えて残す末尾の文字数（本文はバイト）。0 で先頭だけ。既定の 8192 / 4096 はサーバーの検査範囲（`detection.web.max_inspect_chars` / `inspect_tail_chars`）に揃えてある。サーバーより小さくすると検知の範囲が Gate の側で狭まり、大きくしても保存が増えるだけで検査はされない |
 | batch_size / flush_interval_seconds | `--batch-size` / `--flush-interval` | 100 / 1.0 | |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | ±10% ジッタ |
 | trust_forwarded_for | `--trust-forwarded-for` | false | 信頼できる LB の背後でのみ |
@@ -82,7 +84,9 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   到着順に使う（監査 #140: ダミーヘッダ 64 個を前に置くと UA 等が消えていた）。同名ヘッダは `, `（Cookie は `; `）で連結し、
   連結は 8192 文字で打ち切る。`header_order` は到着順で、同じ名前は 2 回まで
 - `request_body`: 先頭 `capture_body_bytes` を UTF-8（置換）で。テキスト系 Content-Type のみ。不明・multipart は内容で判定、
-  バイナリはサイズ（`request_body_size`）のみ。多バイト文字の途中で切れた末尾は捨てる
+  バイナリはサイズ（`request_body_size`）のみ。多バイト文字の途中で切れた末尾は捨てる。先頭 + 末尾（`capture_tail_chars`）に収まる
+  本文は全体を残し、超えたら先頭と末尾を `...[truncated N bytes]...` でつなぐ（#185。圧縮された本文・バイナリは先頭だけ。
+  末尾は先頭の切れ目から始まるので、最初の途切れたトークン（と、それが指す値）は捨ててから伏字にする。§3 の redact 参照）
 - `Content-Encoding: gzip` / `x-gzip` / `deflate`（zlib 形式・raw の両方、2 段まで、gzip の複数メンバーも）の要求ボディは、捕捉した
   先頭を **展開してから** `request_body` に入れる（監査 #141: Express の body-parser 等は展開して処理するのに、検知器は圧縮バイト列を
   見ていた）。展開後も `capture_body_bytes` で打ち切る（圧縮爆弾対策。展開するのは捕捉した先頭だけ）。`request_body_size` は
@@ -93,6 +97,7 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   `gate:headers_truncated`（64 名を超えた・連結を打ち切った。label `gate.header_count`=受信したヘッダ行数, `gate.headers_dropped`, `gate.headers_clipped`）、
   `gate:duplicate_header`（Host・Content-Length・User-Agent・`Sec-Fetch-*` などリストでないヘッダが 2 回以上。label `gate.duplicate_headers`）、
   `gate:too_many_headers`（431）、
+  `gate:truncated`（パス・クエリ・ヘッダ値・本文のどれかが先頭 + 末尾の窓を超えて間を省いた。label `gate.truncated` = `query:12345,header:x-note:99,body:5000` のように省いた文字数（本文はバイト数）。値の中にも `...[truncated N chars]...` が残る。#185）、
   `gate:req_encoded`（要求ボディを展開した。label `gate.request_encoding`, `gate.request_body_decoded_bytes`）、
   `gate:req_encoding_unknown`（br・zstd・3 段以上など展開できない符号化。本文は記録しない）、`gate:req_decode_failed`（gzip/deflate と
   宣言したが壊れている）、`gate:client_ip_header`（§6 で除去したヘッダがあった。label `gate.stripped_headers`）、
@@ -102,7 +107,18 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   `gate.tarpit_ms`, `gate.upstream_ms`, `gate.decoy_asset`, `gate.peer_ip`（XFF 採用時の実ピア）, `gate.error`
 
 **送信前に `tokiwa.llm.redact`** を適用: ヘッダ（`sensitive_headers` は値を丸ごとマスク）、パス、クエリ、Referer、UA、本文。
-本文だけは `max_field_chars` ではなく `capture_body_bytes` を上限にする。生の値はキューにも残らない（捕捉時点で redact）。
+切り詰めは `llm.redaction.max_field_chars`（LLM プロンプト用、2048）ではなく `capture_field_chars` / `capture_tail_chars` /
+`capture_body_bytes` の窓で行う（#185。以前は 2048 で切っていたので、署名検知は 2048〜8192 文字目を見られなかった）。
+**値全体を伏字にしてから** 先頭と末尾を残すので、秘密が切れ目で半分だけ残ることはない。本文の末尾は Gate が全体を持っていないため、
+先頭の切れ目で始まる部分から最初の途切れたトークンを捨て（`password=`・`"password":"`・`password: `・`Bearer ` の鍵が切れた形も、
+続く値ごと）、`BEGIN` 行が省いた部分にある秘密鍵は `END` 行まで伏字にしたうえで、先頭と同じ伏字をかける。残るリスク: 鍵のない裸の値
+（カード番号など）が末尾の先頭ちょうどで切れると、最初のトークンの長さ以内の断片が残りうる（先頭の切れ目でも同じ）。
+生の値はキューにも残らない（捕捉時点で redact）。
+
+1 イベントの保存サイズ（実測: 長い値を持つ要求だけ増える。典型的な要求は同じ）: クエリ 20 KiB で 3.1 KB → 13.4 KB、
+本文 100 KiB で 5.2 KB → 9.3 KB、UA 20 KiB + クエリ 20 KiB + 本文 100 KiB で 11.6 KB → 38.1 KB。1 つの値の上限は
+約 12.3 KB（`capture_field_chars + capture_tail_chars`）で、ヘッダ 60 本が全部その上限なら 127 KB → 482 KB。
+DB の増加量（#80）が気になるなら `capture_tail_chars` / `capture_field_chars` を下げる（下げた分だけ検知の範囲が狭まる）。
 
 伏字・切り詰めの前に、変わった値だけを `tokiwa.payload_shapes` で分類し、表示されない攻撃の形の **種類だけ** をラベル `gate.hidden_signals`（タグ `gate:hidden_signals`）で送る（ADR-0007 C）。取り込み範囲（`capture_body_bytes`）より後ろの本文も流れる途中で最大 64 KiB まで分類する（`body_beyond`）。`secret_param`（`token=` 等の後ろの値）は、分類器が攻撃の形と判定した値だけ伏字にしない（ADR-0007 B。ヘッダ名で伏字にする Cookie 等は対象外）。
 
