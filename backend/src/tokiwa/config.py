@@ -226,6 +226,10 @@ class WebDetectionSettings(BaseModel):
         ]
     )  # fmt: skip
     mass_assignment_severity: Literal["low", "medium"] = "low"
+    # web.graphql_abuse: operations in one array request / aliases of one field in one operation. Apollo's batching
+    # link sends at most 10 operations by default. TODO(verify): conservative guesses, not measured on real clients.
+    graphql_max_batch: int = Field(default=20, ge=1, le=100_000)
+    graphql_max_aliases: int = Field(default=15, ge=1, le=100_000)
 
 
 def default_sigma_rule_dirs(package_file: Path | None = None, prefix: Path | None = None) -> list[Path]:
