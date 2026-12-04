@@ -145,6 +145,7 @@ OWASP API Top 10 の上位（BOLA・プロパティ認可・認証）は、イ�
 | id | 意図 | MITRE | 重大度 | 指標（`details.signatures`）と調整点 |
 |---|---|---|---|---|
 | `web.nosql_injection` | MongoDB 風の演算子注入（`{"password":{"$ne":null}}`、`pass[$regex]=.*`） | T1190, T1110 | high / medium / low | `nosql.code_operator`(high: `$where` `$function` `$accumulator`), `nosql.credential_operator`(high: 認証情報らしいフィールド（`nosql_credential_fields`）に演算子。JSON は親が分からないので「ボディに認証情報キーと演算子キーが両方ある」で判定), `nosql.login_operator`(medium: ログイン系パス（`login_path_regex`）の演算子), `nosql.operator`(`nosql_generic_severity`、既定 low)。演算子単体を low にしたのは、Strapi の `filters[x][$in]`・Feathers の `$or` のように REST の通常構文として使う API があるため。`nosql_operators` で認識する演算子を変えられる。値として渡された演算子（`pass=$ne`）や文字列中の dotted path は見ない。Sigma の `$where` ルール（`be88336f`、`web.sqli` に重複扱い）とは別に鳴る |
+| `web.proto_pollution` | JavaScript のプロトタイプ汚染（`{"__proto__":{"isAdmin":true}}`、`?__proto__[x]=1`、`constructor[prototype]`） | T1190 | high / medium | `proto.dunder_proto`(high: `__proto__` が JSON キーまたはパラメータ名の一部), `proto.constructor_prototype`(high: パラメータ名で `constructor` の直後に `prototype`), `proto.constructor_prototype_keys`(medium: 1 つの JSON に `constructor` と `prototype` の両キー。キーは平らな一覧なので隣接は分からない)。値（lodash `set` に渡す `"__proto__.x"` 等）・URL パス・Cookie は見ない。RSC Flight 経由の `$1:__proto__:then` は `web.rsc_action_abuse` |
 
 ## 3. レート / 振る舞い検知器（`ctx.window`, 送信元 IP ごと, イベント時刻基準）
 

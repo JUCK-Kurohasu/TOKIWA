@@ -1,4 +1,4 @@
-"""Stateless API-attack detectors (audit #50 b / d / e): one positive and one benign table per detector."""
+"""web.nosql_injection (audit #50 b): positive and benign tables."""
 
 from __future__ import annotations
 
@@ -7,34 +7,11 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from api_helpers import FORM, J, run
 
 from tokiwa.config import Settings
 from tokiwa.detect.base import Detector
-from tokiwa.detect.context import DetectionContext
-from tokiwa.detect.engine import DetectionEngine
 from tokiwa.schemas.events import Event
-
-J = {"content-type": "application/json"}
-FORM = {"content-type": "application/x-www-form-urlencoded"}
-
-
-@pytest.fixture
-def det(settings: Settings) -> Callable[[str], Detector]:
-    all_ = DetectionEngine(settings).all_detectors()
-    return lambda rule_id: all_[rule_id]
-
-
-async def run(
-    detector: Detector,
-    settings: Settings,
-    make_http_event: Callable[..., Event],
-    path: str = "/",
-    ctx: DetectionContext | None = None,
-    **kw: Any,
-) -> list[Any]:
-    ev = make_http_event(path, **kw)
-    return await detector.process(ev, ctx or DetectionContext(settings))
-
 
 # --- web.nosql_injection ------------------------------------------------------------------------------------
 NOSQL_ATTACKS: list[tuple[str, dict[str, Any], str]] = [
