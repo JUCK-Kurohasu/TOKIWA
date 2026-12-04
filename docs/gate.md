@@ -26,9 +26,14 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 |---|---|---|---|
 | upstream | `--upstream` | http://127.0.0.1:3000 | パス接頭辞可（`http://app/base`） |
 | listen_host / listen_port | `--listen host:port` | 0.0.0.0:8080 | `[::]:8080`, `:8080` 可 |
-| server_url | `--server` | http://127.0.0.1:8788 | |
+| server_url | `--server` | http://127.0.0.1:8788 | TOKIWA サーバー。`https://` なら下の TLS 設定が効く |
+| server_ca_file | `--server-ca-file` | なし | サーバー証明書を発行した CA の PEM。**公開 CA の一覧の代わりに**これだけを信頼する（curl `--cacert` と同じ）。Gate は `trust_env=False` で `SSL_CERT_FILE` を読まないので、社内 CA・自己署名はここで指定する（監査 #139）。ファイルが無い・読めないと起動を拒否する（黙って公開 CA に戻らない） |
+| verify_tls | `--verify-tls/--no-verify-tls` | true | サーバー証明書を検証する（`agent.verify_tls` と同名・同義）。false は誰でもサーバーになりすませるので検証用だけ。起動時に警告 |
+| server_client_cert / server_client_key | `--server-client-cert` / `--server-client-key` | なし | サーバー（または前段のプロキシ）が相互 TLS を要求するときのクライアント証明書。鍵が同じ PEM にあれば `key` は省略可 |
 | token_file | `--token-file` | なし | 変更（mtime/サイズ/inode）時と 401 受信時に読み直す。空・読めないときは直前のトークンを維持 |
 | ingest_token | `--token-file` / env（`--token` は非推奨） | なし | scope `ingest` と `gate` が必要（`token create` の既定は `ingest` のみなので `--scope gate` を明示）。`--token` は引数が `ps`・`docker inspect` に見えるので起動時に警告する（監査 #143、docs/deploy.md §4） |
+| allow_insecure_server | `--allow-insecure-server` | false | `server_url` が **非ループバックへの平文 `http://`**（または `https://` で `verify_tls=false`）のとき、Gate は起動時に警告する（API トークンが平文で流れ、経路上の誰でもサーバーになりすませる。サーバーが返すポリシーが保護対象サイトの応答を決める）。`TOKIWA_STRICT_CONFIG=1` なら起動拒否（`trusted_proxies` と同じ型）。docker 内部ネットワーク・VPN など経路が私的なら true にして警告・拒否を止める。ループバックは `localhost` / `*.localhost` / ループバック IP リテラルだけ（名前解決はしない。`http://tokiwa:8788` は非ループバック）。同梱の deploy / lab compose の Gate は明示的に true |
+| policy_public_key / policy_public_key_file | `--policy-public-key` / `--policy-public-key-file` | なし | サーバーのポリシー署名鍵（公開鍵）のピン留め（§5「ポリシーの署名」）。値は `ed25519:<base64>`、複数ならカンマ / 空白区切り、ファイルは 1 行 1 鍵。**設定すると**署名のない・鍵が違う・改ざんされたポリシー（取得分も保存ファイルも）を拒否して最後の正しいポリシーを使い続ける。未設定は従来どおり無検証で受け入れ（health / stats は `unverified`、起動時に警告）。鍵が書式エラー・ファイルが無い / 空だと起動を拒否（誤記が黙って検証オフにならない） |
 | sensor_id | `--sensor-id` | gate-1 | イベントの `sensor_id` |
 | capture_body_bytes | `--capture-body-bytes` | 4096 | 0 で本文捕捉なし |
 | batch_size / flush_interval_seconds | `--batch-size` / `--flush-interval` | 100 / 1.0 | |
@@ -214,6 +219,64 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   | overlong UTF-8 のデコード | 通常は拒否（TODO(verify): 版ごと） | 古い版で報告あり（TODO(verify): 版・設定 `URIEncoding`） | 古い版で報告あり（TODO(verify): 版） |
   上の表の「適用」「報告あり」は設計上の想定であり、各製品・版での挙動は未確認（TODO(verify)）。確認できた版だけを表に書き足すこと。
 - デコイヘッダ: hop-by-hop・Content-Length/Type/Encoding・Date・CR/LF を含むものは除外。
+
+### 挿入 HTML・デコイの許可リスト（監査 #139）
+
+`html_injection` は保護対象サイトの**全 HTML ページ**に挿入され、デコイ本文はサイト自身のオリジンで返る。ポリシーの出どころがどうであれ
+（署名の検証に通った内容でも、サーバーのテンプレート設定でも）、Gate 自身が許可リスト（`gate/htmlcheck.py`）で検査し、外れるものは**返さない**。
+検査は 1 つのポリシーを採用するとき 1 回だけ（リクエストごとではない）。ポリシーの残りはそのまま強制する。
+
+- **方針は「パーサーの解釈違いに頼らない」**: ブラウザと Python の HTML パーサーは変な記法で解釈が割れる（`<scr<script>ipt>`、`<a/onclick=...>`、
+  `--!>` で終わるコメント、引用符なしの属性）。そこで正規の狭い部分集合だけを字句解析し、**解釈できない `<` はエラー**にする。属性値は引用符つきのみで
+  `<` `>` を含まず、空白は HTML の空白のみ（Unicode の空白は不可）。
+- **挿入スニペット**（`snippet`）: タグは `div span p a br hr em strong b i u small code pre blockquote ul ol li section article aside nav header footer main h1-h6
+  table系 dl dt dd`。属性は `hidden aria-hidden aria-label role style title lang dir` と `a` の `href rel tabindex` のみ（**`id` `name` `class` と `on*` は不可**。
+  DOM clobbering を避ける）。`style` は `display:none`（`!important` 可）だけ。URL は **同一サイトのパス**（`/` 始まりで `//` `/\` でない・空白や制御文字なし、`#` も可）だけで、
+  実体参照を展開した後に判定する（`javascript:` `data:` `java&#9;script:` を個別に見分けなくてよい）。コメントは `<` `>` `--` を含まず `[` `!` で始まらない。
+  `script iframe form object embed svg math style link base meta textarea img` などは許可リストに無い。32 KiB まで。末尾の閉じ忘れ・対応しない閉じタグも拒否
+  （`body_start` に挿入すると以降のページを隠してしまうため）。
+- **デコイ**: `Content-Type` は `text/plain` `text/markdown` `text/csv` `text/yaml` `application/json` `application/yaml` `application/octet-stream` `application/sql`
+  と、検査を通る `text/html`（`page`: 上のタグに `html head body title meta form label input button` と `class`、`meta` は `charset` か `name`+`content`
+  で `http-equiv` は不可、`form action` は同一サイトのパス）。`svg` `xml` `xhtml` `javascript` `css` `wasm` などは出さない。ステータスは 200–599（3xx は同一サイトの
+  `Location` つきのみ）。ヘッダは `Set-Cookie` `Refresh` `Link` `Content-Location` `Access-Control-*` `Clear-Site-Data` と外部向けの `Location` を除く（デコイ自体は返す）。
+- **見え方**: ログ ERROR（「デコイとカナリアが黙って欠ける」旨）、`/__tokiwa/health` の `policy.content_rejected` / `content_rejections`（先頭 10 件の理由。例
+  `html_injection:tag:script`、`decoy:/x.svg:content_type:image/svg+xml`）。拒否した `html_injection` は注入されず、拒否したデコイのパスは上流（本物のアプリ）が応答する。
+- **サーバーの既定の出力は全部通る**ことをテストで保証している（既定のカナリア・全言語・全テンプレート・迷路・各種デコイ。`tests/gate/test_gate_htmlcheck_server_content.py`）。
+  通らないとデセプションが黙って止まるため、**サーバーのテンプレートを変えたらこのテストを回す**。運用者が `content_template` に書いた HTML（`<style>` やスクリプトなど）は拒否されうる。
+  調整するには許可リストの定数（`gate/htmlcheck.py` の `_TAGS` / `_GLOBAL_ATTRS` / `_TEXTUAL_TYPES`）を変える（設定項目は用意していない）。
+- **やっていないこと**: Issue が挙げた「デコイは上流に既にあるパスを上書きしない」は未対応（Gate は上流のパスの一覧を持たず、ポリシー採用時に判定できない。
+  デコイのパスはサーバー側で運用者が決める）。
+
+### ポリシーの署名（監査 #139）
+
+ポリシーは「保護対象サイトが何を返すか」（遮断・デコイページ・全ページに入る HTML）を決める。経路が信用できない構成（平文 `http://`、
+TLS を中継するプロキシ、DNS の乗っ取り）で、ポリシー取得に答えられる者がサイトを書き換えられないよう、**内容**に署名する。
+
+- サーバーは Ed25519 鍵（`<server.data_dir>/gate-policy-signing.key`、PKCS#8 PEM、権限 600、初回に `secret.key` と同じ方法で原子的に作成）で、
+  **応答本文のバイト列そのもの**（先頭に固定の文脈 `tokiwa-gate-policy-v1\n` を付けたもの）に署名し、`X-Tokiwa-Policy-Signature`（base64）と
+  `X-Tokiwa-Policy-Key-Id`（公開鍵の SHA-256 先頭 16 桁）で返す。本文はサーバーが 1 回だけ JSON にして送るので、再整形・正規化は関係ない。
+- 鍵を作れない・読めない（読み取り専用の data_dir、壊れたファイル）ときも**ポリシー配信は止めない**: 署名なしで返してエラーを記録する。
+  鍵をピン留めした Gate は署名なしを拒否するので、直るまで最後のポリシーを使い続ける。
+- **公開鍵の取り出し**（管理者だけ）: サーバーのホスト / コンテナで `tokiwa gate policy-key`（`--json` も可。鍵が無ければ作る）、または
+  `GET /api/v1/gate/policy-key`（admin ロール）。出力の `ed25519:...` を各 Gate の `TOKIWA_GATE__POLICY_PUBLIC_KEY`（または
+  `--policy-public-key` / ファイル）に設定する。**鍵は信頼できる経路（サーバーのコンソール・構成管理）で渡すこと**。ポリシーと同じ信用できない経路で
+  取った鍵では意味がない。`gate` スコープのトークンでは取れない（Gate ホストは公開鍵を知っていればよく、API は管理者用）。
+- **ピン留めあり**: 署名なし・書式不正・鍵 ID が未知・署名不一致の応答は拒否し、**最後の正しいポリシーを維持**する（ログ ERROR、`/__tokiwa/health` の
+  `policy.rejected` / `policy.last_rejection`・`policy.last_error`）。保存ファイル（`policy_cache_file`）も同じ検証をして、改ざんされたもの・
+  署名のない旧形式（`policy_cache_file` を古い Gate が保存したもの）は使わない（その場合は最初の取得まで何も強制しない）。
+- **ピン留めなし**（既定・後方互換）: これまでどおり受け入れるが、起動後の最初の取得で警告し、health / stats は `policy.policy_signature: "unverified"`
+  （ピン留めあり・検証済みは `"verified"`、まだ無ければ `"none"`）。サーバーが署名していても、鍵が無ければ検証していないので `unverified`。
+- **保存ファイルの形式**: 署名があるとき、保存ファイルは 1 つのエンベロープ JSON（`format`・`key_id`・`signature`・`policy_b64`＝本文のバイト列を
+  base64）。1 ファイルを原子的に置換するので、署名だけ古いという状態が起きない。署名がなければ従来どおり本文そのまま。
+- **304**: Gate は検証済みのポリシーを持っていて、直近 60 秒以内に完全な応答を検証したときだけ `If-None-Match` を付ける。304 は本文も署名も
+  持たないので、直前に検証した署名をそのまま使い（「変わっていない」の確認）、60 秒ごとに完全な応答で検証し直す（304 を返し続ける中継による
+  凍結を 60 秒に抑える）。要求していない 304、ポリシーを持たないときの 304 は失敗として扱う。
+- **鍵のローテーション**: ピン留めは複数の鍵を受け付ける。先に新しい公開鍵を全 Gate に**追加**し（旧鍵も残す）、サーバーの
+  `gate-policy-signing.key` を削除すると、次の取得から新しい鍵で署名する（再起動不要）。全 Gate が新鍵を持ったあとで旧鍵を外す。
+  先にサーバー側を替えると、ピン留めした Gate は新しい公開鍵を渡すまでサーバーを拒否する（最後のポリシーで動き続ける）。
+  **鍵ファイルを失った場合も同じ**なので、DB と一緒にバックアップする（docs/deploy.md §7）。
+- **署名が保証しないこと**: ① 鮮度（古い応答を録っておいて再生しても、同じ内容なら署名は正しい。巻き戻し検知は別 — 下記）。② 署名したサーバー自身が
+  侵害された場合。③ gate トークンの漏えい（§5 冒頭）。署名は「経路上・保存ファイル上の改ざん」への対策で、サーバー側の入力の検証ではない。
 
 ## 6. プロキシの挙動
 

@@ -418,6 +418,21 @@ class GateSettings(BaseModel):
     listen_port: int = 8080
     upstream: str = "http://127.0.0.1:3000"
     server_url: str = "http://127.0.0.1:8788"
+    # TLS towards the TOKIWA server (audit #139). The Gate's client does not read SSL_CERT_FILE / HTTPS_PROXY (it is
+    # built with trust_env=False on purpose), so a private CA has to be named here. server_ca_file: PEM bundle that
+    # is trusted *instead of* the public CA list (like curl --cacert): a certificate from any other CA is refused.
+    # verify_tls=false switches certificate checking off altogether (same name and meaning as agent.verify_tls);
+    # the Gate then talks to whoever answers - lab use only. server_client_cert / server_client_key: client
+    # certificate (+ key; may be one PEM file) for a server or reverse proxy that requires mutual TLS.
+    verify_tls: bool = True
+    server_ca_file: Path | None = None
+    server_client_cert: Path | None = None
+    server_client_key: Path | None = None
+    # A plain http:// server_url to a non-loopback host (or https with verify_tls off) sends the API token and the
+    # policy in the clear / to whoever answers, and the policy decides what the protected site serves (audit #139).
+    # Warned about at startup; TOKIWA_STRICT_CONFIG=1 refuses to start. true = "this path is private" (e.g. the
+    # compose network, a VPN): no warning, no refusal.
+    allow_insecure_server: bool = False
     ingest_token: SecretStr | None = None
     # File holding the token (preferred). Re-read when it changes and after a 401, so a rotated token is
     # picked up without restarting the gate. Takes precedence over ingest_token when readable.
@@ -431,6 +446,14 @@ class GateSettings(BaseModel):
     # restarted during a server outage keeps blocking. None = <server.data_dir>/gate-policy-<sensor_id>.json.
     persist_policy: bool = True
     policy_cache_file: Path | None = None
+    # Audit #139: the server signs each policy with an Ed25519 key. Pin its public key here (``ed25519:<base64>`` from
+    # `tokiwa gate policy-key`; several keys separated by commas / spaces while the server key is rotated) and the Gate
+    # refuses an unsigned / wrongly signed policy - fetched or read from policy_cache_file - and keeps the last good
+    # one. Unset: policies are accepted without verification (health / stats say `unverified`; startup warns).
+    # policy_public_key_file: one key per line. A named file that is missing or holds no key refuses startup
+    # (a typo must not quietly turn verification off).
+    policy_public_key: str | None = None
+    policy_public_key_file: Path | None = None
     # A saved policy older than this (by its generated_at) is not enforced at startup. 0 = no limit.
     policy_cache_max_age_hours: float = Field(default=168.0, ge=0)
     trust_forwarded_for: bool = False

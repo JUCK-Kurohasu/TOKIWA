@@ -41,7 +41,14 @@ from tokiwa.config import ConfigError, GateSettings, RedactionSettings, get_sett
 from tokiwa.gate.capture import BodyCapture, EventBuilder, Exchange, mime_type
 from tokiwa.gate.inflight import InflightTracker, progress_event
 from tokiwa.gate.netmatch import IpTable, client_bucket_key, parse_ip, resolve_forwarded_client
-from tokiwa.gate.policy import TARPIT_MAX_MS, CompiledPolicy, PolicyManager, fold_overlong, path_anomalies
+from tokiwa.gate.policy import (
+    TARPIT_MAX_MS,
+    CompiledPolicy,
+    PolicyManager,
+    fold_overlong,
+    path_anomalies,
+    pinned_keys_from,
+)
 from tokiwa.gate.proxy import (
     HOP_BY_HOP,
     HTTPX_FRAMING,
@@ -58,6 +65,7 @@ from tokiwa.gate.proxy import (
     stripped_client_headers,
 )
 from tokiwa.gate.ratelimit import TokenBucketLimiter
+from tokiwa.gate.servertls import check_server_path, server_tls
 from tokiwa.gate.shipper import EventShipper
 from tokiwa.gate.tokens import TokenSource
 from tokiwa.schemas.response import DecoyRoute
@@ -147,8 +155,17 @@ class Gate:
             trust_env=False,
             cookies=_no_cookie_jar(),
         )
+        check_server_path(
+            settings
+        )  # plain http:// to a non-loopback server: warn / refuse under strict (#139)
+        # CA / client certificate come from gate.server_ca_file / server_client_cert (audit #139): trust_env=False
+        # also means SSL_CERT_FILE is not read, so a private CA has to be named in the settings.
         self.server_client = httpx.AsyncClient(
-            transport=server_transport, timeout=10.0, trust_env=False, cookies=_no_cookie_jar()
+            transport=server_transport,
+            timeout=10.0,
+            trust_env=False,
+            cookies=_no_cookie_jar(),
+            verify=server_tls(settings),
         )
         self.policy = PolicyManager(
             self.server_client,
@@ -157,6 +174,7 @@ class Gate:
             refresh_seconds=settings.policy_refresh_seconds,
             cache_file=_policy_cache_file(settings),
             cache_max_age_hours=settings.policy_cache_max_age_hours,
+            pinned_keys=pinned_keys_from(settings),
         )
         self.shipper = EventShipper(
             self.server_client,

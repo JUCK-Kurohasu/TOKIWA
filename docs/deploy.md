@@ -226,6 +226,8 @@ docker image prune -f      # 古いイメージの掃除（任意）
 `secret.key` を失うと発行済みのログインセッション（JWT）が無効になる（API トークンは DB 内のハッシュなので影響なし）。
 `deception.key`（デセプションの鍵リング、監査 #68）を失うと、デコイ内の派生値（偽 AWS シークレット・DB パスワード・
 デコイ内のカナリア値）が変わり、**既に攻撃者の手に渡った値が検知されなくなる**（警告は出ない）。どちらも DB と一緒に保存すること。
+`gate-policy-signing.key`（Gate のポリシー署名鍵、監査 #139）を失うと、公開鍵をピン留めした Gate は新しい鍵を渡すまでサーバーを拒否する
+（最後のポリシーで動き続けるが、新しい遮断が届かない）。これも一緒に保存すること。
 バックアップの保存先でも、DB と鍵は所有者だけが読める権限（600）のままにする（DB にはアラート・ユーザー・トークンのハッシュが入っている）。
 
 **鍵のローテーション**:
@@ -247,6 +249,7 @@ mkdir -p backups
 $C cp tokiwa:/data/backup.db  "backups/tokiwa-$(date +%F).db"
 $C cp tokiwa:/data/secret.key "backups/secret-$(date +%F).key"
 $C cp tokiwa:/data/deception.key "backups/deception-$(date +%F).key"
+$C cp tokiwa:/data/gate-policy-signing.key "backups/gate-policy-signing-$(date +%F).key"   # 初回起動・初回のポリシー配信の後に作られる
 $C exec -T tokiwa rm /data/backup.db
 ```
 
@@ -257,6 +260,7 @@ $C stop tokiwa
 $C cp backups/tokiwa-YYYY-MM-DD.db  tokiwa:/data/tokiwa.db
 $C cp backups/secret-YYYY-MM-DD.key tokiwa:/data/secret.key
 $C cp backups/deception-YYYY-MM-DD.key tokiwa:/data/deception.key
+$C cp backups/gate-policy-signing-YYYY-MM-DD.key tokiwa:/data/gate-policy-signing.key
 $C run --rm --entrypoint sh tokiwa -c 'rm -f /data/tokiwa.db-wal /data/tokiwa.db-shm'
 $C start tokiwa
 ```
