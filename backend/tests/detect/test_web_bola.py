@@ -12,6 +12,8 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
+import pytest
+
 from tokiwa.config import Settings
 from tokiwa.detect.base import Detector
 from tokiwa.detect.context import DetectionContext
@@ -95,6 +97,37 @@ async def test_an_anonymous_crawler_stays_low(
     assert all("bola.unauthenticated" in d.details["signatures"] for d in out)
     assert all(d.details["credentials"] == "absent" for d in out)
     # the same walk behind a login is the attack shape
+    logged_in = await feed(
+        det("web.bola"), DetectionContext(settings), make_http_event, reqs, headers=LOGGED_IN
+    )
+    assert Severity.HIGH in {d.severity for d in logged_in}
+
+
+@pytest.mark.parametrize(
+    ("setting", "severity", "confidence"),
+    [("info", Severity.INFO, 0.4), ("low", Severity.LOW, 0.4), ("medium", Severity.MEDIUM, 0.55)],
+)
+async def test_unauthenticated_severity_is_a_setting_and_never_high(
+    det: Callable[[str], Detector],
+    settings: Settings,
+    make_http_event: Callable[..., Event],
+    setting: str,
+    severity: Severity,
+    confidence: float,
+) -> None:
+    """Decision 5C: public catalogues pick info, APIs that answer without a login (unauthenticated IDOR) pick medium."""
+    assert settings.detection.web.bola_unauthenticated_severity == "low"  # the default
+    settings.detection.web.bola_unauthenticated_severity = setting  # type: ignore[assignment]
+    # the mixed shape (403 next to 200) and a long sequential walk with denials: the two that reach high with a login
+    reqs = [(f"/api/invoices/{i}", 200 if i % 3 else 403) for i in range(1000, 1060)]
+    out = await feed(det("web.bola"), DetectionContext(settings), make_http_event, reqs, ua=UA)
+    assert out
+    assert {d.severity for d in out} == {severity}
+    assert {d.confidence for d in out} == {confidence}
+    assert all(d.details["credentials"] == "absent" for d in out)
+    assert all("bola.unauthenticated" in d.details["signatures"] for d in out)
+    assert Severity.HIGH not in {d.severity for d in out}
+    # the setting is only for callers without a credential: the same walk behind a login is unchanged
     logged_in = await feed(
         det("web.bola"), DetectionContext(settings), make_http_event, reqs, headers=LOGGED_IN
     )

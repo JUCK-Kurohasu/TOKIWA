@@ -119,10 +119,13 @@ Content-Type のパラメータを `;` 区切りの `name=value` として解析
   `web.rare_method` は `rule|ip|メソッド`、レート系は `rule|ip`（credential は `|path_key` 付き）。
 - 重複排除の期間: 同じ `fingerprint` のヒットは、最後のヒットから `detection.dedup_window_seconds`（300 秒）以内なら同じアラートの
   `count` に足される（スライディング窓。重大度が上がったときは `alert.escalated` で再トリアージ、#74）。窓は延び続けるので、
-  攻撃が続く限り 1 件のままになる。`detection.dedup_max_merge_seconds`（既定 0 = 上限なし）を設定すると、**最初に見た時刻
+  攻撃が続く限り 1 件のままになる。`detection.dedup_max_merge_seconds`（既定 86400 = 1 日。0 = 上限なし）により、**最初に見た時刻
   （`first_seen`）から** その秒数を超えたあとのヒットは新しいアラートになる（古いアラートの ID は新しい方の
   `details.continues_alert`）。新しいアラートは新規としてトリアージ（LLM 1 回）・通知される。上限を過ぎてからの重大度の上昇は
-  `alert.escalated` ではなく新しいアラートの `alert.created` になる。目安は 86400（1 日）。キャンペーン単位の fingerprint でも同じ（#198）。
+  `alert.escalated` ではなく新しいアラートの `alert.created` になる。キャンペーン単位の fingerprint でも同じ（#198）。
+  **既定を 0 から 86400 にした影響**（PR #243 レビューの判断 7a）: 隙間が `dedup_window_seconds` 未満で攻撃が続く fingerprint でも、1 日たつと新しいアラートが立ち、
+  再トリアージ（medium 以上は LLM 1 回）と再通知が起きる。続く攻撃の毎日の再通知を間引くのは通知側（notify）の仕事で、ここでは扱わない（既知の影響）。
+  従来どおり無期限にまとめるなら `TOKIWA_DETECTION__DEDUP_MAX_MERGE_SECONDS=0`。
 - `detection.web.fingerprint_split`（既定 `none`）: `severity` / `signature` にすると既定の fingerprint の末尾に、いちばん重いヒットの
   重大度 / 署名 ID が付く。偵察（probe）と攻撃（exploit）が別のアラートになる（それぞれ 1 回トリアージ・通知。`alert.escalated` は出ない）
   代わりに、1 攻撃者あたりのアラートが増える。署名に probe / exploit / exfil の分類はまだ無い（`TODO`: 分類を足すなら `Signature` に
@@ -197,7 +200,7 @@ OWASP API Top 10 の上位（BOLA・プロパティ認可・認証）は、イ�
 | `web.error_burst` | ディレクトリ総当たり・ワードリストスキャン | T1595.003, T1083 | medium | 60 秒窓で 4xx ≥ 30 件、4xx 比率 ≥ 0.6、異なるパス ≥ 15 |
 | `web.credential_stuffing` | ログイン総当たり / クレデンシャルスタッフィング / スプレー | T1110（+.001/.003/.004） | high/medium | ログイン系パス（正規表現）で 401/403 が 300 秒窓に ≥ 10 件。異なるユーザー名 ≥ 4 なら stuffing(high)、それ未満は password guessing(medium)。ユーザー名はハッシュのみ保持 |
 | `web.request_flood` | アプリ層 DoS・過剰クローラ | T1499.002 | medium（5 倍超で high） | 10 秒窓で 20 rps × 10 秒 = 200 件以上 |
-| `web.bola` | オブジェクト ID の連番列挙（OWASP API1 BOLA / IDOR。`/api/orders/1000..1059`、403 と 200 の混在）（#50） | T1190, T1087 | low / medium / high | 同じ**主体**が同じ**ルート**で `bola_window_seconds`（300 秒、イベント時刻）内に見た異なる ID の数。`bola.enumeration_mixed`(medium 0.65: ID ≥ 12 で `bola_denied_statuses`（403・404）が ≥ 3 かつ 2xx が ≥ 2), `bola.enumeration_sequential`(medium 0.55: 数値 ID ≥ `bola_min_ids`（30）で 7 割以上が直前の ID から 5 以内 = カウンタを歩いている。UUID 等は 2 倍の 60), **high 0.8**: 連番で ID ≥ 30 かつ 403/404 が ≥ 5 で、資格情報ヘッダ付き。**上限は資格情報で決まる**（`details.credentials`。良性コーパス L16 でクローラが high・インシデント・rate_limit 提案になったため）: `present` = 窓内のどれかのリクエストで `Authorization` / `Proxy-Authorization` / `Cookie` / `X-Api-Key` / `X-Auth-Token` のどれかに値がある（センサーは値を伏せて名前を残すので判定できる。閾値を越える 1 件だけ Cookie を外しても下がらない）→ 上の水準どおり。`absent` = Gate のイベント（`gate.*`。Gate はこの 5 つを位置に関係なく記録する = `PRIORITY_HEADERS`。前にダミーヘッダを並べても消えない）でどれも無い → **low 0.4・`bola.unauthenticated`、high にならない**（BOLA は認可の欠陥で、ログインしていない相手には越えられる権限が無い。匿名の ID 巡回はクローラ・スクレイパが大半）。`unknown` = リクエストヘッダを記録しないソース（nginx / Zeek のアクセスログ）→ 最大 medium。解析用 Cookie だけでも資格情報とみなす（値が伏字なので区別できない）。同じ（主体, ルート）は水準が上がるか 1 窓たつまで再発報しない。ルート = 数値・UUID・16 進 16 文字以上のセグメントを `{n}` / `{id}` にしたパス（`path_key` は 3 セグメントで切れて ID を失うので別に作る。最大 10 セグメント）+ メソッド + ID らしいクエリ（`?id=` `?order_id=`）。**主体 = キャンペーン（ADR-0008 C）→ セッション → 送信元 IP**（`web_api_common.actor_key`）。**ADR-0008 / アクター単位の方針（P7）の限界をそのまま受ける**: 同じ NAT・同じクライアント指紋は 1 主体になり（正規利用者が各自の注文を開くだけでも ID が並ぶ。連番条件としきい値がそれを抑える）、アドレスと指紋を毎回変える相手は束ねられない。アプリ側の利用者は見えない（Authorization・Cookie は伏字）。状態はメモリ上で、`bola_max_tracked`（4096 組、古い順に捨てる LRU）× 1 組 256 ID が上限、再起動で消える。誤検知: 公開カタログ・アーカイブのクロール（`/product/1..500`）・`/page/1..40` のページ送りは連番列挙と区別できない（Cookie なしなら low、ログイン後の画面なら medium。`bola_exclude_path_regex` で除く）。窓より遅い列挙・順序がバラバラの列挙は見ない。**しきい値は実測ではない推定（`TODO(verify)`。評価データに BOLA の場面がまだ無い）** |
+| `web.bola` | オブジェクト ID の連番列挙（OWASP API1 BOLA / IDOR。`/api/orders/1000..1059`、403 と 200 の混在）（#50） | T1190, T1087 | info〜high（資格情報なしは `bola_unauthenticated_severity`、既定 low） | 同じ**主体**が同じ**ルート**で `bola_window_seconds`（300 秒、イベント時刻）内に見た異なる ID の数。`bola.enumeration_mixed`(medium 0.65: ID ≥ 12 で `bola_denied_statuses`（403・404）が ≥ 3 かつ 2xx が ≥ 2), `bola.enumeration_sequential`(medium 0.55: 数値 ID ≥ `bola_min_ids`（30）で 7 割以上が直前の ID から 5 以内 = カウンタを歩いている。UUID 等は 2 倍の 60), **high 0.8**: 連番で ID ≥ 30 かつ 403/404 が ≥ 5 で、資格情報ヘッダ付き。**上限は資格情報で決まる**（`details.credentials`。良性コーパス L16 でクローラが high・インシデント・rate_limit 提案になったため）: `present` = 窓内のどれかのリクエストで `Authorization` / `Proxy-Authorization` / `Cookie` / `X-Api-Key` / `X-Auth-Token` のどれかに値がある（センサーは値を伏せて名前を残すので判定できる。閾値を越える 1 件だけ Cookie を外しても下がらない）→ 上の水準どおり。`absent` = Gate のイベント（`gate.*`。Gate はこの 5 つを位置に関係なく記録する = `PRIORITY_HEADERS`。前にダミーヘッダを並べても消えない）でどれも無い → **`web.bola_unauthenticated_severity`（`info` / `low` / `medium`、既定 `low`）の重大度・確信度 0.4（medium は 0.55）・`bola.unauthenticated`、high にはならない**（BOLA は認可の欠陥で、ログインしていない相手には越えられる権限が無い。匿名の ID 巡回はクローラ・スクレイパが大半。ただし URL だけで他人のデータに届く場合——連番の請求書 URL、ログイン無しで答える `/users/1234/export` など、認証なしの IDOR——もあり、そういう API では匿名の巡回こそ攻撃。**検知器からはルートがログインを要するかどうか見えない**（`TODO(verify)`）ので、公開カタログが中心の組織は `info`（インシデントを作らず、アラートは残る）、個人情報を返す API がログイン無しで開いている組織は `medium` を選ぶ。1 つの公開ルートだけなら `bola_exclude_path_regex`）。`unknown` = リクエストヘッダを記録しないソース（nginx / Zeek のアクセスログ）→ 最大 medium。解析用 Cookie だけでも資格情報とみなす（値が伏字なので区別できない）。同じ（主体, ルート）は水準が上がるか 1 窓たつまで再発報しない。ルート = 数値・UUID・16 進 16 文字以上のセグメントを `{n}` / `{id}` にしたパス（`path_key` は 3 セグメントで切れて ID を失うので別に作る。最大 10 セグメント）+ メソッド + ID らしいクエリ（`?id=` `?order_id=`）。**主体 = キャンペーン（ADR-0008 C）→ セッション → 送信元 IP**（`web_api_common.actor_key`）。**ADR-0008 / アクター単位の方針（P7）の限界をそのまま受ける**: 同じ NAT・同じクライアント指紋は 1 主体になり（正規利用者が各自の注文を開くだけでも ID が並ぶ。連番条件としきい値がそれを抑える）、アドレスと指紋を毎回変える相手は束ねられない。アプリ側の利用者は見えない（Authorization・Cookie は伏字）。状態はメモリ上で、`bola_max_tracked`（4096 組、古い順に捨てる LRU）× 1 組 256 ID が上限、再起動で消える。誤検知: 公開カタログ・アーカイブのクロール（`/product/1..500`）・`/page/1..40` のページ送りは連番列挙と区別できない（Cookie なしなら `bola_unauthenticated_severity`（既定 low）、ログイン後の画面なら medium。`bola_exclude_path_regex` で除く）。窓より遅い列挙・順序がバラバラの列挙は見ない。**しきい値は実測ではない推定（`TODO(verify)`。評価データに BOLA の場面がまだ無い）** |
 
 発報後は送信元ごとに 1 窓分沈黙し（クールダウン）、継続中の攻撃はエンジンの fingerprint 重複排除で 1 アラートの
 `count` 増加として表れる。
@@ -206,7 +209,7 @@ OWASP API Top 10 の上位（BOLA・プロパティ認可・認証）は、イ�
 
 | id | 意図 | MITRE | 既定重大度 | 条件（既定値） |
 |---|---|---|---|---|
-| `net.prefix_rotation` | /64 を持つ IPv6 の主体が要求ごとにアドレスを替えて、アドレス単位の制限・遮断をすり抜ける（自動化ツールの兆候） | なし（TODO(verify): 対応する技術の選定） | low（しきい値の 4 倍に達すると同じアラートが medium に上がる） | 同じ IPv6 /64 の **異なるアドレス** が 600 秒窓に ≥ 16 個 |
+| `net.prefix_rotation` | /64 を持つ IPv6 の主体が要求ごとにアドレスを替えて、アドレス単位の制限・遮断をすり抜ける（自動化ツールの兆候） | なし（TODO(verify): 対応する技術の選定） | **観察モード（既定）: info**。`prefix_rotation_observe_only=false` で low（しきい値の 4 倍に達すると同じアラートが medium に上がる） | 同じ IPv6 /64 の **異なるアドレス** が 600 秒窓に ≥ 16 個 |
 
 - 接頭辞はサーバー側の enricher（`tokiwa.enrich.ip_prefix`）が付ける `source.ip_prefix`（検知器自身は保存された値を読まず、`source.ip` から同じ関数で計算する）（IPv4 は /24、IPv6 は /64。長さは
   `detection.campaign_prefix_v4/v6`）。**Gate や送信側が付けた値は破棄**する（ingest だけのトークンでも偽造できるため。#40 と同じ系統）。
@@ -214,10 +217,11 @@ OWASP API Top 10 の上位（BOLA・プロパティ認可・認証）は、イ�
 - 1 つの端末は普通 1 個から数個のアドレス（固定 + 一時アドレス）しか使わない。それが 10 分に 16 個以上というのは、アドレスを
   回すソフトウェアである可能性が高い、というだけで、攻撃だと断定するものではない。**数値は出発点であって実測ではない**
   （TODO(verify): 実トラフィックで調整）。
+- **観察モード**（`detection.prefix_rotation_observe_only`、既定 `true`。PR #243 レビューの判断 3B）: 数値を実測していないので、既定では**すべてのアラートが info**。info はインシデントを作らず、トリアージも提案を出さず、LLM トリアージも走らないが、アラートは保存され一覧に出る。`details.severity_if_enforced`（しきい値で `low`、4 倍で `medium`）に「有効にしていたらこの重大度だった」を、`details.distinct_addresses` に観測したアドレス数を残し、タグ `observe_only` が付く。4 倍に達したときの 2 件目は、info 同士の統合では最初の行の `details` が残るため、観察モードでは fingerprint の末尾に `|4x` を付けた別の行になる（両方の水準がデータに残る）。しばらく観察し、共有 /64 が出るなら `prefix_rotation_min_addresses` を上げるか許可リストに入れ、数値が合ったら `TOKIWA_DETECTION__PREFIX_ROTATION_OBSERVE_ONLY=false` で有効にする（low / medium）。
 - 誤検知: 多数のホストを収容する /64（NAT の無い社内・キャンパス LAN、/64 を共有するホスティング、モバイル網のゲートウェイ）。
   `detection.prefix_rotation_min_addresses` を上げるか、その範囲を許可リスト（`POST /alert-suppressions` の `source_cidr`。
   アラートの `source_ip` は最後に見たアドレス）に入れる。調整: `prefix_rotation_enabled` / `prefix_rotation_window_seconds` /
-  `prefix_rotation_min_addresses`。
+  `prefix_rotation_min_addresses` / `prefix_rotation_observe_only`。
 - 対処: 検知器自身は何も提案しない。トリアージが遮断等を勧めた場合、証拠に同じキャンペーンのアドレスが `triage.campaign_min_ips` 以上あれば
   **/64 で 1 件**の提案にまとまり、範囲の提案は **自動承認されない**（ADR-0008 C、`response.auto_approve_enabled` を有効にしても人が決める）。
   ルール判定のトリアージは high 以上でしか提案しない（この検知器は medium まで）。
@@ -249,6 +253,7 @@ OWASP API Top 10 の上位（BOLA・プロパティ認可・認証）は、イ�
 | `redirect_params` / `redirect_trusted_hosts` | next, redirect_to, returnUrl, continue, goto ... 24 種 / `[]` | `web.open_redirect` が見るパラメータ名（大小・`_` `-` 無視）と、リダイレクト先として許すホスト（要求の Host のほか。親ドメインで一致） |
 | `host_allowed` | `[]` | `web.host_header_poisoning`: このアプリが受けるホスト名（完全一致または親ドメイン。ポートは無視）。空 = 許可リストなし（Gate がクライアント由来と判断した `X-Forwarded-Host` の食い違いだけ検知） |
 | `bola_window_seconds` / `bola_min_ids` / `bola_min_ids_mixed` / `bola_denied_statuses` | 300 / 30 / 12 / [403, 404] | `web.bola`: 窓（秒）/ 連番列挙とみなす異なる ID の数 / 403・404 と 2xx が混ざるときの数 / 「拒否」とみなすステータス |
+| `bola_unauthenticated_severity` | `low` | `web.bola`: 資格情報ヘッダが 1 つも無い呼び出し元（Gate のイベントのみ）の列挙の重大度。`info` = 公開カタログ向け（インシデントなし）、`low` = 既定、`medium` = ログイン無しで個人情報を返す API がある組織向け（確信度 0.55）。high にはならない |
 | `bola_exclude_path_regex` / `bola_max_tracked` | `""` / 4096 | `web.bola`: 数えないルート（大小無視。公開カタログのクロール等。不正な正規表現は無視）/ メモリに持つ（主体, ルート）の上限（LRU） |
 | `upload_dangerous_extensions` | php 系・phtml・phar・jsp 系・asp/aspx 系・cfm・shtml など 27 種 | `web.dangerous_upload` がサーバー側スクリプトとみなす拡張子（ドットなし・小文字） |
 

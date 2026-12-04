@@ -1,9 +1,9 @@
 """Audit #198: a maximum merge period, and an optional split of web alerts by the worst signature.
 
 The sliding window (``detection.dedup_window_seconds``) keeps one alert growing for as long as hits keep arriving.
-``detection.dedup_max_merge_seconds`` ends that after a period counted from ``first_seen`` (0 = never, as before);
-``detection.web.fingerprint_split`` puts the worst hit's severity or signature into the default fingerprint.
-Neither changes the default behaviour.
+``detection.dedup_max_merge_seconds`` ends that after a period counted from ``first_seen`` (default one day since
+decision 7a of the PR #243 review; 0 = never, the behaviour before); ``detection.web.fingerprint_split`` puts the
+worst hit's severity or signature into the default fingerprint (default ``none``: unchanged, decision 7b).
 """
 
 from __future__ import annotations
@@ -69,9 +69,22 @@ def _engine(settings: Settings, **detection: object) -> DetectionEngine:
     return DetectionEngine(settings)
 
 
-async def test_default_keeps_merging_forever(settings: Settings) -> None:
+async def test_default_is_one_day_and_zero_means_no_limit(settings: Settings) -> None:
+    """Decision 7a: a fingerprint that keeps hitting opens a new alert after a day (linked to the old one)."""
+    assert settings.detection.dedup_max_merge_seconds == 86_400
+    assert settings.detection.web.fingerprint_split == "none"  # decision 7b: unchanged
     engine = _engine(settings)
-    assert settings.detection.dedup_max_merge_seconds == 0
+    (created, _, _) = await _persist(engine, _draft("medium"))
+    await _age(created[0].id, first_seen_ago=timedelta(hours=23))
+    c1, u1, _ = await _persist(engine, _draft("medium"))
+    assert c1 == [] and [a.id for a in u1] == [created[0].id]  # inside the day: merged
+    await _age(created[0].id, first_seen_ago=timedelta(hours=25))
+    c2, u2, _ = await _persist(engine, _draft("medium"))
+    assert len(c2) == 1 and u2 == [] and c2[0].details["continues_alert"] == created[0].id
+
+
+async def test_zero_keeps_merging_forever(settings: Settings) -> None:
+    engine = _engine(settings, dedup_max_merge_seconds=0)
     (created, _, _) = await _persist(engine, _draft("medium"))
     await _age(created[0].id, first_seen_ago=timedelta(days=30))
     c2, u2, _ = await _persist(engine, _draft("medium"))

@@ -111,12 +111,13 @@ deception:
 | `disabled_detectors` | `[]` | 要禁用的检测器 ID |
 | `sigma_rule_dirs` | 根据包的位置解析（源码中为 `<仓库>/rules/sigma`，Docker 镜像中为 `/app/rules/sigma`） | Sigma 规则的存放位置。与启动时的工作目录无关。目录不存在时在启动时记录 ERROR 日志。指定相对路径时依次在工作目录、`backend/` 中查找 |
 | `dedup_window_seconds` | 300 | 合并相同告警的时间窗口（从最后一次命中起算的滑动窗口） |
-| `dedup_max_merge_seconds` | 0 | 从首次发现起超过此秒数后，即使指纹相同也生成新告警（0 = 不设上限）。新告警会重新分诊（调用 1 次 LLM）并重新通知。参考值为 86400 |
+| `dedup_max_merge_seconds` | 86400 | 从首次发现起超过此秒数（默认 1 天）后，即使指纹相同也生成新告警（0 = 不设上限）。新告警会重新分诊（medium 及以上调用 1 次 LLM）并重新通知。对持续攻击每天重复通知的削减由通知侧负责（已知影响） |
 | `web.fingerprint_split` | none | 设为 `severity` / `signature` 时，Web 签名告警按最重命中的严重级别 / 按签名拆分（侦察和攻击会成为不同的告警；告警数量会增加） |
 | `llm_app_paths` | `/api/chat`, `/v1/chat/completions`, `/chat` | 作为提示注入监控对象的 HTTP 路径 |
 | `session_idle_timeout_seconds` | 1800 | 在此时间内没有访问则视为另一个会话 |
 | `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | 将来自同一前缀、访问同一主机、同类客户端的流量归为一个活动（campaign，ADR-0008）。用于 Web 告警去重、安全事件关联和处置提案聚合，不用于 AI 判定 |
-| `prefix_rotation_enabled` / `prefix_rotation_window_seconds` / `prefix_rotation_min_addresses` | true / 600 / 16 | 同一 IPv6 /64 中不同的地址在窗口内达到此数量及以上时，视为在轮换地址（自动化的迹象），触发检测 `net.prefix_rotation`（low，达到 4 倍为 medium）。在容纳大量主机的 /64（企业内网、共享主机托管）中可能误报，请调高阈值或加入许可列表。事件的 `source.ip_prefix`（IPv4 /24、IPv6 /64）由服务器端添加，发送端的值会被丢弃 |
+| `prefix_rotation_enabled` / `prefix_rotation_window_seconds` / `prefix_rotation_min_addresses` | true / 600 / 16 | 同一 IPv6 /64 中不同的地址在窗口内达到此数量及以上时，视为在轮换地址（自动化的迹象），触发检测 `net.prefix_rotation`（启用后为 low，达到 4 倍为 medium；默认是观察模式，为 info，见下一行）。在容纳大量主机的 /64（企业内网、共享主机托管）中可能误报，请调高阈值或加入许可列表。事件的 `source.ip_prefix`（IPv4 /24、IPv6 /64）由服务器端添加，发送端的值会被丢弃 |
+| `prefix_rotation_observe_only` | true | 观察模式。阈值并非实测值，因此默认情况下 `net.prefix_rotation` 的所有告警均为 info（不创建事件，不生成建议，也不进行 LLM 分诊；告警本身会保留）。`details.severity_if_enforced` 记录“若启用则为 low / medium”，并附加标签 `observe_only`。确认数值合适后设为 `false`（low / medium） |
 | `ai_agent_threshold` | 0.7 | 判定为 AI 智能体的 AI 评分阈值 |
 | `max_future_skew_seconds` | 120 | 允许传感器时钟超前的秒数。时间戳比这更靠后的事件改用接收时间，并加上标签 `clock_skew` 和标注 `ingest.original_timestamp`（原始时间）；审计日志 `ingest.clock_skew` 每个令牌每 10 分钟最多记录一次。过去的时间戳（延迟或重发的事件）保持不变 |
 | `token_monitor_enabled` / `token_monitor_window_seconds` | true / 300 | 按摄取令牌监视行为（审计 #40）。按窗口统计事件数、dataset 和传感器 ID，与平时不同时发出告警 `sensor.token_anomaly`（无源 IP，不会产生处置提案） |
@@ -136,7 +137,8 @@ deception:
 | `web.graphql_max_batch` / `web.graphql_max_aliases` | 20 / 15 | GraphQL 数组批处理（一个请求中打包的操作数）以及单个操作内给同一字段起的别名数量的阈值。超出时触发 `web.graphql_abuse`（包含登录等操作为 high，否则为 medium）。用于检测把多次登录尝试打包进一个请求以规避速率限制的手法。默认值是估计值而非实测值，请根据自家客户端实际的批量数调整 |
 | `web.redirect_params` / `web.redirect_trusted_hosts` | next、redirect_to、returnUrl、continue 等 24 个 / `[]` | 开放重定向（`?next=//evil.example/` 等）检测所查看的参数名，以及允许作为重定向目标的主机。与请求的 Host 相同的主机始终允许。当 Host 被反向代理改写，或按设计通过 SSO 跳回其他域名时，请把该域名加入 `redirect_trusted_hosts`。单独的 `url=` 默认不在检查范围内（分享对话框等场景中外部 URL 属于正常情况） |
 | `web.host_allowed` | `[]` | 本应用接受的主机名（完全匹配或上级域名。例如 `example.com` 也包含 `login.example.com`）。设置后，当 `Host` 或 `X-Forwarded-Host` 的值在此之外时，触发 `web.host_header_poisoning`（密码重置投毒等）。即使留空，当直接到达 Gate 的请求（未经可信代理）在 `X-Forwarded-Host` 中声称了与 Host 不同的名称时也会触发。如果前置代理没有列入 `gate.trusted_proxies`，经过该代理的所有请求都会命中，所以请将其设为可信代理，或在此列表中填入自家的主机名 |
-| `web.bola_window_seconds` / `web.bola_min_ids` / `web.bola_min_ids_mixed` / `web.bola_denied_statuses` | 300 / 30 / 12 / [403, 404] | ID 顺序枚举（依次访问 `/api/orders/1000` 到 `1059`，探测对他人对象的访问 = BOLA / IDOR）的检测。同一来源（按活动 → 会话 → IP 的顺序）在同一 URL 形态下，于窗口（秒）内按顺序尝试 `min_ids` 个以上不同的 ID，或 403/404 与成功混杂地尝试 `min_ids_mixed` 个以上时，触发 `web.bola`（medium；403 较多时为 high。但 high 仅限已登录 = 带 Cookie 或 Authorization 请求头的情况，Gate 观测到既无 Cookie 也无 Authorization 的访问为 low；来自访问日志的事件最高为 medium）。位于同一 NAT 后的用户按一个来源计数。默认值是估计值而非实测值 |
+| `web.bola_window_seconds` / `web.bola_min_ids` / `web.bola_min_ids_mixed` / `web.bola_denied_statuses` | 300 / 30 / 12 / [403, 404] | ID 顺序枚举（依次访问 `/api/orders/1000` 到 `1059`，探测对他人对象的访问 = BOLA / IDOR）的检测。同一来源（按活动 → 会话 → IP 的顺序）在同一 URL 形态下，于窗口（秒）内按顺序尝试 `min_ids` 个以上不同的 ID，或 403/404 与成功混杂地尝试 `min_ids_mixed` 个以上时，触发 `web.bola`（medium；403 较多时为 high。但 high 仅限已登录 = 带 Cookie 或 Authorization 请求头的情况，Gate 观测到既无 Cookie 也无 Authorization 的访问，其严重度为 `web.bola_unauthenticated_severity`（默认 low）；来自访问日志的事件最高为 medium）。位于同一 NAT 后的用户按一个来源计数。默认值是估计值而非实测值 |
+| `web.bola_unauthenticated_severity` | `low` | 完全没有携带凭据请求头的调用方（仅 Gate 事件；不会为 high）进行 ID 枚举时的严重度。`info` = 可枚举路径主要是公开目录的组织（不创建事件），`low` = 默认，`medium` = 有无需登录即返回个人信息的 API（连续编号的发票 URL 等未认证 IDOR）的组织 |
 | `web.bola_exclude_path_regex` / `web.bola_max_tracked` | `""` / 4096 | `web.bola` 不计数的 URL（正则表达式，不区分大小写；用于排除公开目录的爬取等本来就会按顺序访问的地方），以及内存中保留的（来源, URL 形态）的最大数量 |
 | `web.upload_dangerous_extensions` | php 系列、phtml、phar、jsp 系列、asp/aspx 系列、cfm、shtml 等 27 个 | 文件上传（multipart 文件名）中视为“服务器可能执行”的扩展名（不带点、小写）。`shell.php`、`a.jpg.phtml`、`a.php.jpg`、`.htaccess` 等会触发 `web.dangerous_upload`（high）。如果面向开发者的文件管理界面会放置 `Default.aspx` 等文件，请去掉相应扩展名 |
 

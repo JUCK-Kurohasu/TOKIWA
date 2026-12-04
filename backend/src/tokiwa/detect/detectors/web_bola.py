@@ -44,8 +44,16 @@ the ceiling - ``details["credentials"]``:
   with a value on any request of the window (the sensors keep the name and mask the value, which is all this needs):
   the levels above apply.
 * ``absent`` - Gate events (``gate.*``: the Gate records those five headers wherever they are in the request, padding
-  cannot push them out - ``gate.capture.PRIORITY_HEADERS``) without any of them: low (0.4) with
-  ``bola.unauthenticated``, never high - still visible, never a proposal.
+  cannot push them out - ``gate.capture.PRIORITY_HEADERS``) without any of them: the severity of
+  ``detection.web.bola_unauthenticated_severity`` (``info`` / ``low`` / ``medium``; default ``low``; confidence 0.4,
+  0.55 for ``medium``) with ``bola.unauthenticated``, never high, so never a proposal. Decision 5C (PR #243 review):
+  the setting exists because the right answer depends on the site. BOLA proper needs a principal, but URL-only access
+  to somebody else's data exists too (unauthenticated IDOR: sequential invoice or order-confirmation URLs, a
+  ``/users/1234/export`` that answers without a login), and for an API like that an anonymous walk is the attack, not
+  noise. An organisation whose enumerable routes are public catalogues sets ``info`` (no incident; the alert is still
+  stored); one with APIs that return personal data without a login sets ``medium``. Nothing in the request tells the
+  two apart (TODO(verify): whether a route needs a login is not visible to the detector), so it is a per-deployment
+  choice; ``bola_exclude_path_regex`` handles a single public route.
 * ``unknown`` - a source that does not record request headers (nginx / Zeek access logs): at most medium, because
   nothing shows an authenticated principal; the first two signatures are unchanged.
 
@@ -55,7 +63,7 @@ a cookie jar is treated as logged in.
 An alert is raised again for the same (actor, route) only when its level rises, or one window after the last alert.
 
 Known limits and false positives: public catalogue or archive crawlers (``/product/1`` .. ``/product/500``) look like
-sequential enumeration by design (low without credentials, medium behind a login; add the route to
+sequential enumeration by design (``bola_unauthenticated_severity`` without credentials, medium behind a login; add the route to
 ``bola_exclude_path_regex``); pagination such as
 ``/page/1..40`` is a counter too; a deleted-item list that 404s next to 200s can look mixed. Slow enumeration spread over
 more than the window, and enumeration with random order, are not seen. TODO(verify): the thresholds are not measured on
@@ -276,7 +284,8 @@ class BolaDetector(Detector):
             *(["bola.unauthenticated"] if credentials == "absent" else []),
         ]
         if credentials == "absent":
-            severity, confidence = Severity.LOW, 0.4
+            severity = Severity(cfg.bola_unauthenticated_severity)  # info / low / medium, never high
+            confidence = 0.55 if severity == Severity.MEDIUM else 0.4
         else:
             severity = Severity.HIGH if high else Severity.MEDIUM
             confidence = 0.8 if high else 0.65 if mixed else 0.55

@@ -46,6 +46,13 @@ async def _run(det: Detector, ctx: DetectionContext, events: list[Event]) -> lis
     return out
 
 
+@pytest.fixture
+def enforced(settings: Settings) -> None:
+    """Observation mode off (decision 3B): the severities the detector had before the mode existed."""
+    settings.detection.prefix_rotation_observe_only = False
+
+
+@pytest.mark.usefixtures("enforced")
 async def test_sixteen_addresses_in_a_64_raise_one_low_alert(
     det: Detector, ctx: DetectionContext, make_http_event: Callable[..., Event]
 ) -> None:
@@ -94,6 +101,7 @@ async def test_not_for_ipv4_and_not_for_addresses_spread_over_many_prefixes(
     assert await _run(det, DetectionContext(get_settings()), spread) == []
 
 
+@pytest.mark.usefixtures("enforced")
 async def test_a_growing_burst_is_raised_from_low_to_medium_at_four_times_the_threshold(
     det: Detector, ctx: DetectionContext, make_http_event: Callable[..., Event]
 ) -> None:
@@ -101,6 +109,33 @@ async def test_a_growing_burst_is_raised_from_low_to_medium_at_four_times_the_th
     assert [a.severity for a in out] == [Severity.LOW, Severity.MEDIUM]  # at the 16th and at the 64th address
     assert out[1].confidence == 0.7 and out[1].details["distinct_addresses"] == 64
     assert out[0].fingerprint == out[1].fingerprint  # the engine raises the severity of the same alert row
+    for a in out:  # nothing of the observation mode leaks into the enforced alerts
+        assert "severity_if_enforced" not in a.details and "observe_only" not in a.tags
+
+
+# ------------------------------------------------------------------------------ observation mode (decision 3B)
+async def test_observation_mode_is_the_default_and_every_alert_is_info(
+    det: Detector, ctx: DetectionContext, settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    assert settings.detection.prefix_rotation_observe_only is True
+    out = await _run(det, ctx, _v6(make_http_event, 100))
+    # same two moments as when enforced (16th and 64th address), both INFO, each saying what it would have been
+    assert [a.severity for a in out] == [Severity.INFO, Severity.INFO]
+    assert [a.details["severity_if_enforced"] for a in out] == ["low", "medium"]
+    assert [a.details["distinct_addresses"] for a in out] == [16, 64]
+    assert all("observe_only" in a.tags and "address_rotation" in a.tags for a in out)
+    # the second tier is a row of its own: merging INFO into INFO would keep the first row's details
+    assert out[0].fingerprint == f"net.prefix_rotation|{PREFIX}"
+    assert out[1].fingerprint == f"net.prefix_rotation|{PREFIX}|4x"
+
+
+async def test_an_observed_alert_never_opens_an_incident_or_gets_a_proposal(
+    det: Detector, ctx: DetectionContext, make_http_event: Callable[..., Event]
+) -> None:
+    from tokiwa.correlate.service import NEW_INCIDENT_MIN_SEVERITY
+
+    out = await _run(det, ctx, _v6(make_http_event, 100))
+    assert out and all(a.severity.rank < NEW_INCIDENT_MIN_SEVERITY.rank for a in out)
 
 
 async def test_threshold_window_and_switch_come_from_the_settings(
