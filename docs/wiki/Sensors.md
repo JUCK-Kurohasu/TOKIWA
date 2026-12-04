@@ -120,7 +120,7 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
 - **イベントの破棄**: サーバー停止中に送信待ちがあふれると、まず普通のページ閲覧（GET/HEAD・2xx/3xx・クエリなし・タグなし）から捨てます。
   捨てた件数は次にサーバーへ届く送信で `gate.health` イベントとして報告し、検知 `sensor.events_dropped` が出ます。
 - **隠された攻撃の形**: Gate がマスクや長さの上限で隠した値（Cookie・`X-Api-Key` の中身、上限を超えた部分、取り込み範囲より後ろの本文）に
-  SQLi・XSS・コマンド注入などの形があれば、値は送らずに種類だけをラベル `gate.hidden_signals`（例 `sqli@header:cookie`）とタグ
+  SQLi・XSS・コマンド注入などの形（Authorization や `token=` の JWT は、ヘッダ部だけを読んだ alg none・kid のパス・jku 等の形）があれば、値は送らずに種類だけをラベル `gate.hidden_signals`（例 `sqli@header:cookie`、`jwt_alg_none@header:authorization`）とタグ
   `gate:hidden_signals` で伝え、検知 `web.masked_payload`（medium）が出ます。`gate` スコープの無いトークンから来たラベルは無視します。
 - `token=` や `password:` などの後ろの値は、攻撃の形をしている場合だけ伏字にしません（検知器がそのまま検査できるように。ヘッダ名で伏字にする
   Cookie・Authorization などは対象外）。

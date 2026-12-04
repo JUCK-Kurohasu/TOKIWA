@@ -55,3 +55,10 @@
 - `EventBuilder.build()`: p50 95→102 µs、p99 433→513 µs（良性 fixture の繰り返し）。取り込み上限を超えた本文の走査は最大 64 KiB で、
   1 MiB の本文で合計 7〜16 ms。
 - 未確認: 実トラフィックでの誤検知率、実 AI 攻撃ツールでの回避率。
+
+## 追記（#50 c、JWT ヘッダの分類）
+
+- C の分類器に JWT ヘッダの種類（`jwt_alg_none` / `jwt_kid_path` / `jwt_kid_injection` / `jwt_key_url` / `jwt_embedded_key`）を足した。`tokiwa.payload_shapes.classify_all` / `hidden_classes` だけが返し、**`classify()` は変えていない**: `classify()` は B（`secret_param` を伏字にするかの判断）が使い、JWT は（`jku` のヘッダでも）秘密なので、B が「攻撃だから見せる」としてはならないため。
+- 読むのはヘッダ部（最初のセグメント）の base64url + JSON だけ。ペイロードと署名は読まず、返さず、保存しない。ラベルは従来通り `<種類>@<場所>`（値なし）。
+- `web.masked_payload` の信頼の規則（`gate` スコープの無いトークンのラベルは無視、medium 止まり）は変えない。マスクされない経路は検知器 `web.jwt_header` が直接ヘッダを読む（`docs/detection/web.md` §2.2）。
+- 限界: 取り込み範囲より後ろの本文（`body_beyond`）の分類は従来のまま（JWT は対象外）。
