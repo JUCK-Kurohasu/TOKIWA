@@ -129,6 +129,8 @@ deception:
 | `web.inspect_custom_headers` / `web.extra_framing_headers` | true / `[]` | アプリ固有のヘッダ（X-Tenant-Id など）も SQLi・XSS・トラバーサル・コマンド注入の検査対象にする。Accept・Sec-*・If-*・トレース系などのフレーミング系ヘッダは対象外で、`extra_framing_headers` に名前（末尾 `*` で前方一致）を足すと除外を増やせる。false で以前の挙動（User-Agent・Referer・X-Forwarded-* などだけ） |
 | `web.max_decode_rounds` | 8 | 1 つの値に対する URL / HTML / JS のデコードを繰り返す最大回数（多重エンコード対策。値が変わらなくなった時点で止まる） |
 | `web.header_count_low` / `web.header_count_medium` | 40 / 64 | 1 リクエストのヘッダ行数がこれを超えたら `web.header_anomaly` を low / medium で出す（ヘッダを大量に足して検知に要るヘッダを捕捉から押し出す手口の検出）。ブラウザは 10〜25 行程度で、CDN やロードバランサが 1 段ごとに数行足す。正規のリクエストで鳴るなら上げる。0 でその段を無効 |
+| `web.api_signal_window_seconds` | 600 | API 型攻撃の弱い検知（権限系フィールド名）が「同じ接続元が直前に別の API 攻撃の形を出した」と数える時間（秒） |
+| `web.nosql_operators` / `web.nosql_credential_fields` / `web.nosql_generic_severity` | 演算子 25 種 / パスワード・トークン系 18 種 / low | NoSQL 演算子注入（`$ne` `$regex` `$where` など）の検知。認識する演算子、認証情報とみなすフィールド名、演算子単体のときの重大度（low / medium）。演算子は REST の通常構文でも使われるので単体は low、認証情報フィールドやログイン系パスと組み合わさると high / medium |
 
 ### トリアージ・相関（`triage.*`）
 

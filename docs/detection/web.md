@@ -135,6 +135,17 @@ medium は LLM トリアージ（`triage.min_severity_for_llm` 既定 medium）�
 | `web.deceptive_unicode` | パス・User-Agent・ヘッダ値の双方向制御文字・ゼロ幅文字・タグ文字（#150、Trojan Source） | T1036.002 | low | `unicode.bidi_control`（U+202A〜U+202E・U+2066〜U+2069 は常に。LRM U+200E・RLM U+200F・ALM U+061C は ASCII の隣か値の端のときだけ）, `unicode.zero_width`（U+200B・U+2060・U+FEFF は常に。ZWNJ U+200C・ZWJ U+200D・U+180E・ハングルの埋め字は ASCII の隣か値の端のときだけ）, `unicode.tag_characters`（U+E0000〜U+E007F。U+1F3F4 に続く旗の絵文字は除く）, `unicode.excessive`（候補文字が 1 フィールド 512 / 1 イベント 2048 を超えた。検査コストの上限で、それ自体が異常）。パスはデコード後（アクセスログの `%E2%80%AE` と Gate のデコード済みパスで同じ判定）、ヘッダ値は受け取ったまま（Gate は latin-1 で記録するので UTF-8 として読み直す）。**クエリ・ボディは見ない**（右から左の文字列や絵文字の本文に普通に含まれる）。ペルシア語・インド系文字・絵文字の結合子（文字と文字の間の ZWNJ / ZWJ）は鳴らない。`details.code_points` に場所ごとの `U+XXXX 名前`、`details.excerpts` に該当箇所（`<U+202E>` 形式でエスケープ。普通の文字はそのまま）。タイトル・`matched` は ASCII のみ。UI 側の表示（`frontend/src/components/common/invisible.ts`）と並べ替え文字の集合を揃えてある |
 | `web.masked_payload` | Gate がマスク・長さの上限で隠した値に攻撃の形があった（ADR-0007 C、#20 #21 #31） | T1190, T1027 | medium | Gate のラベル `gate.hidden_signals`（`<種類>@<場所>`。種類は `tokiwa.payload_shapes` の sqli / xss / cmdi / traversal / template / deserialization / ssrf、場所は path / query / body / body_beyond / header:<名前>）だけを見る。値そのものは届かない。`gate` スコープの無いトークンから来たイベント（`ingest.trust=low`）のラベルは無視（偽造で任意のアドレスに付けられるため）。medium に留め、ルールのトリアージが単独で対処を提案しないようにする。Gate は「マスク・切り詰めで変わった値」だけを分類し、表示される値に無い種類だけを報告するので、見える攻撃と二重には鳴らない |
 
+### 2.2 API 型攻撃の検知器（#50、`detect/detectors/web_*.py`、補助は `detect/web_api_common.py`）
+
+OWASP API Top 10 の上位（BOLA・プロパティ認可・認証）は、インジェクション署名に触れない「論理」の攻撃である。キー名・
+ヘッダ名・件数のような**形**を見る。値を保存しない（フィールド名・演算子名・拡張子・件数だけを `details` に残す）。
+キー名は `web_api_common.request_keys`（JSON のキーは全階層、クエリ / フォームの名前は `[` `]` `.` で分割。Gate の
+捕捉で切れて JSON として読めなくなったボディは、キー形の文字列を有界の正規表現で拾う）から取る。
+
+| id | 意図 | MITRE | 重大度 | 指標（`details.signatures`）と調整点 |
+|---|---|---|---|---|
+| `web.nosql_injection` | MongoDB 風の演算子注入（`{"password":{"$ne":null}}`、`pass[$regex]=.*`） | T1190, T1110 | high / medium / low | `nosql.code_operator`(high: `$where` `$function` `$accumulator`), `nosql.credential_operator`(high: 認証情報らしいフィールド（`nosql_credential_fields`）に演算子。JSON は親が分からないので「ボディに認証情報キーと演算子キーが両方ある」で判定), `nosql.login_operator`(medium: ログイン系パス（`login_path_regex`）の演算子), `nosql.operator`(`nosql_generic_severity`、既定 low)。演算子単体を low にしたのは、Strapi の `filters[x][$in]`・Feathers の `$or` のように REST の通常構文として使う API があるため。`nosql_operators` で認識する演算子を変えられる。値として渡された演算子（`pass=$ne`）や文字列中の dotted path は見ない。Sigma の `$where` ルール（`be88336f`、`web.sqli` に重複扱い）とは別に鳴る |
+
 ## 3. レート / 振る舞い検知器（`ctx.window`, 送信元 IP ごと, イベント時刻基準）
 
 | id | 意図 | MITRE | 既定重大度 | 条件（既定値） |
@@ -163,6 +174,8 @@ medium は LLM トリアージ（`triage.min_severity_for_llm` 既定 medium）�
 | `credential_window_seconds` / `_fail_statuses` / `_min_failures` / `_min_unique_users` | 300 / [401, 403] / 10 / 4 | credential_stuffing |
 | `flood_window_seconds` / `flood_max_rps` | 10 / 20 | request_flood |
 | `allowed_methods` | GET HEAD POST PUT DELETE PATCH OPTIONS | rare_method の許可リスト（WebDAV 環境では PROPFIND 等を追加） |
+| `api_signal_window_seconds` | 600 | 弱い API 検知（`web.mass_assignment`）が「同じ主体が直前に別の API 攻撃の形を出した」と数える時間（イベント時刻） |
+| `nosql_operators` / `nosql_credential_fields` / `nosql_generic_severity` | 演算子 25 種 / パスワード・トークン系 18 種 / low | `web.nosql_injection` の認識する演算子、認証情報とみなすフィールド名（`_` `-` と大小は無視）、演算子単体の重大度（low または medium） |
 
 個別の検知器の有効/無効は `detection.disabled_detectors` または detectors API（sigma タスク）で切り替える。
 

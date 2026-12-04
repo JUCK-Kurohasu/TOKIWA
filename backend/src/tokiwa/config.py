@@ -196,6 +196,26 @@ class WebDetectionSettings(BaseModel):
     allowed_methods: list[str] = Field(
         default_factory=lambda: ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]
     )
+    # --- API attack detectors (audit #50; docs/detection/web.md section 9) ---------------------------------------
+    # How long (event time) one API-abuse sign of an actor counts as "another sign" for the weak detectors below.
+    api_signal_window_seconds: float = Field(default=600.0, ge=1.0)
+    # web.nosql_injection: JSON keys / bracketed parameter names that are Mongo-style operators. Comparison operators
+    # are ordinary query syntax in some REST APIs (Strapi ``filters[x][$eq]``, Feathers ``$in``), so alone they only
+    # raise ``nosql_generic_severity``; on a login-like path or next to a credential field they raise medium / high.
+    nosql_operators: list[str] = Field(
+        default_factory=lambda: [
+            "$ne", "$gt", "$gte", "$lt", "$lte", "$in", "$nin", "$regex", "$exists", "$not", "$nor", "$or",
+            "$and", "$type", "$mod", "$text", "$where", "$expr", "$function", "$accumulator", "$jsonschema",
+            "$elemmatch", "$all", "$size", "$options",
+        ]
+    )  # fmt: skip
+    nosql_credential_fields: list[str] = Field(
+        default_factory=lambda: [
+            "password", "passwd", "pass", "pwd", "passphrase", "secret", "token", "otp", "pin", "apikey", "api_key",
+            "api-key", "accesstoken", "access_token", "refreshtoken", "refresh_token", "resettoken", "reset_token",
+        ]
+    )  # fmt: skip
+    nosql_generic_severity: Literal["low", "medium"] = "low"
 
 
 def default_sigma_rule_dirs(package_file: Path | None = None, prefix: Path | None = None) -> list[Path]:
