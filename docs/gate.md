@@ -38,13 +38,17 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | forward_client_headers | — | `[]` | 既定では除去する送信元 IP 系・ルーティング上書きヘッダ（§6）のうち、そのまま上流へ渡すもの。Gate の前段の信頼できるプロキシが付け、上流が読むものだけ（例: Cloudflare 配下で `["cf-connecting-ip"]`） |
 | tarpit_max_concurrent | — | 256 | tarpit で同時に保持する要求の上限（全体）。超えた要求は **429**（`gate:tarpit_overflow`）。0 で無制限 |
 | tarpit_max_per_client | — | 8 | 同じ送信元 IP から同時に保持する要求の上限。超えた要求は 429。0 で無制限 |
+| inflight_report_seconds | `--inflight-report-seconds` | 15 | 処理中のまま（tarpit で意図して止めた時間は除く）この秒数を超えた要求を、終了前に **1 回だけ** 「進行中」イベントとして送る（§3）。0 で無効 |
+| inflight_report_max_per_minute | — | 30 | 「進行中」イベントの 1 分あたりの上限（超えた分は送らず `/__tokiwa/health` の `inflight.suppressed` に数える）。0 で上限なし |
 
 `GateSettings` に無い運用ノブ（`GateOptions`、CLI のみ）: `--upstream-timeout`（30s, 接続 5s）、
 `--max-queue`（10000 件）、`--preserve-host/--rewrite-host`（既定は Caddy 同様にクライアントの Host を転送）、
 `--access-log`、`--limit-concurrency`（uvicorn の同時接続・タスク上限。超えると 503。既定は無制限）。HTML 注入上限 2 MiB、デコイ時の本文読み取りタイムアウト 5s はコード定数。
 
 ヘルスチェック: `GET /__tokiwa/health` → `{"status":"ok"}`。ループバック/プライベート IP からは
-ポリシー版・シッパー統計・処理件数も返す（インターネットには内部情報を出さない）。プロキシもイベント化もしない。
+ポリシー版・シッパー統計・処理件数・**処理中の要求**（`inflight`: `count`=いま処理中の件数、`oldest_seconds`=最古の経過秒数（tarpit の
+意図した待ちは除く）、`reported` / `suppressed`=「進行中」イベントを送った / 上限で送らなかった累計）も返す（インターネットには内部情報を出さない）。
+プロキシもイベント化もしない。
 
 ## 2. リクエスト処理順
 
@@ -89,6 +93,14 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   転送路上の（圧縮された）サイズのまま。上流へは元の圧縮バイト列をそのまま送る
 - `status / response_size / response_content_type / duration_ms`（tarpit 込みのクライアント体感）/ `http_version`
 - `timestamp` = リクエスト到着時刻（AI リズム特徴量用）
+- **処理中イベント（#191）**: `gate.http` はレスポンスが完了してから作るので、完了しない要求（上流が詰まった・クライアントが接続を握り続ける）は
+  終わるまで見えなかった。`inflight_report_seconds`（既定 15 秒）を超えた要求は、完了前に 1 件だけ `gate.health`（CUSTOM）イベントを送る:
+  タグ `gate:health` + `gate:in_progress`（+ その時点の Gate のタグ）、label `health.inflight=1` / `health.inflight_age_seconds` /
+  `health.inflight_count`（そのときの処理中件数）/ `gate.request_id`。`http` は通常のイベントと同じ伏字を通した値（status なし、`duration_ms`=ここまでの経過）。
+  要求が終わったときの `gate.http` イベントにも同じ `gate.request_id` が付くので結び付けられる。**同じ要求は 1 回だけ**、全体は
+  `inflight_report_max_per_minute`（既定 30）まで。`gate.health` を使うのは、dataset を縛ったトークンでも受け付けられ（`ingest.ALWAYS_ALLOWED_DATASETS`）、
+  Web 検知器（HTTP イベントだけを見る）が同じ要求を二重に数えないため。tarpit で意図して止めている要求は対象外（止めた時間を引く）。
+  要求ごとのコストは辞書への追加と削除だけで、監視は 1 秒ごと 1 つのタスク（古い順に走査し、しきい値未満の要求で止まる）。
 - tags: `gate:blocked|rate_limited|tarpit|decoy|decoy_generic|deceive|html_injected|inject_skipped|upstream_error|client_disconnect|websocket_unsupported|body_timeout`、
   `gate:headers_truncated`（64 名を超えた・連結を打ち切った。label `gate.header_count`=受信したヘッダ行数, `gate.headers_dropped`, `gate.headers_clipped`）、
   `gate:duplicate_header`（Host・Content-Length・User-Agent・`Sec-Fetch-*` などリストでないヘッダが 2 回以上。label `gate.duplicate_headers`）、

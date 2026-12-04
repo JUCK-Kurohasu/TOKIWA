@@ -454,6 +454,11 @@ class GateSettings(BaseModel):
     # event. Header-phase slowloris happens before the Gate sees a request: put nginx / a load balancer with a
     # header timeout in front (docs/wiki Sensors). 0 = no limit.
     max_requests_per_client: int = Field(default=64, ge=0)
+    # Audit #191: a request still running after this many seconds (tarpit delay excluded) is announced once, before it
+    # finishes, as a ``gate.health`` event (tag ``gate:in_progress``); at most this many announcements a minute (the
+    # rest are counted in /__tokiwa/health; 0 = no cap). The gate.http event still comes when the request ends. 0 s = off.
+    inflight_report_seconds: float = Field(default=15.0, ge=0)
+    inflight_report_max_per_minute: int = Field(default=30, ge=0)
 
 
 class AgentSettings(BaseModel):

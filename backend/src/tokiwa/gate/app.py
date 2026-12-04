@@ -39,6 +39,7 @@ from starlette.routing import Mount, Route
 
 from tokiwa.config import ConfigError, GateSettings, RedactionSettings, get_settings, strict_config_enabled
 from tokiwa.gate.capture import BodyCapture, EventBuilder, Exchange, mime_type
+from tokiwa.gate.inflight import InflightTracker, progress_event
 from tokiwa.gate.netmatch import IpTable, client_bucket_key, parse_ip, resolve_forwarded_client
 from tokiwa.gate.policy import TARPIT_MAX_MS, CompiledPolicy, PolicyManager, fold_overlong, path_anomalies
 from tokiwa.gate.proxy import (
@@ -188,6 +189,12 @@ class Gate:
         self._tarpit_active = 0  # requests currently held by the tarpit (#99)
         self._tarpit_per_client: Counter[str] = Counter()
         self._inflight: Counter[str] = Counter()  # requests being handled per client IP (#39)
+        # Every request being handled, for /__tokiwa/health and the one-time "still running" event (#191).
+        self.active = InflightTracker(
+            clock,
+            report_after_seconds=settings.inflight_report_seconds,
+            max_reports_per_minute=settings.inflight_report_max_per_minute,
+        )
         self.counters: Counter[str] = Counter()
         self._tasks: list[asyncio.Task[None]] = []
         self._upstream_server: bytes | None = None  # mimicked on gate-generated responses
@@ -209,6 +216,12 @@ class Gate:
             asyncio.create_task(self._supervise("policy", self.policy.run), name="tokiwa-gate-policy"),
             asyncio.create_task(self._supervise("shipper", self.shipper.run), name="tokiwa-gate-shipper"),
         ]
+        if self.settings.inflight_report_seconds > 0:
+            self._tasks.append(
+                asyncio.create_task(
+                    self._supervise("inflight", self._watch_inflight), name="tokiwa-gate-inflight"
+                )
+            )
         log.info(
             "gate %s: upstream=%s server=%s policy=%s",
             self.settings.sensor_id,
@@ -258,9 +271,28 @@ class Gate:
                 upstream=self.settings.upstream,
                 policy=self.policy.stats(),
                 shipper=self.shipper.snapshot(),
+                inflight=self.active.snapshot(),
                 requests=dict(self.counters),
             )
         return JSONResponse(body, headers={"cache-control": "no-store"})
+
+    def sweep_inflight(self) -> int:
+        """One pass: queue the "still running" event of every request that just crossed the threshold (#191)."""
+        sent = 0
+        for t in self.active.due():
+            try:
+                age = self.active.age_now(t)
+                self.shipper.submit(progress_event(self.builder, t.ex, age, len(self.active)))
+                sent += 1
+            except Exception:  # one odd request must not stop the others
+                log.exception("gate: failed to build the in-progress event")
+        return sent
+
+    async def _watch_inflight(self) -> None:
+        interval = max(0.25, min(1.0, self.settings.inflight_report_seconds / 4))
+        while True:
+            await asyncio.sleep(interval)  # not self._sleep: tests replace it with a no-op that never yields
+            self.sweep_inflight()
 
     # ------------------------------------------------------------------------------------------- handler
     async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -283,10 +315,12 @@ class Gate:
                 )
                 return
             self._inflight[key] += 1
+            tracked = self.active.start(ex)
             try:
                 await self._dispatch(scope, receive, send, ex, self.policy.current)
             finally:
                 # Also on cancellation / disconnect: a leaked count would lock the client out for good.
+                self.active.finish(tracked)
                 self._inflight[key] -= 1
                 if self._inflight[key] <= 0:
                     del self._inflight[key]

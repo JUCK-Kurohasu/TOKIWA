@@ -128,6 +128,12 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   制限・`max_requests_per_client`・tarpit の枠は、IPv6 では /64 ごとに数えます。
 - **fail-static**: ポリシーが取れないときは最後のポリシーを維持します（サーバーを落として遮断を外させる、という抜け道を作らないため）。ただし各遮断の期限（TTL）は Gate 側でも守り、期限を過ぎたものは外します。
 - ヘルスチェック: `GET /__tokiwa/health` → `{"status":"ok"}`。ローカル／プライベート IP からは送信統計なども返します。
+  その中の `inflight` は **いま処理中の要求の数（`count`）と最も古い要求の経過秒数（`oldest_seconds`）** です。`oldest_seconds` が
+  大きいまま減らないときは、上流が詰まっているか、遅い接続を握られています。
+- 応答が終わらないままの要求は、終わるのを待たずに知らせます。`inflight_report_seconds`（既定 15 秒。0 で無効）を超えた要求を
+  **1 件につき 1 回だけ**、`gate.health`（タグ `gate:in_progress`）のイベントとして送ります（1 分あたり最大 `inflight_report_max_per_minute` = 30 件。
+  超えた分は数だけ health に残ります）。要求が終わると通常の `gate.http` イベントも届き、同じ `gate.request_id` で結び付けられます。
+  Cookie などの値は通常のイベントと同じく伏字です。tarpit で意図して止めている時間は数えません。
 - 未対応: WebSocket（501 を返します）、HTTP/2 の上流、gRPC。Gate は単一プロセス前提です。
 
 ## TOKIWA Agent（ホストセンサー・ログ転送）

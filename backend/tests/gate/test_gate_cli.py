@@ -43,6 +43,9 @@ def test_resolve_settings_precedence(tmp_path: Path) -> None:
     assert s2.ingest_token is not None and s2.ingest_token.get_secret_value() == "tkw_flag"
     assert s2.trust_forwarded_for is True
     assert base.trust_forwarded_for is False  # copy, not mutation
+    assert resolve_settings(base, inflight_report_seconds=5).inflight_report_seconds == 5
+    assert resolve_settings(base, inflight_report_seconds=-1).inflight_report_seconds == 0
+    assert resolve_settings(base).inflight_report_seconds == base.inflight_report_seconds
 
 
 def test_gate_subcommand_is_registered() -> None:
