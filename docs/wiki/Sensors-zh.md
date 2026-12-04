@@ -70,8 +70,15 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | upstream | `--upstream` | `http://127.0.0.1:3000` | 转发目标。也可以带路径前缀（`http://app/base`） |
 | listen | `--listen host:port` | `0.0.0.0:8080` | 监听地址 |
 | server_url | `--server` | `http://127.0.0.1:8788` | TOKIWA 服务器 |
+| server_ca_file | `--server-ca-file` | 无 | 签发服务器证书的 CA 的 PEM。**不再使用**公共 CA 列表，只信任这个。Gate 不读取环境变量 `SSL_CERT_FILE`，所以用 `https://` 连接使用内部 CA 或自签名证书的服务器时需要指定。文件无法读取时拒绝启动 |
+| verify_tls | `--verify-tls/--no-verify-tls` | true | 验证服务器证书（与 `agent.verify_tls` 相同）。false 仅用于测试 |
+| server_client_cert / server_client_key | `--server-client-cert` / `--server-client-key` | 无 | 用于要求双向 TLS 的服务器 / 代理的客户端证书（密钥在同一个 PEM 中时可省略 `key`） |
+| policy_public_key / policy_public_key_file | `--policy-public-key` / `--policy-public-key-file` | 无 | 固定（pin）服务器的策略签名密钥（公钥）。设置后，没有签名、密钥不同或被篡改的策略（包括获取到的和保存的文件）会被拒绝，并继续使用最后一次正确的策略。未设置时不验证，直接接受（健康状态显示 `unverified`，启动时警告）。获取方法见下文“策略签名” |
+| allow_insecure_server | `--allow-insecure-server` | false | 当 `server_url` 是指向非回环地址的明文 `http://`（或 `verify_tls=false`）时，启动时会警告（令牌以明文传输，链路上的任何人都能冒充服务器）。设置 `TOKIWA_STRICT_CONFIG=1` 时拒绝启动。docker 内部网络或 VPN 等链路属于私有网络时，设为 true 可消除警告（随附的 deploy / lab compose 已设为 true） |
 | ingest_token | `--token-file`（不要用 `--token`：会在 `ps` 中可见） | 无 | 需要 `ingest` 和 `gate` 作用域。也可以用环境变量 `TOKIWA_GATE__INGEST_TOKEN` |
 | capture_body_bytes | `--capture-body-bytes` | 4096 | 捕获请求体的前多少字节（0 表示不捕获） |
+| capture_field_chars | （环境变量 / YAML） | 8192 | 路径、查询、请求头的值在脱敏之后保留的开头字符数。与 `llm.redaction.max_field_chars` 无关 |
+| capture_tail_chars | （环境变量 / YAML） | 4096 | 对于上述内容和请求体，在开头之外额外保留的结尾字符数（请求体为字节）。0 表示只保留开头。请设为与服务器的 `detection.web.max_inspect_chars` / `inspect_tail_chars` 相同的值。只有带有很长值的请求才会增加存储量 |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | 拉取策略的间隔 |
 | trust_forwarded_for | `--trust-forwarded-for` | false | 从 `X-Forwarded-For` 确定来源 IP（仅限 `trusted_proxies` 中的对端；从右向左读取并跳过可信代理） |
 | max_request_headers | —（`TOKIWA_GATE__MAX_REQUEST_HEADERS`） | 100 | 请求头行数超过此值的请求不转发给上游，返回 431（0 表示不限制） |
@@ -82,7 +89,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | max_requests_per_client | — | 64 | 同一来源 IP 正在处理的请求数上限。超出时立即返回 429（标签 `gate:conn_limit`；0 表示不限制）。**在 LB 之后未启用 `trust_forwarded_for` 时，所有用户都显示为 LB 的地址，整个站点只能同时处理 64 个** |
 | persist_policy / policy_cache_file / policy_cache_max_age_hours | — | true / `<server.data_dir>/gate-policy-<sensor_id>.json` / 168 | 保存获取到的策略，启动时即使无法连接服务器也强制执行（过旧的副本不使用；0 表示不限制） |
 
-仅 CLI 提供的运维参数：`--upstream-timeout`（30 秒）、`--max-queue`（待发送事件上限 10,000 条）、
+仅 CLI 提供的运维参数：`--upstream-timeout`（30 秒）、`--max-queue`（内存中待发送事件的上限 10,000 条）、`--spool-max-mb`（磁盘退避的上限。默认 256 MiB）、
 `--preserve-host / --rewrite-host`、`--access-log`、`--limit-concurrency`（并发连接上限，超出返回 503，默认不限制）。
 
 ### 需要了解的行为
@@ -93,7 +100,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
   `X-Rewrite-URL`，**不会转发给上游**。Gate 会改为在 `X-Real-IP` 和 `Forwarded` 中填入自己判定的来源 IP。
   如果上游读取 Cloudflare 等前置代理添加的请求头，请将其列入 `forward_client_headers`（例如 `["cf-connecting-ip"]`）。
   Gate 也不会补充客户端没有发送的 `User-Agent` 等请求头。
-- 诱饵路径匹配时，大小写、末尾的 `/` 或 `.`、`;` 之后的部分、`%5c`（`\`）以及双重编码的差异都视为同一路径
+- 诱饵路径匹配时，大小写、末尾的 `/` 或 `.`、`;` 之后的部分、`%5c`（`\`）、双重编码以及 overlong UTF-8（把 `/` 写成 `%c0%af`）的差异都视为同一路径
   （`/.ENV`、`/.env;x` 也会命中 `/.env` 诱饵）。包含这类变形的路径会带上标签 `gate:path_anomaly`。
 - Gate 自己返回的响应（封禁的 403、诱饵、上游故障时的 502/504 等）都带有 `Cache-Control: no-store`。如果在 Gate 前面放置 CDN，
   请确认 CDN 没有被设置为强制缓存 404 等响应。
@@ -111,16 +118,44 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
   Gate 之前的 uvicorn 阶段，Gate 无法阻止。** 直接暴露在互联网上时，请在前面放置具备请求头读取超时的 nginx 或负载均衡器。
 - **重启时的策略**：最后获取的策略（封禁、诱饵、金丝雀）会保存到文件，启动后即使无法连接服务器也会执行；已过期的条目会被移除。
   在 Docker 中 `/data` 需要卷（`deploy/compose.yaml` 中的 `gate-state`）。
-- **事件丢弃**：服务器停止期间发送队列溢出时，优先丢弃普通页面浏览（GET/HEAD、2xx/3xx、无查询字符串、无标签）。
-  丢弃的数量会随下一批送达服务器的数据以 `gate.health` 事件报告，并产生检测 `sensor.events_dropped`。
+- **服务器停止期间的事件**：待发送队列超过内存中 `--max-queue`（10,000 条）的一半后，会把较旧的事件转移到 **磁盘上的追加文件**
+  （默认 `<data_dir>/gate-spool-<sensor-id>`，权限 600；上限 `--spool-max-mb` = 256 MiB），服务器恢复后 **按从旧到新的顺序** 发送
+  （即使重启 Gate，剩余部分也会发送）。在无法写入的环境中会输出警告并仅用内存运行。
+- **事件丢弃**：磁盘上限（或内存上限）也溢出时，优先丢弃普通页面浏览（GET/HEAD、2xx/3xx、无查询字符串、无标签），
+  其次从最旧的开始丢弃。丢弃的数量会随下一批送达服务器的数据以 `gate.health` 事件报告，并产生检测 `sensor.events_dropped`。
+  无法读取的行（例如因崩溃而残缺的行）也包含在同一报告中。
+- **服务器可停机时长的参考**：可缓存的事件数为“内存 10,000 条 + 磁盘 256 MiB ÷ 每个事件约 1.2 KB（约 20 万条）”。
+  每秒 10 个请求时约 6 小时，50 个时约 77 分钟，即使按审计中测得的 Gate 单体上限（650 个）也约 6 分钟。仅用内存（`--spool-max-mb 0`）时为
+  10,000 条（每秒 50 个时约 3 分钟）。可以吸收服务器的维护和重启，但长时间停机需要冗余。
+  请确认磁盘有空余，并且不让其他用户读取退避位置（数值为计算得出的参考值）。
+- **策略签名**：服务器用 Ed25519 密钥对返回的策略签名（密钥为 `data_dir/gate-policy-signing.key`，权限 600，首次时自动创建；属于备份对象）。
+  在 Gate 上固定公钥后，没有签名、密钥不同或被篡改的策略（包括保存的文件）会被拒绝，并继续使用最后一次正确的策略。
+  公钥在服务器上用 `tokiwa gate policy-key`（Docker 中为 `docker compose exec tokiwa tokiwa gate policy-key`）或管理员的
+  `GET /api/v1/gate/policy-key` 获取，并 **通过服务器控制台等可信途径** 设置到 Gate 的 `TOKIWA_GATE__POLICY_PUBLIC_KEY`。
+  未设置的 Gate 照旧接受策略，但健康状态中的 `policy.policy_signature` 为 `unverified`。更换密钥时，先把新密钥加入
+  Gate 的固定设置（同时保留旧密钥），删除服务器的密钥文件，待所有 Gate 都持有新密钥后再去掉旧密钥。
+- **与服务器断开时、策略异常**：服务器在 5 分钟（`gate.server_degraded_after_minutes`）内没有确认策略时，
+  `/__tokiwa/health` 的正文会变为 `degraded`（仅限面向运维人员的正文，HTTP 仍为 200）。服务器恢复后，Gate 会报告在没有策略、使用保存的文件、
+  使用最后一次策略的状态下运行了多长时间。签名验证失败、回退到旧策略、封禁或诱饵一次性消失也会报告，并在服务器上成为
+  `sensor.gate_policy_health` 告警（无来源 IP。来自没有 `gate` 作用域的令牌的报告会被忽略）。
+- **注入的 HTML 与诱饵的许可列表**：策略注入到所有页面的 HTML（AI 金丝雀）和诱饵，由 Gate 自己按许可列表检查。`<script>`、`<iframe>`、`<form>`、
+  `<object>`、`<embed>`、`on*` 属性、`javascript:` 或指向外部的 URL 等不会返回，策略的其余部分照常强制执行。被拒绝的内容会出现在 ERROR 日志和
+  `/__tokiwa/health` 的 `policy.content_rejected` / `content_rejections` 中。服务器默认创建的金丝雀和诱饵全部通过。自己编写的
+  `content_template` 中的 HTML 可能被拒绝（`<style>`、脚本、`id` / `class` 属性等）。
 - **被隐藏的攻击形态**：如果 Gate 遮蔽或截断的值（Cookie、`X-Api-Key` 的内容、超出长度上限的部分、采集范围之后的请求体）具有 SQLi、XSS、
-  命令注入等形态，Gate 不发送值本身，只通过标签 `gate.hidden_signals`（例如 `sqli@header:cookie`）和标签 `gate:hidden_signals` 传递类别，
+  命令注入等形态（对于 Authorization 请求头或 `token=` 中的 JWT，则是仅读取头部得到的 alg none、kid 路径、jku 等形态），Gate 不发送值本身，只通过标签 `gate.hidden_signals`（例如 `sqli@header:cookie`、`jwt_alg_none@header:authorization`）和标签 `gate:hidden_signals` 传递类别，
   并产生检测 `web.masked_payload`（medium）。来自没有 `gate` 作用域的令牌的标签会被忽略。
 - `token=`、`password:` 等之后的值，只有在具有攻击形态时才不遮蔽（以便检测器直接检查。按请求头名称遮蔽的 Cookie、Authorization 等不受影响）。
 - **速率限制的单位**：对范围（如 `/24`）的 rate_limit 在整个范围内共用一个额度（在范围内轮换地址不会增加额度）。单一地址的限制、
   `max_requests_per_client` 和 tarpit 名额对 IPv6 按 /64 计数。
 - **fail-static**：无法获取策略时，保持最后一次的策略（以免出现“让服务器宕机就能解除封禁”这样的漏洞）。但 Gate 仍会遵守每条封禁自身的期限（TTL），到期即解除。
 - 健康检查：`GET /__tokiwa/health` → `{"status":"ok"}`。对来自本地 / 私有 IP 的请求，还会返回发送统计等信息。
+  其中的 `inflight` 是 **当前正在处理的请求数（`count`）和最旧请求已持续的秒数（`oldest_seconds`）**。`oldest_seconds` 居高不下时，
+  说明上游堵塞，或有慢速连接被一直占用。
+- 响应迟迟不结束的请求，不会等它结束才通报。超过 `inflight_report_seconds`（默认 15 秒；0 表示关闭）的请求，
+  **每个请求只一次**，作为 `gate.health`（标签 `gate:in_progress`）事件发送（每分钟最多 `inflight_report_max_per_minute` = 30 个，
+  超出部分只在 health 中保留数量）。请求结束后，常规的 `gate.http` 事件也会送达，并通过相同的 `gate.request_id` 关联。
+  Cookie 等值与常规事件一样被遮盖。tarpit 有意拖住的时间不计入。
 - 不支持：WebSocket（返回 501）、HTTP/2 上游、gRPC。Gate 以单进程运行为前提。
 
 ## TOKIWA Agent（主机传感器、日志转发）

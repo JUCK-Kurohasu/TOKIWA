@@ -117,6 +117,6 @@ Logs passed to the LLM are data whose content an attacker can write freely. TOKI
 | `sensitive_headers` | `authorization`, `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`, `x-csrf-token` | Headers whose values are redacted entirely |
 | `mask_emails` | true | Email addresses |
 | `mask_ips` | false | IP addresses (not redacted by default because they are needed for analysis) |
-| `max_field_chars` | 2,048 | Maximum characters per field |
+| `max_field_chars` | 2,048 | Maximum characters per field (sets the size, and so the cost, of the prompt passed to the LLM). The length of the paths, queries and headers the Gate stores is decided separately by `gate.capture_field_chars` / `gate.capture_tail_chars` |
 
 These settings are also used for the redaction that the Gate and the Agent apply before sending.

@@ -71,8 +71,15 @@ Settings take precedence in this order: "CLI flags > environment variables `TOKI
 | upstream | `--upstream` | `http://127.0.0.1:3000` | Where to forward requests. A path prefix is also allowed (`http://app/base`) |
 | listen | `--listen host:port` | `0.0.0.0:8080` | Listen address |
 | server_url | `--server` | `http://127.0.0.1:8788` | TOKIWA server |
+| server_ca_file | `--server-ca-file` | None | PEM of the CA that issued the server certificate. Only this is trusted **instead of** the public CA list. The Gate does not read the environment variable `SSL_CERT_FILE`, so specify it when connecting over `https://` to a server with an internal CA or a self-signed certificate. Startup is refused if the file cannot be read |
+| verify_tls | `--verify-tls/--no-verify-tls` | true | Verify the server certificate (same as `agent.verify_tls`). false is for testing only |
+| server_client_cert / server_client_key | `--server-client-cert` / `--server-client-key` | None | Client certificate for a server / proxy that requires mutual TLS (`key` can be omitted if the key is in the same PEM) |
+| policy_public_key / policy_public_key_file | `--policy-public-key` / `--policy-public-key-file` | None | Pins the server's policy signing key (public key). When set, policies that are unsigned, signed with a different key or tampered with (both fetched ones and the saved file) are rejected and the last good policy keeps being used. When unset, nothing is verified and policies are accepted (health shows `unverified`, with a warning at startup). How to obtain it: "Policy signing" below |
+| allow_insecure_server | `--allow-insecure-server` | false | If `server_url` is plaintext `http://` to a non-loopback address (or `verify_tls=false`), a warning is logged at startup (the token travels in plaintext and anyone on the path can impersonate the server). With `TOKIWA_STRICT_CONFIG=1`, startup is refused. When the path is private, such as a docker internal network or a VPN, set it to true to silence this (the bundled deploy / lab compose files set true) |
 | ingest_token | `--token-file` (avoid `--token`: visible in `ps`) | None | Requires the `ingest` and `gate` scopes. The environment variable `TOKIWA_GATE__INGEST_TOKEN` also works |
 | capture_body_bytes | `--capture-body-bytes` | 4096 | Number of leading bytes of the request body to capture (0 disables capture) |
+| capture_field_chars | (environment variable / YAML) | 8192 | Number of leading characters kept after redaction for paths, queries and header values. Separate from `llm.redaction.max_field_chars` |
+| capture_tail_chars | (environment variable / YAML) | 4096 | Number of trailing characters kept in addition to the head, for the above and for the body (bytes for the body). 0 keeps only the head. Keep it equal to the server's `detection.web.max_inspect_chars` / `inspect_tail_chars`. Storage grows only for requests with long values |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | How often to pull the policy |
 | trust_forwarded_for | `--trust-forwarded-for` | false | Take the source IP from `X-Forwarded-For` (only from `trusted_proxies` peers; read from the right, skipping trusted proxies) |
 | max_request_headers | — (`TOKIWA_GATE__MAX_REQUEST_HEADERS`) | 100 | Requests with more header lines than this get 431 instead of being forwarded (0 disables) |
@@ -83,7 +90,7 @@ Settings take precedence in this order: "CLI flags > environment variables `TOKI
 | max_requests_per_client | — | 64 | Requests in flight per source IP. Beyond it: 429 at once (tag `gate:conn_limit`; 0 = no limit). **Behind a LB without `trust_forwarded_for`, every visitor has the LB's address: 64 for the whole site** |
 | persist_policy / policy_cache_file / policy_cache_max_age_hours | — | true / `<server.data_dir>/gate-policy-<sensor_id>.json` / 168 | Save the fetched policy and enforce it at startup even when the server is unreachable (a copy older than the limit is not used; 0 = no limit) |
 
-Operational knobs that exist only on the CLI: `--upstream-timeout` (30 seconds), `--max-queue` (cap on events waiting to be sent, 10,000),
+Operational knobs that exist only on the CLI: `--upstream-timeout` (30 seconds), `--max-queue` (cap on events waiting to be sent in memory, 10,000), `--spool-max-mb` (cap on the disk spool; default 256 MiB),
 `--preserve-host / --rewrite-host`, `--access-log`, `--limit-concurrency` (cap on concurrent connections; 503 beyond it; unlimited by default).
 
 ### Behavior you should know about
@@ -94,7 +101,7 @@ Operational knobs that exist only on the CLI: `--upstream-timeout` (30 seconds),
   `X-Rewrite-URL` are **not passed to the upstream**. Instead, the Gate sets `X-Real-IP` and `Forwarded` to the client address it determined.
   If your upstream reads a header that a front proxy such as Cloudflare sets, list it in `forward_client_headers` (e.g. `["cf-connecting-ip"]`).
   The Gate also never adds a `User-Agent` or similar header that the client did not send.
-- Decoy matching treats differences in case, a trailing `/` or `.`, anything after `;`, `%5c` (`\`) and double encoding as the same path
+- Decoy matching treats differences in case, a trailing `/` or `.`, anything after `;`, `%5c` (`\`), double encoding and overlong UTF-8 (`%c0%af` spelled as `/`) as the same path
   (`/.ENV` and `/.env;x` also hit a `/.env` decoy). Paths containing such variations get the tag `gate:path_anomaly`.
 - Responses the Gate generates itself (403 for blocks, decoys, 502/504 on upstream failures, ...) carry `Cache-Control: no-store`. If a CDN sits in front of the Gate,
   check that it is not configured to force-cache 404s and similar responses.
@@ -113,12 +120,35 @@ Operational knobs that exist only on the CLI: `--upstream-timeout` (30 seconds),
   directly to the internet, put nginx or a load balancer with a header read timeout in front.
 - **Policy across restarts**: the last fetched policy (blocks, decoys, canaries) is saved to a file and enforced right after startup even
   if the server cannot be reached; entries past their expiry are dropped. In Docker, `/data` needs a volume (`gate-state` in `deploy/compose.yaml`).
-- **Dropped events**: when the send queue overflows during a server outage, plain page views (GET/HEAD, 2xx/3xx, no query string, no tag)
+- **Events while the server is down**: when the send queue exceeds half of the in-memory `--max-queue` (10,000 events), the oldest are moved to an **append-only file on disk**
+  (default `<data_dir>/gate-spool-<sensor-id>`, mode 600; cap `--spool-max-mb` = 256 MiB), and are sent **oldest first** once the server is back
+  (what remains is sent even if the Gate is restarted). If it cannot write, it logs a warning and runs on memory alone.
+- **Dropped events**: when the disk cap (or the memory cap) overflows too, plain page views (GET/HEAD, 2xx/3xx, no query string, no tag) go first,
+  then the oldest. The number dropped is reported with the next batch that reaches the server as a `gate.health` event, which raises the
+  detection `sensor.events_dropped`. Lines that could not be read (for example, ones cut off by a crash) are included in the same report.
+- **How long the server may be down (a guide)**: the number of events that can be buffered is "10,000 in memory + 256 MiB of disk ÷ about 1.2 KB per event (about 200,000)".
+  At 10 requests per second that is about 6 hours, at 50 about 77 minutes, and even at the single-Gate ceiling measured in the audit (650 per second) about 6 minutes. With memory only (`--spool-max-mb 0`) it is
+  10,000 events (about 3 minutes at 50 per second). It absorbs server maintenance and restarts, but a long outage needs redundancy.
+  Make sure there is free disk space and that the spool location cannot be read by other users (the figures are calculated guides).
+- **Policy signing**: the server signs the policy it returns with an Ed25519 key (the key is `data_dir/gate-policy-signing.key`, mode 600, created automatically on first use; include it in backups).
+  If you pin the public key on the Gate, policies that are unsigned, signed with a different key or tampered with (including the saved file) are rejected, and the last good policy keeps being used.
+  Get the public key on the server with `tokiwa gate policy-key` (with Docker: `docker compose exec tokiwa tokiwa gate policy-key`) or the admin
+  `GET /api/v1/gate/policy-key`, and set it in the Gate's `TOKIWA_GATE__POLICY_PUBLIC_KEY` **over a trusted path such as the server console**.
+  A Gate without it accepts policies as before, but `policy.policy_signature` in its health shows `unverified`. To rotate the key, first add the new key to the
+  Gates' pins (keeping the old one), delete the server's key file, and remove the old key once every Gate has the new one.
+- **When the server is unreachable, and policy anomalies**: when the server goes 5 minutes (`gate.server_degraded_after_minutes`) without confirming the policy,
+  the body of `/__tokiwa/health` becomes `degraded` (only the operator-facing body; HTTP stays 200). When the server is back, the Gate reports how long it ran with no policy, with the saved file and
+  with the last policy. It also reports signature verification failures, rollbacks to an older policy and the sudden disappearance of blocks or decoys, which become
+  `sensor.gate_policy_health` alerts on the server (no source IP; reports from a token without the `gate` scope are ignored).
+- **Injected HTML and the decoy allowlist**: the HTML the policy injects into every page (AI canary) and the decoys are checked by the Gate itself against an allowlist. `<script>`, `<iframe>`, `<form>`,
+  `<object>`, `<embed>`, `on*` attributes, and `javascript:` or external URLs are not served; the rest of the policy is still enforced as is. Rejected content appears in the ERROR log and in
+  `policy.content_rejected` / `content_rejections` of `/__tokiwa/health`. The canaries and decoys the server creates by default all pass. HTML in a `content_template` you wrote
+  yourself may be rejected (`<style>`, scripts, `id` / `class` attributes, and so on).
   go first. The number dropped is reported with the next batch that reaches the server as a `gate.health` event, which raises the
   detection `sensor.events_dropped`.
 - **Hidden attack shapes**: when a value the Gate masked or cut (a Cookie / `X-Api-Key` value, the part past a size limit, body bytes past the
-  captured prefix) had the shape of SQLi, XSS, command injection, etc., the Gate sends only the class, never the value, in the label
-  `gate.hidden_signals` (e.g. `sqli@header:cookie`) with tag `gate:hidden_signals`, and the detection `web.masked_payload` (medium) fires.
+  captured prefix) had the shape of SQLi, XSS, command injection, etc. (for an Authorization header or a JWT in `token=`, shapes read from the header part alone: alg none, a `kid` path, `jku`, and so on), the Gate sends only the class, never the value, in the label
+  `gate.hidden_signals` (e.g. `sqli@header:cookie`, `jwt_alg_none@header:authorization`) with tag `gate:hidden_signals`, and the detection `web.masked_payload` (medium) fires.
   The label is ignored on events sent with a token without the `gate` scope.
 - A value after `token=`, `password:` etc. is left unmasked only when it has an attack shape, so the detectors can inspect it (headers masked
   by name, such as Cookie and Authorization, are not affected).
@@ -126,6 +156,12 @@ Operational knobs that exist only on the CLI: `--upstream-timeout` (30 seconds),
   limits, `max_requests_per_client` and tarpit slots count IPv6 clients per /64.
 - **fail-static**: If the Gate cannot fetch the policy, it keeps the last policy (so that taking the server down does not become a loophole for lifting blocks). Each block's own expiry (TTL) is still honoured by the Gate: entries past it are lifted.
 - Health check: `GET /__tokiwa/health` → `{"status":"ok"}`. Requests from local / private IPs also get send statistics and more.
+  `inflight` there is **the number of requests being processed now (`count`) and the age in seconds of the oldest request (`oldest_seconds`)**. If `oldest_seconds`
+  stays high and does not fall, the upstream is stuck or slow connections are being held open.
+- A request whose response never finishes is reported without waiting for it to end. A request that exceeds `inflight_report_seconds` (default 15 s; 0 disables) is sent
+  **once per request** as a `gate.health` event (tag `gate:in_progress`) (at most `inflight_report_max_per_minute` = 30 per minute;
+  the excess is left only as a count in health). When the request ends, the usual `gate.http` event also arrives and is linked by the same `gate.request_id`.
+  Values such as Cookie are redacted as in normal events. Time spent deliberately held by the tarpit is not counted.
 - Not supported: WebSocket (returns 501), HTTP/2 upstreams, gRPC. The Gate assumes a single process.
 
 ## TOKIWA Agent (host sensor and log forwarding)
