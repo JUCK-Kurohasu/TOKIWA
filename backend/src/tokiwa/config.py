@@ -230,6 +230,18 @@ class WebDetectionSettings(BaseModel):
     # link sends at most 10 operations by default. TODO(verify): conservative guesses, not measured on real clients.
     graphql_max_batch: int = Field(default=20, ge=1, le=100_000)
     graphql_max_aliases: int = Field(default=15, ge=1, le=100_000)
+    # web.open_redirect: parameter names that carry a redirect target (case-insensitive, "_" / "-" ignored). A bare
+    # "url" / "link" is left out on purpose (share dialogs, link-outs, SSRF-style fetch parameters). Hosts that are
+    # fine as a target besides the request's own Host: exact name or a parent domain ("example.com" covers
+    # "login.example.com").
+    redirect_params: list[str] = Field(
+        default_factory=lambda: [
+            "next", "nexturl", "redirect", "redirect_to", "redirect_url", "redirect_uri", "redir", "rurl", "return",
+            "return_to", "return_url", "returnurl", "returnpath", "continue", "goto", "dest", "destination", "forward",
+            "forward_url", "back", "back_url", "success_url", "failure_url", "post_logout_redirect_uri",
+        ]
+    )  # fmt: skip
+    redirect_trusted_hosts: list[str] = Field(default_factory=list)
 
 
 def default_sigma_rule_dirs(package_file: Path | None = None, prefix: Path | None = None) -> list[Path]:

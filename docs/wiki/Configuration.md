@@ -133,6 +133,7 @@ deception:
 | `web.nosql_operators` / `web.nosql_credential_fields` / `web.nosql_generic_severity` | 演算子 25 種 / パスワード・トークン系 18 種 / low | NoSQL 演算子注入（`$ne` `$regex` `$where` など）の検知。認識する演算子、認証情報とみなすフィールド名、演算子単体のときの重大度（low / medium）。演算子は REST の通常構文でも使われるので単体は low、認証情報フィールドやログイン系パスと組み合わさると high / medium |
 | `web.mass_assignment_fields` / `web.mass_assignment_severity` | role, isAdmin, permissions など 15 種 / low | POST / PUT / PATCH の本文・パラメータに「自分の権限を書き換えるフィールド」がある（mass assignment）ときの検知。フィールド名だけを見るので管理画面の正規の操作でも鳴りうるため既定は low で、NoSQL 演算子やプロトタイプ汚染など別の API 攻撃の兆候と同じ要求、または直前に同じ接続元が出していたときだけ medium に上がる。自分の API が使う名前は一覧から外す |
 | `web.graphql_max_batch` / `web.graphql_max_aliases` | 20 / 15 | GraphQL の配列バッチ（1 要求に詰めた操作数）と、1 操作内で同じフィールドに付けた別名の数のしきい値。超えると `web.graphql_abuse`（ログイン等の操作を含めば high、それ以外は medium）。ログイン試行を 1 要求に詰めてレート制限を避ける手口の検知。既定値は実測ではなく推定なので、自社クライアントの実際のバッチ数を見て調整する |
+| `web.redirect_params` / `web.redirect_trusted_hosts` | next, redirect_to, returnUrl, continue など 24 種 / `[]` | オープンリダイレクト（`?next=//evil.example/` など）の検知で見るパラメータ名と、リダイレクト先として許すホスト。要求の Host と同じホストは常に許す。リバースプロキシで Host が書き換わる構成や、SSO で別ドメインへ戻す設計のときは、そのドメインを `redirect_trusted_hosts` に入れる。素の `url=` は既定の対象外（共有ダイアログなどで外部 URL が普通に来るため） |
 
 ### トリアージ・相関（`triage.*`）
 
