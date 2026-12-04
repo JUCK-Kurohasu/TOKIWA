@@ -105,3 +105,31 @@ async def test_health_hides_version_from_anonymous_callers(
     signed_in = (await client.get("/api/v1/health", headers=admin_headers)).json()
     assert {k: signed_in[k] for k in ("status", "version")} == {"status": "ok", "version": __version__}
     assert signed_in["checks"]["sigma"]["status"] == "ok"  # component checks: signed-in only (#177)
+
+
+async def test_auth_status_does_not_reveal_the_version(client: httpx.AsyncClient) -> None:
+    """#232: /auth/status is public (the login page needs it); the version is for signed-in users (/health)."""
+    status = (await client.get("/api/v1/auth/status")).json()
+    assert status["version"] is None and __version__ not in str(status)
+    assert status["setup_required"] is True
+
+
+async def test_cors_allows_the_ui_origin_without_credentials_mode(client: httpx.AsyncClient) -> None:
+    """#232: the JWT travels in the Authorization header, so cross-origin requests need no cookies."""
+    r = await client.options(
+        "/api/v1/alerts",
+        headers={
+            "Origin": "http://localhost:5173",  # server.cors_origins default (vite dev server)
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "authorization",
+        },
+    )
+    assert r.status_code == 200
+    assert r.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert "authorization" in r.headers["access-control-allow-headers"].lower()
+    assert "access-control-allow-credentials" not in r.headers
+    other = await client.options(
+        "/api/v1/alerts",
+        headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"},
+    )
+    assert "access-control-allow-origin" not in other.headers

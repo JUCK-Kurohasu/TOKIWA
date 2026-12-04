@@ -1,0 +1,32 @@
+# gitleaks: findings checked by hand and accepted (CI job `secrets`, audit #207). One fingerprint per finding
+# (commit:file:rule:line), so the same value committed again anywhere else is still reported.
+# Checked on 2026-12-03 — every entry is test data or a lab-only throwaway value, none is a real secret:
+#   tests: masking / redaction / canary inputs (a documentation-style AWS key id, JWTs with dummy payloads, a curl
+#   basic-auth example, a truncated Stripe-like key); scripts/compose-smoke.sh: passwords of the throwaway CI
+#   postgres; docs/audit/2026-11/repro: the audit's lab reproduction scripts (dummy passwords, an alg=none JWT probe).
+#   The values themselves are not repeated here: this file is scanned too.
+# A new finding: fix it (rotate the secret) or, if it is test data, add its fingerprint here with the same care.
+038f71318a6b0d6c7991d5ee5b9374b0dd6c2d67:backend/tests/gate/test_gate_app.py:jwt:28
+038f71318a6b0d6c7991d5ee5b9374b0dd6c2d67:backend/tests/gate/test_gate_capture.py:jwt:17
+05c4be57da31272ceca8a6597fa7a09cb82d2ca2:backend/tests/copilot/test_copilot_tools.py:jwt:151
+0602576b1eb70917f643e03607b52eee61503faa:backend/tests/deception/test_deception_service.py:aws-access-token:65
+07db5bd1ad30ca7f8bc04482996c0729ee112826:backend/tests/aidetect/test_ai_units.py:generic-api-key:54
+1f5fc7981f22d8696e94815b4d00ed9b59bbb575:backend/tests/eval/test_artex_cli.py:generic-api-key:19
+1f5fc7981f22d8696e94815b4d00ed9b59bbb575:backend/tests/eval/test_artex_cli.py:generic-api-key:30
+2acc09da7c52d545d91b9308cc596010bf446cdf:backend/tests/deception/test_deception_tokens.py:aws-access-token:143
+37d8ed487c98fbf6c506b1af584144c8d423d4b5:docs/audit/2026-11/repro/L07/scripts/race.py:generic-api-key:10
+37d8ed487c98fbf6c506b1af584144c8d423d4b5:docs/audit/2026-11/repro/L07/scripts/race.py:generic-api-key:11
+37d8ed487c98fbf6c506b1af584144c8d423d4b5:docs/audit/2026-11/repro/L07/scripts/race.py:generic-api-key:13
+37d8ed487c98fbf6c506b1af584144c8d423d4b5:docs/audit/2026-11/repro/L07/scripts/race2.py:generic-api-key:13
+68345ce47e60b4b8773b868f481c359f07f9398e:scripts/compose-smoke.sh:generic-api-key:121
+68345ce47e60b4b8773b868f481c359f07f9398e:scripts/compose-smoke.sh:generic-api-key:122
+759a7215c2dd3bc491f0aa703e36fe2d8d85d2d0:backend/tests/gate/test_gate_hidden_signals.py:generic-api-key:156
+7df3dbc8d01b12b5040e3ff98938cf5b687d99ed:backend/tests/eval/test_sim.py:generic-api-key:70
+9e76359fb84bd788fa211f185812e3cf2b2318f0:backend/tests/sensors/test_sensor_cmdline.py:curl-auth-user:29
+9e76359fb84bd788fa211f185812e3cf2b2318f0:backend/tests/sensors/test_sensor_cmdline.py:curl-auth-user:30
+a871baa8dfb0d19a80e41833fb523d3a1c632a0c:backend/tests/sigma/test_sigma_api.py:generic-api-key:41
+a88be19dbb490329abced232a5a2e0803d167792:docs/audit/2026-11/repro/L05/t_api.py:jwt:29
+b9320c9267f48bac1298c5d66a027680ecbe30af:backend/tests/fixtures/logs/caddy_access.json:aws-access-token:1
+b9320c9267f48bac1298c5d66a027680ecbe30af:backend/tests/sensors/test_sensor_parsers.py:aws-access-token:86
+b9320c9267f48bac1298c5d66a027680ecbe30af:backend/tests/sensors/test_sensor_parsers.py:generic-api-key:60
+b9320c9267f48bac1298c5d66a027680ecbe30af:backend/tests/sensors/test_sensor_parsers.py:generic-api-key:86

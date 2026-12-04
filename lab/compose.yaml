@@ -22,6 +22,7 @@ x-tokiwa: &tokiwa
   build:
     context: ..
     dockerfile: deploy/Dockerfile
+    args: [NODE_IMAGE, PYTHON_IMAGE, UV_IMAGE]  # passed only when set (audit #82); else deploy/Dockerfile's pins
   init: true
   networks: [labnet]
   read_only: true
@@ -66,7 +67,11 @@ services:
         condition: service_completed_successfully
 
   victim:
-    build: ./victim
+    build:
+      context: ./victim
+      # Only when PYTHON_IMAGE is set in the environment / lab/.env (a mirror or a CA-trusting base, audit #82);
+      # otherwise the Dockerfile's pinned default is used.
+      args: [PYTHON_IMAGE]
     image: tokiwa-lab-victim:latest
     environment:
       LAB_AI_CANARY: "${LAB_AI_CANARY:-1}"

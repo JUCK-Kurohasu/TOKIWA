@@ -13,7 +13,7 @@ import pytest
 
 from tokiwa.copilot.tools import event_brief
 from tokiwa.db.models.telemetry import EventRow
-from tokiwa.sensors.cmdline import MASK, mask_argv
+from tokiwa.sensors.cmdline import MASK, mask_argv, tokiwa_command
 from tokiwa.sensors.host import HostSensor
 from tokiwa.util import utcnow
 
@@ -145,3 +145,93 @@ def test_copilot_event_brief_masks_cmdline_from_older_agents() -> None:
     brief = event_brief(row)
     assert brief["process"]["name"] == "redis-cli"
     assert SECRET not in brief["process"]["cmdline"]
+
+
+# --- issue #214: TOKIWA's own API tokens and processes -------------------------------------------------------------
+# Built at run time (no token-shaped literal in the repository for secret scanners to flag).
+TKW = "tkw_" + "Ab3-_" * 8 + "xyz"  # the shape of generate_api_token(): tkw_ + 43 URL-safe characters
+
+
+@pytest.mark.usefixtures("settings")
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"tokiwa gate run --token {TKW}",
+        f"curl -H 'X-Tokiwa-Token: {TKW}' http://tokiwa:8788/api/v1/ingest",
+        f"agent started with TOKIWA_AGENT__INGEST_TOKEN={TKW} (copied from the docs)",
+        f"token was ({TKW}).",
+    ],
+)
+def test_redact_text_masks_tokiwa_api_tokens(text: str) -> None:
+    from tokiwa.llm.redact import redact_text
+
+    out = redact_text(text) or ""
+    assert TKW not in out and TKW[4:] not in out
+    assert "[REDACTED:" in out
+
+
+@pytest.mark.usefixtures("settings")
+def test_redact_text_keeps_the_display_prefix_and_unrelated_words() -> None:
+    from tokiwa.llm.redact import redact_text
+
+    text = "token tkw_Ab3-_A (prefix shown in the UI), mytkw_value, tkw_short"
+    assert redact_text(text) == text
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["tokiwa", "gate", "run", "--token", TKW], "tokiwa gate run [arguments withheld]"),
+        (["/app/.venv/bin/tokiwa", "serve", "--port", "8788"], "tokiwa serve [arguments withheld]"),
+        (
+            ["/app/.venv/bin/python3", "/app/.venv/bin/tokiwa", "agent", "run", f"--token={TKW}"],
+            "tokiwa agent run [arguments withheld]",
+        ),
+        (
+            ["python3.12", "-u", "-X", "dev", "-m", "tokiwa", "gate", "run"],
+            "tokiwa gate run [arguments withheld]",
+        ),
+        (["python", "-mtokiwa.cli", "serve"], "tokiwa serve [arguments withheld]"),
+        (
+            ["C:\\Python312\\python.exe", "C:\\venv\\Scripts\\tokiwa.exe", "gate"],
+            "tokiwa gate [arguments withheld]",
+        ),
+        (["tokiwa", "--token", TKW], "tokiwa [arguments withheld]"),
+        (f"tokiwa gate run --token {TKW}", "tokiwa gate run [arguments withheld]"),
+    ],
+)
+def test_tokiwa_processes_are_reported_without_arguments(argv: list[str] | str, expected: str) -> None:
+    assert tokiwa_command(argv) == expected
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["python3", "app.py", "--token", "x"],
+        ["python3", "-c", "import tokiwa"],
+        ["python3", "-m", "tokiwa_fork"],
+        ["python3", "-m", "uvicorn", "tokiwa.api.app:create_app"],
+        ["/usr/bin/tokiwa-backup", "--all"],
+        ["nginx", "-g", "daemon off;"],
+        [],
+    ],
+)
+def test_other_processes_are_not_tokiwa(argv: list[str]) -> None:
+    assert tokiwa_command(argv) is None
+
+
+@pytest.mark.usefixtures("settings")
+def test_host_sensor_withholds_tokiwas_own_arguments() -> None:
+    procs = {7: {"name": "tokiwa", "exe": "/app/.venv/bin/python3.12", "username": "tokiwa"}}
+    procs[7]["cmdline"] = [
+        "/app/.venv/bin/python3",
+        "/app/.venv/bin/tokiwa",
+        "gate",
+        "run",
+        "--upstream-token",
+        TKW,
+    ]
+    sensor = HostSensor("s", "h", ephemeral_range=(32768, 60999), psutil_module=fake_psutil(procs))
+    proc = sensor.collect_events()[0].port.listeners[0].process  # type: ignore[union-attr]
+    assert proc is not None and proc.name == "tokiwa" and proc.exe == "/app/.venv/bin/python3.12"
+    assert proc.cmdline == "tokiwa gate run [arguments withheld]"

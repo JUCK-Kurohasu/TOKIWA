@@ -45,7 +45,7 @@
 
 | 会被遮盖 | 不会被遮盖（示例） |
 |---|---|
-| 私钥、JWT、主要服务的 API 密钥 / 令牌格式（Anthropic、OpenAI、AWS、GitHub、Slack、Google）、`Bearer` / `Basic` 认证的值 | 姓名、电话号码、住址、出生日期 |
+| 私钥、JWT、主要服务的 API 密钥 / 令牌格式（Anthropic、OpenAI、AWS、GitHub、Slack、Google，以及 TOKIWA 自身的 `tkw_...`）、`Bearer` / `Basic` 认证的值 | 姓名、电话号码、住址、出生日期 |
 | 紧跟在 `password=`、`token=`、`secret=`、`api_key=`、`auth=`、`session=` 等之后的 3 个字符以上的值 | 登录 ID（`username=` 等的值）、2 个字符以下的密码 |
 | 嵌入 URL 的凭据（`https://user:pass@...`） | 经 URL 编码的电子邮件地址（包含 `%40`） |
 | 通过 Luhn 校验的卡号 | IPv6 地址（`mask_ips` 只针对 IPv4） |
@@ -145,6 +145,7 @@ export TOKIWA_COPILOT__ENABLED=false           # 停用 Copilot
 
 - 不包含事件的请求体、查询和请求头。但告警的标题和说明中可能含有路径、参数名等攻击者可控字符串的片段。
 - 安全事件的摘要和处置的理由可能是 LLM 在分诊时写的文字。由于 LLM 可能写入证据中的个人信息，默认不包含在通知中（`notify.include_summary=true` 时包含；真实 LLM 中发生的频率未确认）。
+  包含时会明确标注为“AI 要約（未検証）/ AI summary (unverified)”（由 LLM 作答时；规则判定则为“自動生成の要約（未検証）/ Generated summary (unverified)”）或“理由（AI・未検証）/ Reason (AI, unverified)”，其中的 URL（`https://...`、`www....`）会被替换为 `[URL removed]`（包括 Webhook 在内的所有发送目标。#229）。
 - 设置 `notify.include_source_ip=false` 后，来源 IP 和 IP / CIDR 处置目标显示为 `(hidden)`（也会从 Webhook 的 `data` 中移除）。
 - 在 Slack、Discord 和邮件中，正文里的 URL 会改为不可点击的形式（`hxxps://`），Discord 的格式（链接、强调）会被禁用。
 

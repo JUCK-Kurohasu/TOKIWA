@@ -1,5 +1,5 @@
-# TOKIWA CI: backend (ruff + pytest), frontend (typecheck + lint + build), Docker image (build + smoke test),
-# and infra lint (actionlint / hadolint / shellcheck). Needs no secrets: the LLM is always the mock provider.
+# TOKIWA CI: backend (ruff + pytest, and the DB tests on PostgreSQL), frontend (typecheck + lint + build), Docker image (build + smoke test),
+# infra lint (actionlint / hadolint / shellcheck) and a secret scan of the whole history (gitleaks). Needs no secrets: the LLM is always the mock provider.
 # Third-party actions are pinned to commit SHAs (version in the trailing comment), tool images to tag + digest.
 # Dependency vulnerability audit: dependency-audit.yml. Dependabot is off for this repository; a ready-made config is
 # kept at deploy/ci/dependabot.yml.disabled.
@@ -52,6 +52,53 @@ jobs:
       - name: mypy (informational until existing errors are fixed)
         run: uv run mypy src
         continue-on-error: true
+
+  backend-postgres:
+    # Audits #113 / #189: the database-backed tests against the PostgreSQL that the deploy profile runs (same tag and
+    # digest as deploy/compose.yaml); `backend` runs them on SQLite. conftest.py drops and recreates the tables per
+    # test. Not here: tests/core/test_schema_upgrade.py (builds tables outside the ORM) and the tests/core CLI tests,
+    # which expect a new SQLite file per test and do not reset the database (TODO: give them the `db` fixture).
+    # detect / sigma / eval do not use the database.
+    name: backend (pytest on PostgreSQL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+        env:
+          POSTGRES_USER: tokiwa
+          POSTGRES_DB: tokiwa_test
+          # A throwaway database reachable from this job only: no password to keep in the workflow.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U tokiwa -d tokiwa_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      TOKIWA_TEST_DATABASE_URL: postgresql+asyncpg://tokiwa@127.0.0.1:5432/tokiwa_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@18d369b23da25a81e9458561248e1aafff6a70fa # v10.3.1
+        with:
+          version: "0.11.32"
+          python-version: "3.12"
+          working-directory: backend
+      - name: Install dependencies with the postgres extra (asyncpg)
+        run: uv sync --locked --extra postgres
+      - name: pytest (database-backed tests)
+        run: >-
+          uv run --extra postgres pytest
+          tests/aidetect tests/api tests/copilot tests/correlate tests/deception tests/gate tests/intel
+          tests/intel_advisor tests/llm tests/notify tests/respond tests/sensors tests/triage
+          tests/core/test_migrations.py
 
   eval:
     # #127 / #174: the CI evaluation dataset (>= 30 sessions per AI holdout variant, seed 7, mock LLM) against the
@@ -151,3 +198,25 @@ jobs:
         run: docker run --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d scripts/*.sh deploy/*.sh
       - name: wiki consistency (docs/wiki, all languages)
         run: python3 scripts/check_wiki.py docs/wiki
+
+  secrets:
+    # Committed secrets (audit #207, from #104): every commit of the history, not just the tree. Findings are
+    # printed redacted. Test data that trips a rule is accepted per finding in .gitleaksignore (its fingerprint),
+    # never by a rule removal or a path allowlist.
+    name: secret scan (gitleaks, full history)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks git
+        # Digest of the v8.30.1 multi-arch index, read from ghcr.io on 2026-12-03. safe.directory is given as
+        # command-scope config (GIT_CONFIG_*), so the scan works whatever uid the image runs as.
+        run: >-
+          docker run --rm -v "$PWD:/repo" -w /repo
+          -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo
+          --entrypoint gitleaks
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git --redact --verbose --no-banner --gitleaks-ignore-path /repo/.gitleaksignore /repo

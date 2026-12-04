@@ -159,6 +159,8 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   オプション名・パスは残します。位置引数で渡したパスワードなどは伏字にならないことがあるため、引数に秘密を置くホストでは
   `TOKIWA_AGENT__SEND_CMDLINE=false`（名前・実行ファイル・ユーザーだけを送る）を推奨します。引数で渡したハニートークンも伏字になり、
   デセプションの照合には掛かりません。
+  TOKIWA 自身のプロセス（`tokiwa gate` / `agent` / `serve`、`python -m tokiwa`）は引数を一切送らず、`tokiwa gate run [arguments withheld]`
+  のようにサブコマンドだけを送ります（引数に API トークンが載っていても DB・UI・LLM に届かないように。#214）。
 - **新しい接続の上限**: 1 周期の新しい接続が `agent.max_connections_per_cycle`（既定 1000）を超えると、確立済み・外向き・
   プロセスの分かる接続から先に送り、残りは捨てずに次の周期へ回します。超過はポートのスナップショットのラベル
   `connections_truncated` と検知 `sensor.connections_truncated`（中）で分かります（大量のダミー接続で C2 を隠す手口への対策）。

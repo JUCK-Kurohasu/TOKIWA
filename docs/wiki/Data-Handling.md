@@ -45,7 +45,7 @@ TOKIWA が **何を受け取り、何を保存し、何を外部へ送り、ど�
 
 | 伏字になる | 伏字にならない（例） |
 |---|---|
-| 秘密鍵、JWT、主要サービスの API キー・トークンの形式（Anthropic・OpenAI・AWS・GitHub・Slack・Google）、`Bearer` / `Basic` 認証の値 | 氏名、電話番号、住所、生年月日 |
+| 秘密鍵、JWT、主要サービスの API キー・トークンの形式（Anthropic・OpenAI・AWS・GitHub・Slack・Google、TOKIWA 自身の `tkw_...`）、`Bearer` / `Basic` 認証の値 | 氏名、電話番号、住所、生年月日 |
 | `password=`・`token=`・`secret=`・`api_key=`・`auth=`・`session=` などに続く 3 文字以上の値 | ログイン ID（`username=` などの値）、2 文字以下のパスワード |
 | URL に埋め込んだ認証情報（`https://user:pass@...`） | URL エンコードされたメールアドレス（`%40` を含むもの） |
 | Luhn 検査を通るカード番号 | IPv6 アドレス（`mask_ips` は IPv4 だけが対象） |
@@ -146,6 +146,7 @@ export TOKIWA_COPILOT__ENABLED=false           # コパイロットを止める
 
 - イベントのボディ・クエリ・ヘッダは載せません。ただし、アラートのタイトルや説明には、パスやパラメータ名など攻撃者が制御できる文字列の一部が入ることがあります。
 - インシデントの要約と対処の理由は、LLM がトリアージで書いた文になることがあります。LLM が証拠中の個人項目を書くことがあるため、既定では通知に載せません（`notify.include_summary=true` で載せる。実際の LLM でどの程度起きるかは未確認）。
+  載せるときは「AI 要約（未検証）」（LLM が答えた場合。ルールの判定なら「自動生成の要約（未検証）」）・「理由（AI・未検証）」と明示し、本文中の URL（`https://...`・`www....`）は `[URL removed]` に置き換えます（Webhook も含むすべての送信先。#229）。
 - `notify.include_source_ip=false` にすると、送信元 IP と IP / CIDR の対処対象を `(hidden)` にします（Webhook の `data` からも外します）。
 - Slack・Discord・メールでは、本文中の URL をリンクにならない形（`hxxps://`）にし、Discord の書式（リンク・強調）は無効化します。
 

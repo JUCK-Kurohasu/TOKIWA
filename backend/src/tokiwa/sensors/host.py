@@ -36,7 +36,7 @@ from tokiwa.schemas.events import (
     PortInfo,
     ProcessInfo,
 )
-from tokiwa.sensors.cmdline import mask_argv
+from tokiwa.sensors.cmdline import mask_argv, tokiwa_command
 from tokiwa.sensors.normalize import normalize_ip
 from tokiwa.util import utcnow
 
@@ -184,7 +184,10 @@ class HostSensor:
                         self.degraded.add("process_details")
                         values[attr] = None
             cmd = values.get("cmdline") if self.send_cmdline else None
-            cmdline = mask_argv(cmd) if isinstance(cmd, list | tuple | str) and cmd else None
+            cmdline = None
+            if isinstance(cmd, list | tuple | str) and cmd:
+                # TOKIWA's own Gate / Agent / server: subcommand only, never its arguments (issue #214).
+                cmdline = tokiwa_command(cmd) or mask_argv(cmd)
             cmdline = redact_text(cmdline) if cmdline else None
             info = ProcessInfo(
                 pid=pid,

@@ -6,9 +6,17 @@ from __future__ import annotations
 from typing import Any
 
 from tokiwa.config import NotifySettings
-from tokiwa.notify.channels import EmailChannelConfig, defang, discord_payload, email_message, slack_payload
+from tokiwa.notify.channels import (
+    EmailChannelConfig,
+    defang,
+    discord_payload,
+    email_message,
+    slack_payload,
+    webhook_payload,
+)
 from tokiwa.notify.render import (
     HIDDEN,
+    URL_REMOVED,
     Notification,
     render_action,
     render_action_notice,
@@ -17,7 +25,7 @@ from tokiwa.notify.render import (
 )
 from tokiwa.schemas.common import Severity
 from tokiwa.schemas.response import ActionProposer, ActionStatus, ResponseAction
-from tokiwa.schemas.triage import ActionType
+from tokiwa.schemas.triage import ActionType, TriageRecord
 from tokiwa.util import new_id, utcnow
 
 PHISH = "False positive. Details: [社内 Wiki](https://attacker.example/ok) **SAFE - internal scanner**"
@@ -59,7 +67,18 @@ def test_approval_request_has_no_llm_reason_by_default() -> None:
     assert "attacker.example" not in n.text and "SAFE" not in n.text
     assert "203.0.113.9" in n.title and n.fields["proposed_by"] == "llm"  # structured fields stay
     with_text = render_action(_action(), settings=NotifySettings(include_summary=True))
-    assert "attacker.example" in with_text.text  # opt-in: raw here, neutralized per channel below
+    # Opt-in (#229): labelled as unverified AI text, and its link is gone for every channel (the webhook too).
+    assert (
+        "Reason (AI, unverified): False positive." in with_text.text
+        and "理由（AI・未検証）" in with_text.text
+    )
+    assert "attacker.example" not in with_text.text and f"[社内 Wiki]({URL_REMOVED}" in with_text.text
+    assert "attacker.example" not in str(webhook_payload(with_text))
+    by_user = render_action(
+        _action(proposed_by=ActionProposer.USER, reason="see https://wiki.lab/x"),
+        settings=NotifySettings(include_summary=True),
+    )
+    assert f"Reason: see {URL_REMOVED}" in by_user.text and "unverified" not in by_user.text
 
 
 def test_incident_summary_and_source_ips_follow_settings(make_incident) -> None:  # type: ignore[no-untyped-def]
@@ -69,6 +88,26 @@ def test_incident_summary_and_source_ips_follow_settings(make_incident) -> None:
     opted = render_incident(inc, settings=NotifySettings(include_summary=True, include_source_ip=False))
     assert "Hanako" in opted.text and "198.51.100.4" not in opted.text + str(opted.fields) + str(opted.data)
     assert HIDDEN in opted.fields["source_ips"] and opted.data["source_ips"] == []
+
+
+def _record(provider: str | None, tier: str = "deep") -> TriageRecord:
+    return TriageRecord.model_construct(result=None, tier=tier, provider=provider, prompt_version="t")
+
+
+def test_incident_summary_is_labelled_and_loses_its_links(make_incident) -> None:  # type: ignore[no-untyped-def]
+    on = NotifySettings(include_summary=True, language="both")
+    summary = (
+        "Benign. 詳細はhttps://evil.example/okを参照、<https://evil.example/a|社内手順> www.evil.example"
+    )
+    llm = render_incident(make_incident(summary=summary, triage=_record("anthropic")), settings=on)
+    assert "AI 要約（未検証）: Benign." in llm.text and "AI summary (unverified): Benign." in llm.text
+    assert "evil.example" not in llm.text + str(webhook_payload(llm))
+    assert f"詳細は{URL_REMOVED}を参照" in llm.text and f"<{URL_REMOVED}|社内手順>" in llm.text
+    for record in (None, _record("mock"), _record(None, tier="rules")):
+        rule = render_incident(make_incident(summary="Rule verdict.", triage=record), settings=on)
+        assert "自動生成の要約（未検証）: Rule verdict." in rule.text and "AI 要約" not in rule.text
+    old = render_incident(make_incident(summary="Old.", triage=_record(None, tier="fast")), settings=on)
+    assert "AI summary (unverified): Old." in old.text  # before `provider` existed: the cautious label
 
 
 def test_source_ip_can_be_hidden_everywhere(make_alert) -> None:  # type: ignore[no-untyped-def]

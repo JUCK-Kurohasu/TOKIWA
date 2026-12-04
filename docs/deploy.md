@@ -11,7 +11,7 @@
 | イメージ | 1 つのイメージで全ロールを実行。既定は `tokiwa serve`（API + Web UI + バックグラウンドジョブ、:8788） |
 | ビルド | ① node 22 で `frontend/dist` をビルド → ② python 3.12-slim + uv で `uv sync --frozen --no-dev --no-editable`（`postgres` extra = asyncpg 同梱）→ ③ ランタイムに venv と UI だけコピー |
 | 実行ユーザー | uid/gid `10001`（`tokiwa`）。root では動かない |
-| 状態 | すべて `/data`（ボリューム）: SQLite `tokiwa.db`（+ `-wal`/`-shm`）、JWT 署名鍵 `secret.key`、デセプションの鍵リング `deception.key` |
+| 状態 | すべて `/data`（ボリューム）: SQLite `tokiwa.db`（+ `-wal`/`-shm`）、JWT 署名鍵 `secret.key`、デセプションの鍵リング `deception.key`。エントリポイントが `umask 077` で動くので、作るファイルは所有者だけが読める（600。監査 #111。以前の版で作られた `*.db` / `-wal` / `-shm` も起動時に 600 に直す） |
 | 設定 | 環境変数 `TOKIWA_*`（ネストは `__`、`backend/src/tokiwa/config.py`）。任意で `/etc/tokiwa/tokiwa.yaml` |
 | ヘルスチェック | `GET /api/v1/health`（`tokiwa-healthcheck`、30 秒間隔・起動中は 2 秒間隔） |
 | Sigma ルール | ビルド時に `rules/` があれば `/app/rules` にコピー（`TOKIWA_DETECTION__SIGMA_RULE_DIRS=["/app/rules/sigma"]`） |
@@ -65,13 +65,17 @@ docker run -d --name tokiwa --init -p 127.0.0.1:8788:8788 -v tokiwa-data:/data t
 `read_only: true`（書き込みは `/data` と tmpfs `/tmp` のみ）、`cap_drop: [ALL]`、`no-new-privileges`、
 `pids_limit: 512`（スレッドも数える。サーバー・Gate の通常の使用量より十分大きい）、`init: true`、ログローテーション（json-file 10 MB × 5）。
 
-- postgres（監査 #109）: `cap_drop: [ALL]` のうえで公式 entrypoint が root で行う処理に要るものだけ `cap_add`（CHOWN・DAC_OVERRIDE・
-  FOWNER = データ / ソケットのディレクトリ作成・chmod・chown、SETUID・SETGID = gosu で postgres ユーザーへ切替）と `no-new-privileges`。
-  一覧は `docker-entrypoint.sh`（docker-library/postgres の 18/trixie）を読んで決めた。TODO(verify): この構成での起動は未確認
-  （CI のスモークテストは postgres プロファイルを動かさない）。起動しない場合は `cap_drop` / `cap_add` を外して報告してほしい。
-  `read_only` はソケット用の tmpfs などイメージの書き込み先を確かめていないので付けていない。
-- メモリ上限（`mem_limit`）は付けていない: 低すぎると攻撃を受けている最中に SIEM 自身が OOM で落ち、検知が黙って止まる。
-  ホストの規模に合わせて運用側で設定する（目安は §2 のメモリ）。
+- postgres（監査 #109）: `read_only: true`（書き込みはデータボリュームと tmpfs の `/var/run/postgresql`・`/tmp` のみ）、
+  `cap_drop: [ALL]` のうえで公式 entrypoint が root で行う処理に要るものだけ `cap_add`（CHOWN・DAC_OVERRIDE・
+  FOWNER = データ / ソケットのディレクトリ作成・chmod・chown、SETUID・SETGID = gosu で postgres ユーザーへ切替）、
+  `no-new-privileges`、`mem_limit`（`POSTGRES_MEM_LIMIT`、既定 1g）。一覧は `docker-entrypoint.sh`（docker-library/postgres の
+  18/trixie）を読んで決め、この構成での起動・`tokiwa_app` での接続は CI の compose スモークテスト（postgres プロファイル、
+  `scripts/compose-smoke.sh`）が毎回確認する（監査 #113）。イメージの版を上げて起動しなくなったら、entrypoint の差分を見て
+  `cap_add` / tmpfs を足す。
+- メモリ・CPU の上限は既定では付けていない: 低すぎると攻撃を受けている最中に SIEM 自身が OOM で落ち、検知が黙って止まる。
+  ホストの規模に合わせて運用側で設定する（目安は §2 のメモリ）。`.env` の `TOKIWA_MEM_LIMIT` / `TOKIWA_CPUS`（サーバー）と
+  `TOKIWA_GATE_MEM_LIMIT` / `TOKIWA_GATE_CPUS`（Gate）で付けられる（監査 #207。既定 0 = 上限なし。Gate はサイトの経路上に
+  あるので、CPU の上限は正規のトラフィックも遅くする）。
 - ラボ（`lab/compose.yaml`、監査 #105）も同じ: TOKIWA の各サービスと victim は `read_only`・tmpfs `/tmp`・`cap_drop: [ALL]`・
   `no-new-privileges`・`pids_limit`。nginx は `no-new-privileges` と `pids_limit` のみ（公式イメージの書き込み先・必要な権限を未確認）。
 
@@ -117,6 +121,8 @@ docker run --rm --network <lab-net> -e TOKIWA_HEALTHCHECK_URL=none tokiwa:local 
   コパイロット（LLM）に流れ得る。`--token-file`（Gate のみ。変更時に読み直す）か環境変数 `TOKIWA_GATE__INGEST_TOKEN` /
   `TOKIWA_AGENT__INGEST_TOKEN`（compose は `.env`、単体は `--env-file`）を使う。環境変数も `docker inspect` には見えるが、
   そこが見える人は Docker の管理者（実質 root）に限られる。`tokiwa gate run --token` は警告を出す。
+  なお、ホストセンサーは TOKIWA 自身のプロセスの引数を送らず（サブコマンドだけ）、`redact_text` は `tkw_...` 形式の値を
+  ログ行・イベント本文・LLM への入力で伏字にする（#214）。それでも `ps` には見えるので、引数で渡さないのが原則。
 - `gate` / `agent` / `sim` サブコマンドは各モジュール（gate / sensors / lab-eval）が提供する。オプション名・
   Gate の `/__tokiwa/health` はタスク仕様に基づく記述。TODO(verify): 各モジュールのマージ後に実機確認。
 - agent は他ユーザーのプロセス情報を読むのに root 相当の権限が要る場合がある（イメージは非 root）。
@@ -220,6 +226,7 @@ docker image prune -f      # 古いイメージの掃除（任意）
 `secret.key` を失うと発行済みのログインセッション（JWT）が無効になる（API トークンは DB 内のハッシュなので影響なし）。
 `deception.key`（デセプションの鍵リング、監査 #68）を失うと、デコイ内の派生値（偽 AWS シークレット・DB パスワード・
 デコイ内のカナリア値）が変わり、**既に攻撃者の手に渡った値が検知されなくなる**（警告は出ない）。どちらも DB と一緒に保存すること。
+バックアップの保存先でも、DB と鍵は所有者だけが読める権限（600）のままにする（DB にはアラート・ユーザー・トークンのハッシュが入っている）。
 
 **鍵のローテーション**:
 - `secret.key`（JWT）は単独で入れ替えてよい（全員ログアウトされる）。#68 以降、デセプションの派生値は `deception.key` に
@@ -307,9 +314,13 @@ TOKIWA_DATABASE__URL=postgresql+asyncpg://tokiwa_app:${TOKIWA_DB_APP_PASSWORD}@p
 PostgreSQL はホストに公開しない（compose ネットワーク内のみ）。外部の PostgreSQL を使う場合はプロファイルを有効にせず
 `TOKIWA_DATABASE__URL` だけ設定する。
 
-- SQLite → PostgreSQL の **データ移行ツールは無い**（新規 DB から開始）。TODO: Alembic 導入時に移行手順を整備。
+- SQLite → PostgreSQL の **データ移行ツールは無い**（新規 DB から開始）。スキーマの版管理（Alembic、§6）は DB 内の
+  スキーマを上げるもので、別の DB へデータを移すものではない（移行手順は未整備）。
 - 検証済み: PostgreSQL 18.6 で起動・テーブル作成・ingest（CI の compose スモークテストが毎回確認: `tokiwa_app` が全テーブルを所有）。
-  DB を使うテスト群（respond・triage・notify・correlate・移行）は PostgreSQL 16 でも通る。
+  DB を使うテスト群（API・Gate・respond・triage・notify・correlate・copilot・intel・deception・センサー・移行など）は CI の
+  `backend (pytest on PostgreSQL)` ジョブが同じ版（18.6、同じ digest）で毎回流す（監査 #113・#189）。手元では
+  `TOKIWA_TEST_DATABASE_URL=postgresql+asyncpg://<user>@<host>/<使い捨ての DB> uv run pytest tests/api ...`（テーブルを毎回消すので
+  本番の DB を指さない）。
 
 ## 9. リバースプロキシ配下での運用
 
@@ -403,7 +414,9 @@ tokiwa.example.internal {
   ビルド内容は変わらない）。digest はマルチアーキのインデックス（manifest list）のもの。postgres（`deploy/compose.yaml`）・
   ラボの nginx / victim・CI のツールイメージ（actionlint / hadolint / shellcheck）も同様。
 - レジストリミラー: `--build-arg PYTHON_IMAGE=mirror.gcr.io/library/python:3.12.15-slim-trixie` など（digest を外すか、
-  ミラーから取得して確かめた digest を付ける）。
+  ミラーから取得して確かめた digest を付ける）。ラボ（`lab/compose.yaml`）は環境変数 `NODE_IMAGE` / `PYTHON_IMAGE` /
+  `UV_IMAGE`（または `lab/.env`）を設定したときだけビルド引数として渡し、`PYTHON_IMAGE` は victim にも使う（監査 #82。
+  未設定なら各 Dockerfile の固定値）。
 - TLS インスペクションのあるプロキシ配下: 自社 CA を信頼させたベースイメージを用意し（`update-ca-certificates` +
   `UV_SYSTEM_CERTS=1`、node は `NODE_EXTRA_CA_CERTS`）、`NODE_IMAGE` / `PYTHON_IMAGE` で差し替える。
 - ビルドコンテキストはリポジトリ直下。除外は `deploy/Dockerfile.dockerignore`（`.env`・`data/`・`node_modules`・`.venv` 等）。

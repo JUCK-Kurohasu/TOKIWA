@@ -72,6 +72,39 @@ def test_check_env_reports_typos_and_names_the_server_never_gets() -> None:
     assert "Gate" in findings["TOKIWA_GATE__INGEST_TOKEN"]
 
 
+def test_every_image_env_default_survives_the_allowlist() -> None:
+    # A value-less `NAME:` whose variable is not in .env is null and removes the image's ENV value. Every TOKIWA_*
+    # the Dockerfile sets must therefore be rendered with its default (regression of #110: DB / keys under
+    # /data/data, no UI, no bundled Sigma rules).
+    import re
+    import shlex
+
+    text = (REPO / "deploy" / "Dockerfile").read_text(encoding="utf-8")
+    env_blocks = re.findall(r"^ENV ((?:.*\\\n)*.*)$", text, flags=re.M)
+    image: dict[str, str] = {}
+    for block in env_blocks:
+        for token in shlex.split(block.replace("\\\n", " ")):
+            name, _, value = token.partition("=")
+            if name.startswith("TOKIWA_"):
+                image[name] = value
+    assert image == IMAGE_DEFAULTS
+    compose = (REPO / "deploy" / "compose.yaml").read_text(encoding="utf-8")
+    for name, value in image.items():
+        assert f"{name}: '${{{name}:-{value}}}'" in compose, name
+
+
+def test_compose_interpolation_variables_are_not_reported_as_typos() -> None:
+    # A new ${VAR} in deploy/compose.yaml must be registered (deploy_env.COMPOSE_ONLY and
+    # config_diagnostics.OPERATIONAL_ENV_VARS), otherwise `tokiwa config check-env .env` calls it a typo.
+    import re
+
+    text = (REPO / "deploy" / "compose.yaml").read_text(encoding="utf-8")
+    names = set(re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)", text))
+    assert {"TOKIWA_MEM_LIMIT", "TOKIWA_GATE_CPUS", "POSTGRES_MEM_LIMIT"} <= names
+    findings = check_env(dict.fromkeys(names, "x"))
+    assert findings == [], [(f.name, f.problem) for f in findings]
+
+
 def test_env_example_is_clean_and_cli_exit_codes(tmp_path: Path) -> None:
     from tokiwa.cli import app
 
@@ -81,3 +114,23 @@ def test_env_example_is_clean_and_cli_exit_codes(tmp_path: Path) -> None:
     bad.write_text("TOKIWA_LLM_PROVIDER=mock\n")
     res = CliRunner().invoke(app, ["config", "check-env", str(bad)])
     assert res.exit_code == 1 and "TOKIWA_LLM_PROVIDER" in res.output
+
+
+def test_no_service_lists_an_image_default_without_a_value() -> None:
+    """The #110 regression for every service, not only the generated server block (Gate, lab, future services).
+
+    A value-less ``environment`` key (``NAME:`` / ``- NAME``) that .env does not set removes the image's ENV value
+    from the container; image defaults must be written with a ``${NAME:-default}`` fallback (or a fixed value).
+    """
+    import yaml
+
+    for path in (REPO / "deploy" / "compose.yaml", REPO / "lab" / "compose.yaml"):
+        services = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]
+        for name, service in services.items():
+            env = service.get("environment") or {}
+            if isinstance(env, list):
+                env = {
+                    item.split("=", 1)[0]: (item.split("=", 1)[1] if "=" in item else None) for item in env
+                }
+            bad = sorted(k for k, v in env.items() if k in IMAGE_DEFAULTS and v is None)
+            assert not bad, f"{path.relative_to(REPO)} service {name}: value-less image defaults {bad}"

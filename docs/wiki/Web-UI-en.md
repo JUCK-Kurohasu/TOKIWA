@@ -176,4 +176,7 @@ For details, see [LLM setup & cost](LLM-en).
 ### Settings (admins only)
 
 **Users**, **API tokens** (for sensors; shown only once when created), **Notifications** (Webhook / Slack / Discord / email),
-**System** (status of the version, environment, DB, and LLM provider; detectors; list of background jobs and manual runs).
+**System** (status of the version, environment, DB, and LLM provider; detectors; config hash; list of background jobs and manual runs).
+The config hash is a short hash of the static configuration (environment, config file, defaults): servers with the same hash
+run with the same settings (secrets count only as set / unset, their values are not included; the startup log shows the same
+value as `config_hash=`; #206).

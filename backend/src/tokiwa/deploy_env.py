@@ -2,9 +2,10 @@
 
 Why an allowlist: ``env_file: .env`` handed the server every line of ``.env`` — the PostgreSQL superuser
 password, the Gate's ingest token, Compose's own variables — and ``docker inspect`` / ``/proc/1/environ`` showed
-them. The server now gets exactly the names below (value-less ``environment`` keys: taken from ``.env`` when set
-there, left out otherwise, so the image defaults stay). ``tests/core/test_deploy_env.py`` keeps the list in
-deploy/compose.yaml equal to :func:`server_env_names`; ``tokiwa config server-env`` prints it.
+them. The server now gets exactly the names below: value-less ``environment`` keys, taken from ``.env`` when set
+there, and the image's own ``TOKIWA_*`` defaults as ``NAME: '${NAME:-default}'`` (:data:`IMAGE_DEFAULTS`; a
+value-less key that ``.env`` does not set *removes* the image's value). ``tests/core/test_deploy_env.py`` keeps the
+list in deploy/compose.yaml equal to :func:`compose_block`; ``tokiwa config server-env`` prints it.
 
 The price: a variable that is not on the list no longer reaches the server, so a typo in ``.env`` is not even seen
 by the server's own warning (#161). ``tokiwa config check-env .env`` reports both.
@@ -64,9 +65,20 @@ EXTRA: tuple[str, ...] = (
     "SSL_CERT_DIR",
     "TZ",
 )
-# Set by the image (deploy/Dockerfile): a value-less key would still pass them through when set in .env, but an
-# explicit default keeps them if .env sets them empty. Rendered as "NAME: ${NAME:-default}".
-IMAGE_DEFAULTS: dict[str, str] = {"TOKIWA_ENV": "prod", "TOKIWA_CONFIG": "/etc/tokiwa/tokiwa.yaml"}
+# Every TOKIWA_* variable deploy/Dockerfile sets (ENV). They must be rendered as "NAME: '${NAME:-default}'": a
+# value-less key whose variable is not in .env becomes `null`, and Compose then *removes* the image's value from the
+# container. Missing these put the DB, keys and data under /data/data, dropped the UI and the bundled Sigma rule
+# directory (regression of #110, found by the #111 smoke check). A test keeps this in sync with the Dockerfile.
+IMAGE_DEFAULTS: dict[str, str] = {
+    "TOKIWA_ENV": "prod",
+    "TOKIWA_CONFIG": "/etc/tokiwa/tokiwa.yaml",
+    "TOKIWA_SERVER__HOST": "0.0.0.0",  # noqa: S104 - the container's listen address (published via compose ports)
+    "TOKIWA_SERVER__PORT": "8788",
+    "TOKIWA_SERVER__STATIC_DIR": "/app/frontend/dist",
+    "TOKIWA_SERVER__DATA_DIR": "/data",
+    "TOKIWA_DATABASE__URL": "sqlite+aiosqlite:////data/tokiwa.db",
+    "TOKIWA_DETECTION__SIGMA_RULE_DIRS": '["/app/rules/sigma"]',
+}
 # Compose-level variables: they belong in .env (interpolation) but not in the server.
 COMPOSE_ONLY: frozenset[str] = frozenset(
     {
@@ -85,6 +97,10 @@ COMPOSE_ONLY: frozenset[str] = frozenset(
         "TOKIWA_PORT",
         "TOKIWA_GATE_BIND",
         "TOKIWA_GATE_PORT",
+        "TOKIWA_MEM_LIMIT",
+        "TOKIWA_CPUS",
+        "TOKIWA_GATE_MEM_LIMIT",
+        "TOKIWA_GATE_CPUS",
     }
 )
 
@@ -103,9 +119,11 @@ def server_env_names() -> list[str]:
     """Every variable the server container receives, in a stable order (settings first, then the extras)."""
     names: list[str] = []
     for env, ann in _leaf_names(Settings, ""):
-        if env in EXCLUDED or env in IMAGE_DEFAULTS:
+        if env in EXCLUDED:
             continue
-        names.append(env)
+        if env not in IMAGE_DEFAULTS:  # those are rendered with their default (compose_block)
+            names.append(env)
+        # *_FILE even for an image default (TOKIWA_DATABASE__URL)
         if ann is SecretStr or env in SECRET_STRINGS:
             names.append(env + FILE_SUFFIX)
     return names + list(EXTRA)
@@ -114,7 +132,7 @@ def server_env_names() -> list[str]:
 def compose_block(indent: str = "      ") -> str:
     """The generated part of the tokiwa service's ``environment`` in deploy/compose.yaml."""
     lines = [f"{indent}{BEGIN_MARK}"]
-    lines += [f"{indent}{k}: ${{{k}:-{v}}}" for k, v in IMAGE_DEFAULTS.items()]
+    lines += [f"{indent}{k}: '${{{k}:-{v}}}'" for k, v in IMAGE_DEFAULTS.items()]
     lines += [f"{indent}{name}:" for name in server_env_names()]
     lines.append(f"{indent}{END_MARK}")
     return "\n".join(lines)

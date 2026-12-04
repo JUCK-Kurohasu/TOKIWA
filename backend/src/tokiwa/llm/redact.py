@@ -23,6 +23,10 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("openai_key", re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b")),
     ("aws_access_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
     ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}\b")),
+    # TOKIWA's own API tokens (auth.security.generate_api_token: "tkw_" + 43 URL-safe characters, which may end in
+    # "-", so no trailing \b). Issue #214: log lines, event bodies and Copilot input carried them in clear. The
+    # 10-character display prefix the UI shows (tkw_ + 6) is too short to match and stays readable.
+    ("tokiwa_token", re.compile(r"(?<![A-Za-z0-9])tkw_[A-Za-z0-9_-]{20,}")),
     ("slack_token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}\b")),
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{12,}")),

@@ -20,7 +20,7 @@
 ## 認証・ユーザー（`routes/auth.py` 実装済, `routes/users.py`, `routes/tokens.py`）
 | Method | Path | 権限 | 入出力 |
 |---|---|---|---|
-| GET | /auth/status | public | → `AuthStatus {setup_required, version, setup_code_required}` |
+| GET | /auth/status | public | → `AuthStatus {setup_required, version, setup_code_required}`。`version` は常に `null`（未認証で版を出さない。#232。版はサインイン後の `/health`） |
 | POST | /auth/setup | public(初回のみ) | `SetupRequest`（`UserCreate` + `setup_code`。`schemas/auth.py`）→ `TokenResponse`。`auth.setup_code_required`（既定 true）のとき、起動ログと `data_dir/setup-code` に出る 1 回限りのコードが無い・違うと 403。一度セットアップしたら（ユーザーが 0 人になっても）再開しない（409）。同時実行でも作られる管理者は 1 人 |
 | POST | /auth/login | public | `LoginRequest`（username ≤128 / password ≤1024 文字）→ `TokenResponse`。失敗は 401 `invalid credentials`（存在しないユーザーでも同じ時間）。同じユーザー名 × 送信元 IP で `auth.login_max_failures` 回、送信元 IP で `auth.login_max_failures_per_ip` 回失敗すると `auth.login_lockout_minutes` の窓の間 429 + `Retry-After`。成功・失敗を `auth.login.success` / `auth.login.failure` として監査に記録 |
 | GET | /auth/me | user | → `User` |
@@ -192,7 +192,7 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
 - 設定 `copilot.*`: `enabled`, `max_tool_iterations`(chat 呼び出し上限), `max_history_messages`, `tier`(fast|deep, 既定 deep), `max_tool_result_chars`(既定 12000), `min_role`(既定 analyst), `messages_per_minute`(既定 6)。
 
 ## システム（`routes/system.py`）・ストリーム（`routes/stream.py`）
-| GET | /system/info | user | → `SystemInfo` |
+| GET | /system/info | user | → `SystemInfo`。`config_hash` = 静的な設定（環境変数・設定ファイル・既定値）の短いハッシュ（複数台の設定のずれの確認用。秘密は有無だけ。#206） |
 | GET | /system/jobs | user | → `JobInfo[]` |
 | POST | /system/jobs/{name}/run | admin | → `JobInfo`（バックグラウンド起動して即返す。実行中なら二重起動しない。未知は 404） |
 | GET | /audit | admin | `?action&actor&limit&offset` → `Page[AuditEntry]`（新しい順） |

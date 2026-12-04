@@ -309,3 +309,61 @@ def mask_argv(argv: Sequence[str] | str) -> str:
     parts[0::2] = tokens
     out = "".join(parts)
     return _EMPTY_USER_URL.sub(lambda m: f"{m.group(1)}{_URL_MASK}@", out)
+
+
+# Interpreter names that may run the ``tokiwa`` console script or ``-m tokiwa`` (python, python3, python3.12, pythonw).
+_PYTHON = re.compile(r"^(?:python|pypy)[0-9.]*w?$")
+_SUBCOMMAND = re.compile(r"^[a-z][a-z0-9-]*$")
+# Interpreter options that take a separate value (``python -X dev -W ignore tokiwa ...``).
+_PYTHON_VALUE_OPTIONS = frozenset({"-X", "-W", "-Q"})
+
+
+def tokiwa_command(argv: Sequence[str] | str) -> str | None:
+    """``tokiwa <subcommand...> [arguments withheld]`` for a TOKIWA process itself, else None (issue #214).
+
+    Why withhold instead of mask: the Gate and the Agent are long-running listeners, so the host sensor reports
+    their command line, and ``--token tkw_...`` there is an ``ingest`` + ``gate`` credential (#143). Masking catches
+    the documented spellings, but every new option of TOKIWA's own CLI would have to be known to the masker; the
+    subcommand (``tokiwa gate run``) is what an analyst needs. Recognised: ``tokiwa ...`` (console script or
+    ``tokiwa.exe``), ``<python> [-opts] /path/tokiwa ...`` and ``<python> [-opts] -m tokiwa[.sub] ...``.
+
+    Residual risk: any process whose argv starts like this is shown without its arguments, so a malicious binary
+    named ``tokiwa`` hides its arguments too. Its name, executable path and user are still reported.
+    """
+    tokens = argv.split() if isinstance(argv, str) else [str(a) for a in argv]
+    if not tokens:
+        return None
+    rest: list[str]
+    if _program(tokens[0]) == "tokiwa":
+        rest = tokens[1:]
+    elif _PYTHON.match(_program(tokens[0])):
+        i, found = 1, False
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "-m" or (tok.startswith("-m") and len(tok) > 2):
+                module = tokens[i + 1] if tok == "-m" and i + 1 < len(tokens) else tok[2:]
+                found = module.split(".", 1)[0] == "tokiwa"
+                i += 2 if tok == "-m" else 1
+                break
+            if tok.startswith("-c") or tok == "-":
+                return None
+            if tok in _PYTHON_VALUE_OPTIONS:
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            found = _program(tok) in ("tokiwa", "tokiwa-script.py")
+            i += 1
+            break
+        if not found:
+            return None
+        rest = tokens[i:]
+    else:
+        return None
+    words: list[str] = []
+    for tok in rest[:3]:
+        if not _SUBCOMMAND.match(tok):
+            break
+        words.append(tok)
+    return " ".join(["tokiwa", *words, "[arguments withheld]"])

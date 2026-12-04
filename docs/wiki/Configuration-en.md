@@ -85,7 +85,7 @@ deception:
 | `log_level` | `INFO` | Log level |
 | `server.host` / `server.port` | `0.0.0.0` / `8788` | Listen address |
 | `server.base_url` | `http://localhost:8788` | URL that users open (used for links in notifications and so on) |
-| `server.cors_origins` | `["http://localhost:5173"]` | Only when the UI is served from a different origin |
+| `server.cors_origins` | `["http://localhost:5173"]` | Only when the UI is served from a different origin. No cookies are used, so the credentials mode is off (the JWT goes in the Authorization header; #232) |
 | `server.static_dir` | None | Built UI (`frontend/dist`). When set, it is served at `/` |
 | `server.data_dir` | `./data` | Where data is stored (signing key, and so on) |
 | `server.secret_key` | Auto-generated | Signing key for logins (JWT), at least 32 characters. If unset or empty, it is generated and saved to `data_dir/secret.key` (mode 0600) |
@@ -204,7 +204,7 @@ See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-I
 | `notify.language` | `both` | Notification language |
 | `notify.dedup_minutes` | 10 | Period during which identical notifications are suppressed |
 | `notify.max_per_minute` / `notify.max_concurrent_sends` | 20 / 4 | Per channel, alert / incident messages per minute (the rest is sent as one digest a minute later; approval requests are exempt; 0 = no limit) and concurrent sends |
-| `notify.include_summary` | false | Include text written by the LLM (incident summaries, action reasons) in notifications |
+| `notify.include_summary` | false | Include text written by the LLM (incident summaries, action reasons) in notifications, labelled as unverified and without URLs (#229) |
 | `notify.include_source_ip` | true | Include source IPs and IP / CIDR action targets in notifications (false shows `(hidden)`) |
 | `notify.allowed_hosts` / `notify.block_private_destinations` | `[]` / true | Destination restrictions (SSRF protection) |
 | `notify.smtp_password_envs` | `[]` | Extra environment variable names allowed as an email `password_env` (`TOKIWA_NOTIFY_SMTP_*` / `TOKIWA_SMTP_PASSWORD*` are allowed by default) |

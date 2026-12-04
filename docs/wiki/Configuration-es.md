@@ -86,7 +86,7 @@ deception:
 | `log_level` | `INFO` | Nivel de log |
 | `server.host` / `server.port` | `0.0.0.0` / `8788` | Dirección y puerto de escucha |
 | `server.base_url` | `http://localhost:8788` | URL que abren los usuarios (enlaces de las notificaciones, etc.) |
-| `server.cors_origins` | `["http://localhost:5173"]` | Solo si la interfaz se sirve desde otro origen |
+| `server.cors_origins` | `["http://localhost:5173"]` | Solo si la interfaz se sirve desde otro origen. No se usan cookies, así que el modo credentials está desactivado (el JWT va en la cabecera Authorization; #232) |
 | `server.static_dir` | Ninguno | Interfaz compilada (`frontend/dist`). Si se indica, se sirve en `/` |
 | `server.data_dir` | `./data` | Ubicación de los datos (clave de firma, etc.) |
 | `server.secret_key` | Generada automáticamente | Clave de firma del inicio de sesión (JWT), de al menos 32 caracteres. Si no se define o está vacía, se genera y se guarda en `data_dir/secret.key` (permisos 0600) |
@@ -205,7 +205,7 @@ Consulte [Engaño (Mirage)](Deception-es) e [Inteligencia de vulnerabilidades](T
 | `notify.language` | `both` | Idioma de las notificaciones |
 | `notify.dedup_minutes` | 10 | Tiempo durante el que se suprimen las notificaciones idénticas |
 | `notify.max_per_minute` / `notify.max_concurrent_sends` | 20 / 4 | Por canal, mensajes de alerta / incidente por minuto (el resto se envía como un resumen un minuto después; las solicitudes de aprobación quedan exentas; 0 = sin límite) y envíos simultáneos |
-| `notify.include_summary` | false | Incluir en las notificaciones el texto escrito por el LLM (resúmenes de incidentes, motivos de las acciones) |
+| `notify.include_summary` | false | Incluir en las notificaciones el texto escrito por el LLM (resúmenes de incidentes, motivos de las acciones), marcado como no verificado y sin URL (#229) |
 | `notify.include_source_ip` | true | Incluir en las notificaciones las IP de origen y los objetivos IP / CIDR de las acciones (false muestra `(hidden)`) |
 | `notify.allowed_hosts` / `notify.block_private_destinations` | `[]` / true | Restricción de destinos (protección contra SSRF) |
 | `notify.smtp_password_envs` | `[]` | Nombres de variables de entorno adicionales permitidos como `password_env` del correo (por defecto se permiten `TOKIWA_NOTIFY_SMTP_*` / `TOKIWA_SMTP_PASSWORD*`) |

@@ -45,7 +45,7 @@ Los valores enmascarados se sustituyen por `[REDACTED:<tipo>]`.
 
 | Se enmascara | No se enmascara (ejemplos) |
 |---|---|
-| Claves privadas, JWT, formatos de claves de API / tokens de servicios principales (Anthropic, OpenAI, AWS, GitHub, Slack, Google), credenciales `Bearer` / `Basic` | Nombres, números de teléfono, direcciones postales, fechas de nacimiento |
+| Claves privadas, JWT, formatos de claves de API / tokens de servicios principales (Anthropic, OpenAI, AWS, GitHub, Slack, Google y los `tkw_...` del propio TOKIWA), credenciales `Bearer` / `Basic` | Nombres, números de teléfono, direcciones postales, fechas de nacimiento |
 | Valores de 3 o más caracteres que siguen a `password=`, `token=`, `secret=`, `api_key=`, `auth=`, `session=` y similares | ID de inicio de sesión (valores de `username=` y similares), contraseñas de 2 caracteres o menos |
 | Credenciales incrustadas en URL (`https://user:pass@...`) | Direcciones de correo codificadas en URL (que contienen `%40`) |
 | Números de tarjeta que superan la comprobación de Luhn | Direcciones IPv6 (`mask_ips` solo cubre IPv4) |
@@ -147,6 +147,7 @@ export TOKIWA_COPILOT__ENABLED=false           # desactivar el Copilot
 
 - No se incluyen los cuerpos, consultas ni encabezados de los eventos. Sin embargo, los títulos y descripciones de las alertas pueden contener fragmentos de cadenas controladas por el atacante, como rutas y nombres de parámetros.
 - Los resúmenes de incidentes y los motivos de las acciones pueden ser texto escrito por el LLM durante el triaje. Como el LLM puede escribir datos personales de la evidencia, no se incluyen por defecto (`notify.include_summary=true` los incluye; con qué frecuencia ocurre con un LLM real no está verificado).
+  Cuando se incluyen, se etiquetan como "AI summary (unverified)" (si respondió un LLM; "Generated summary (unverified)" para un veredicto de reglas) / "Reason (AI, unverified)", y sus URL (`https://...`, `www....`) se sustituyen por `[URL removed]` en todos los destinos, webhooks incluidos (#229).
 - Con `notify.include_source_ip=false`, las IP de origen y los objetivos IP / CIDR de las acciones se muestran como `(hidden)` (y se quitan de `data` del webhook).
 - En Slack, Discord y correo, las URL del texto dejan de ser enlaces (`hxxps://`) y se desactiva el formato de Discord (enlaces, énfasis).
 

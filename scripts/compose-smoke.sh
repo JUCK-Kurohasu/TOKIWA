@@ -2,7 +2,8 @@
 # Start the Compose stacks with an already built image and check what unit tests cannot (audits #105 #109 #110):
 #
 #   1. deploy/compose.yaml (SQLite): the server becomes healthy and gets only its allowlisted variables — a value set
-#      only in .env arrives, while POSTGRES_PASSWORD and the Gate's token from the same .env do not.
+#      only in .env arrives, while POSTGRES_PASSWORD and the Gate's token from the same .env do not. The database
+#      file is mode 600 (#111).
 #   2. deploy/compose.yaml --profile postgres: the hardened (read-only) postgres starts, the server connects as the
 #      separate application role, which is not a superuser and owns the tables.
 #   3. lab/compose.yaml --profile agent: server, gate, victim and the hardened nginx start and answer.
@@ -96,6 +97,7 @@ TOKIWA_LOG_LEVEL=INFO
 POSTGRES_PASSWORD=superuser-secret-not-for-the-server
 TOKIWA_GATE__INGEST_TOKEN=tkw_gate_token_not_for_the_server
 COMPOSE_PROJECT_NAME=ignored-by-smoke
+TOKIWA_MEM_LIMIT=1g
 ENV
 use_project tokiwa-smoke-sqlite -f "$ROOT/deploy/compose.yaml" --env-file "$WORK/sqlite.env"
 TOKIWA_IMAGE="$IMAGE" TOKIWA_PORT=18788 "${COMPOSE[@]}" up -d --no-build tokiwa
@@ -108,8 +110,24 @@ for name in POSTGRES_PASSWORD TOKIWA_GATE__INGEST_TOKEN COMPOSE_PROJECT_NAME; do
 		fail "$name from .env reached the server (audit #110)"
 	fi
 done
-[ "$(in_server printenv TOKIWA_ENV)" = "prod" ] || fail "the image default TOKIWA_ENV was lost"
+# Every TOKIWA_* default of the image survives the allowlist. A value-less `environment` key whose variable is not
+# in .env removes the image's value: that put the DB and keys under /data/data and dropped the UI and the bundled
+# Sigma rules (regression of #110). Compared with the image itself, so a new ENV line is covered too.
+defaults="$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$IMAGE" | grep '^TOKIWA_' || true)"
+[ -n "$defaults" ] || fail "no TOKIWA_* ENV in $IMAGE"
+while IFS='=' read -r name value; do
+	[ "$(in_server printenv "$name" || true)" = "$value" ] || fail "the image default $name=$value was lost"
+done <<<"$defaults"
+curl -fsS http://127.0.0.1:18788/ | grep -qi '<!doctype html' || fail "the UI is not served at /"
+# Opt-in resource limit from .env (#207): applied to the container, and it is not a server setting.
+[ "$(docker inspect -f '{{.HostConfig.Memory}}' "$("${COMPOSE[@]}" ps -q tokiwa)")" = "1073741824" ] ||
+	fail "TOKIWA_MEM_LIMIT=1g was not applied"
 in_server tokiwa db status >/dev/null || fail "tokiwa db status: schema not current"
+# The database is readable by its owner only (audit #111: it was 0644 while secret.key was 0600).
+for f in /data/tokiwa.db /data/secret.key; do
+	mode="$(in_server stat -c %a "$f")"
+	[ "$mode" = "600" ] || fail "$f has mode $mode (expected 600)"
+done
 # The documented upgrade procedure (docs/deploy.md §6): stop, migrate in a one-off container, start again.
 "${COMPOSE[@]}" stop tokiwa >/dev/null
 TOKIWA_IMAGE="$IMAGE" "${COMPOSE[@]}" run --rm --no-deps tokiwa db upgrade | grep -q "now at" ||
@@ -126,7 +144,7 @@ set -e
 if [ "$rc" != "1" ] || ! grep -q "TOKIWA_LLM_PROVIDER" <<<"$out"; then
 	fail "config check-env did not report the typo (rc=$rc): $out"
 fi
-echo "ok: allowlisted environment, healthy, schema current, db upgrade and check-env run in the image"
+echo "ok: allowlisted environment, image defaults kept, UI served, healthy, schema current, DB mode 600, db upgrade and check-env run in the image"
 stop_project
 
 # --------------------------------------------------------------------------------------------- 2. deploy, postgres
@@ -155,6 +173,8 @@ foreign="$(psql_tokiwa "SELECT count(*) FROM pg_tables WHERE schemaname = 'publi
 [ -n "$(psql_tokiwa "SELECT version_num FROM alembic_version")" ] || fail "schema not stamped"
 [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$("${COMPOSE[@]}" ps -q postgres)")" = "true" ] ||
 	fail "postgres root filesystem is writable"
+[ "$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}' "$("${COMPOSE[@]}" ps -q tokiwa)")" = "0 0" ] ||
+	fail "the server has a resource limit although none was set (#207: opt-in)"
 if in_server printenv POSTGRES_PASSWORD >/dev/null; then
 	fail "POSTGRES_PASSWORD reached the server"
 fi

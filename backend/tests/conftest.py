@@ -37,10 +37,15 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # file. Tables are dropped and recreated per test. Read before the fixture clears TOKIWA_* variables. Tests that
 # create tables outside the ORM metadata (tests/core/test_schema_upgrade.py) are SQLite-only.
 TEST_DATABASE_URL = os.environ.get("TOKIWA_TEST_DATABASE_URL", "").strip()
+# `db` and `app` both reset that database. Once per test: a test using both (`seeded` + `client`) would otherwise
+# lose what the first one created, e.g. the admin of `admin_headers` ("user not found"). Cleared by `settings`.
+_db_reset_done = False
 
 
 @pytest.fixture
 def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Settings]:
+    global _db_reset_done
+    _db_reset_done = False
     for key in list(os.environ):
         if key.startswith("TOKIWA_"):
             monkeypatch.delenv(key, raising=False)
@@ -79,8 +84,10 @@ async def db(settings: Settings) -> AsyncIterator[None]:
 
 async def _reset_test_database() -> None:
     """Drop every table of the opt-in ``TOKIWA_TEST_DATABASE_URL`` database (a fresh SQLite file needs nothing)."""
-    if not TEST_DATABASE_URL:
+    global _db_reset_done
+    if not TEST_DATABASE_URL or _db_reset_done:
         return
+    _db_reset_done = True
     from sqlalchemy import text
 
     from tokiwa.db import models  # noqa: F401  - registers all model modules

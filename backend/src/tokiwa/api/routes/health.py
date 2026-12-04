@@ -46,7 +46,8 @@ async def health(authorization: Annotated[str | None, Header()] = None) -> dict[
     degraded component would make Docker / the load balancer restart or drain an instance whose problem a
     restart cannot fix (taking every other detector down with it). A signed-in user (the UI) also gets the
     version, the schema revision (#162) and ``checks``; ``status`` is then ``degraded`` when a check is (audit
-    #177). Note that the OpenAPI document (``server.expose_docs``) and ``/auth/status`` also carry the version.
+    #177). Note that the OpenAPI document (``server.expose_docs``) also carries the version (``/auth/status`` no
+    longer does, #232).
     """
     out: dict[str, Any] = {"status": "ok"}
     token = _bearer(authorization)
