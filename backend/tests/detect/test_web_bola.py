@@ -125,6 +125,24 @@ async def test_any_credential_header_counts(
     assert {d.severity for d in out} == {Severity.LOW}
 
 
+async def test_dropping_the_cookie_on_one_request_does_not_lower_it(
+    det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    """A credential on any request of the window counts: the request that crosses a threshold decides nothing alone."""
+    d = det("web.bola")
+    ctx = DetectionContext(settings)
+    out: list[Any] = []
+    for i in range(1, 61):
+        status = 200 if i % 3 else 403
+        headers = {"user-agent": UA} if i in (12, 30) else LOGGED_IN  # the threshold-crossing requests
+        ev = make_http_event(
+            f"/api/users/{i}/profile", status=status, ts=T0 + timedelta(seconds=2 * i), headers=headers
+        )
+        out.extend(await d.process(ev, ctx))
+    assert [a.severity for a in out] == [Severity.MEDIUM, Severity.HIGH]
+    assert all(a.details["credentials"] == "present" for a in out)
+
+
 async def test_a_source_without_request_headers_is_capped_at_medium(
     det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
 ) -> None:

@@ -104,7 +104,7 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
 
 - `http.method/scheme/host/path/query/headers/header_order/user_agent/referrer/content_type`
 - `headers` は最大 64 名（Web 検知器が見る上限と同じ）。**検知に使うヘッダは位置に関係なく必ず残す**（`gate.capture.PRIORITY_HEADERS`:
-  UA・Referer・Host・Origin・Cookie・Content-*・Accept-*・`Sec-Fetch-*`・Client Hints・`X-Forwarded-*`・`Forwarded`・`X-Real-IP` 等の
+  UA・Referer・Host・Origin・Cookie・`Authorization`・`X-Api-Key`・`X-Auth-Token`（値は伏字。`web.bola` が資格情報の有無を見る）・Content-*・Accept-*・`Sec-Fetch-*`・Client Hints・`X-Forwarded-*`・`Forwarded`・`X-Real-IP` 等の
   送信元 IP 系・`X-Original-URL` 等のルーティング上書き・Web 検知器が名前で見るヘッダ・デセプションのカナリアヘッダ）。残りの枠を
   到着順に使う（監査 #140: ダミーヘッダ 64 個を前に置くと UA 等が消えていた）。同名ヘッダは `, `（Cookie は `; `）で連結し、
   連結は 8192 文字で打ち切る。`header_order` は到着順で、同じ名前は 2 回まで

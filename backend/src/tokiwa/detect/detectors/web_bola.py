@@ -41,8 +41,10 @@ product, which used to come out high, open an incident and propose a rate limit)
 the ceiling - ``details["credentials"]``:
 
 * ``present`` - an ``Authorization`` / ``Proxy-Authorization`` / ``Cookie`` / ``X-Api-Key`` / ``X-Auth-Token`` header
-  with a value (the sensors keep the name and mask the value, which is all this needs): the levels above apply.
-* ``absent`` - a Gate event (``gate.*``: the Gate always records those headers) without any of them: low (0.4) with
+  with a value on any request of the window (the sensors keep the name and mask the value, which is all this needs):
+  the levels above apply.
+* ``absent`` - Gate events (``gate.*``: the Gate records those five headers wherever they are in the request, padding
+  cannot push them out - ``gate.capture.PRIORITY_HEADERS``) without any of them: low (0.4) with
   ``bola.unauthenticated``, never high - still visible, never a proposal.
 * ``unknown`` - a source that does not record request headers (nginx / Zeek access logs): at most medium, because
   nothing shows an authenticated principal; the first two signatures are unchanged.
@@ -110,6 +112,7 @@ class _Seen:
     status: int | None
     num: int | None
     event_id: str
+    credential: bool = False
 
 
 @dataclass(slots=True)
@@ -180,9 +183,17 @@ def route_ids(view: HttpView) -> tuple[str, str, int | None] | None:
     return f"{view.method} {template}", "|".join(ids), num
 
 
-def credential_state(event: Event, view: HttpView) -> str:
-    """``present`` / ``absent`` / ``unknown``: whether the request is known to carry a credential (see the module doc)."""
-    if any(view.headers.get(h, "").strip() for h in CREDENTIAL_HEADERS):
+def has_credential(view: HttpView) -> bool:
+    return any(view.headers.get(h, "").strip() for h in CREDENTIAL_HEADERS)
+
+
+def credential_state(event: Event, seen: list[_Seen]) -> str:
+    """``present`` / ``absent`` / ``unknown`` for the walk in the window (see the module doc).
+
+    Any request of the window with a credential makes it ``present``: dropping the cookie on the one request that
+    crosses a threshold must not lower the result.
+    """
+    if any(s.credential for s in seen):
         return "present"
     return "absent" if event.dataset.startswith(HEADER_COMPLETE_DATASETS) else "unknown"
 
@@ -230,7 +241,7 @@ class BolaDetector(Detector):
         actor = actor_key(event)
         track = tracker.get(f"{actor}|{template}", cfg.bola_max_tracked)
         ids = track.ids
-        ids[id_value] = _Seen(ts, http.status, num, event.id)
+        ids[id_value] = _Seen(ts, http.status, num, event.id, has_credential(view))
         ids.move_to_end(id_value)
         cutoff = ts - cfg.bola_window_seconds
         while ids and next(iter(ids.values())).ts < cutoff:
@@ -253,7 +264,7 @@ class BolaDetector(Detector):
         mixed = denied >= MIN_DENIED_MIXED and ok >= MIN_OK_MIXED
         if not (mixed or sequential):
             return []
-        credentials = credential_state(event, view)
+        credentials = credential_state(event, seen)
         high = sequential and ratio is not None and denied >= MIN_DENIED_HIGH and credentials == "present"
         level = 3 if high else 2 if mixed else 1
         if level <= track.alerted_level and abs(ts - track.alerted_ts) < cfg.bola_window_seconds:

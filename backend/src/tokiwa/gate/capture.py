@@ -51,6 +51,10 @@ PRIORITY_HEADERS = frozenset(
         "cookie",
         "authorization",
         "proxy-authorization",
+        # API credentials: web.bola reads "no credential header on a Gate event" as an anonymous caller, so padding
+        # must not be able to push them out of the event (detect.detectors.web_bola.CREDENTIAL_HEADERS)
+        "x-api-key",
+        "x-auth-token",
         "content-type",
         "content-length",
         "content-encoding",
