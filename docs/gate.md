@@ -44,6 +44,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | max_request_headers | — | 100 | ヘッダ行がこれを超える要求は上流へ転送せず **431**（`gate:too_many_headers`）。0 で無効。Apache の `LimitRequestFields` と同じ既定 |
 | forward_client_headers | — | `[]` | 既定では除去する送信元 IP 系・ルーティング上書きヘッダ（§6）のうち、そのまま上流へ渡すもの。Gate の前段の信頼できるプロキシが付け、上流が読むものだけ（例: Cloudflare 配下で `["cf-connecting-ip"]`） |
 | protected_paths | — | `[]` | 上流に**実在する**が配ってはいけないファイル（Webroot の本物の `/.env`・`/.git/` など）。完全一致のパス、または `*` で終わる接頭辞（`["/.env", "/.git/*"]`。書式はデコイのパスと同じ）。一致する要求と**その表記ゆれすべて**に Gate 自身が **404** を返し、上流へは転送しない（仮想パッチ。§2 の 6）。環境変数は `TOKIWA_GATE__PROTECTED_PATHS`（JSON リスト）。サーバーのポリシーとは**無関係**（Gate のローカル設定）なので、最初のポリシーを取る前も、サーバーに繋がらない間も効く。全体に一致してしまう項目（`/`・`/*`・`/;x` など、キーが `/` になるもの）は警告して無視し、`TOKIWA_STRICT_CONFIG=1` なら起動拒否。無視した項目は `/__tokiwa/health`（運用者向け）の `degraded` に `protected_paths_rejected` として出る |
+| cdn_no_store | — | false | Gate の前に CDN を置き、CDN の設定が `Cache-Control` を上書きする場合用。Gate 自身が `Cache-Control: no-store` を付ける応答に `CDN-Cache-Control: no-store` と `Surrogate-Control: no-store` も付ける（§2 の後の注意）。環境変数は `TOKIWA_GATE__CDN_NO_STORE` |
 | tarpit_max_concurrent | — | 256 | tarpit で同時に保持する要求の上限（全体）。超えた要求は **429**（`gate:tarpit_overflow`）。0 で無制限 |
 | tarpit_max_per_client | — | 8 | 同じ送信元 IP から同時に保持する要求の上限。超えた要求は 429。0 で無制限 |
 | inflight_report_seconds | `--inflight-report-seconds` | 15 | 処理中のまま（tarpit で意図して止めた時間は除く）この秒数を超えた要求を、終了前に **1 回だけ** 「進行中」イベントとして送る（§3）。0 で無効 |
@@ -101,6 +102,10 @@ Gate を再起動させると悪化するため）。インターネットから
 502/504。監査 #148: CDN・共有キャッシュの背後で、deceive 中の 1 IP への 404 や一時的な 502 が他の利用者に配られ得た）。
 デコイ自身が `Cache-Control` を持つ場合はそちらを使う。CDN 側で「404 も強制的にキャッシュする」設定（Edge TTL の上書き等）が
 あると `no-store` が無視され得るので、Gate の前に CDN を置く場合は確認すること（TODO(verify): 製品ごとの既定）。
+`gate.cdn_no_store=true` なら、Gate が自分で `no-store` を付ける応答に `CDN-Cache-Control: no-store`（RFC 9213）と
+`Surrogate-Control: no-store` も付ける（監査 #211。デコイ自身の `Cache-Control` があるときは付けない）。既定は false: CDN が無いと
+そのまま利用者に届き、Gate の応答の目印になる（#246）。`Vary: *` は付けない（リバースプロキシが自分の応答に生成してよいかを
+未確認のため。TODO(verify)）。どの CDN がどのヘッダに従い、利用者へ渡す前に外すかも未確認（TODO(verify)）。
 deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見比べると差になる（デコイを見破る手掛かりとしては小さい）。
 
 ## 3. 捕捉イベント（`gate.http`）

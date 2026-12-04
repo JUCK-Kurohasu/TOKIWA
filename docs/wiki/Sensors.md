@@ -89,6 +89,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | max_request_headers | —（`TOKIWA_GATE__MAX_REQUEST_HEADERS`） | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431（0 で無効） |
 | forward_client_headers | —（`TOKIWA_GATE__FORWARD_CLIENT_HEADERS`） | `[]` | 既定では除去するヘッダ（下記）のうち、そのまま上流へ渡すもの |
 | protected_paths | —（`TOKIWA_GATE__PROTECTED_PATHS`） | `[]` | 上流に**実在する**が配ってはいけないファイル（本物の `/.env`・`/.git/` など）。完全一致のパスか `*` で終わる接頭辞（`["/.env", "/.git/*"]`）。一致する要求とその表記ゆれに Gate 自身が **404** を返し、上流へは転送しない。サーバーのポリシーとは無関係（サーバーに繋がらなくても効く）。`/` や `/*` のような全体に一致する項目は警告して無視（`TOKIWA_STRICT_CONFIG=1` なら起動拒否） |
+| cdn_no_store | —（`TOKIWA_GATE__CDN_NO_STORE`） | false | Gate 自身の応答に CDN 向けの `CDN-Cache-Control: no-store`・`Surrogate-Control: no-store` も付ける（Gate の前に CDN を置き、CDN の設定が `Cache-Control` を上書きする場合。下の注意を参照） |
 | tarpit_max_concurrent / tarpit_max_per_client | — | 256 / 8 | tarpit で同時に保持する要求の上限（全体 / 同じ IP）。超えた要求は 429（0 で無制限） |
 | trusted_proxies | —（`TOKIWA_GATE__TRUSTED_PROXIES`） | `[]` | `trust_forwarded_for` 時、`X-Forwarded-For` を読むのは接続元がここに含まれる場合だけ（IP / CIDR。例 `["10.0.0.0/8"]`）。空は従来動作（どの接続元も信頼）で起動時に警告、`TOKIWA_STRICT_CONFIG=1` なら起動拒否 |
 | body_idle_timeout_seconds / body_total_timeout_seconds | — | 15 / 120 | リクエストボディが途切れた時間 / 全体の上限。超えると 408 を返し上流接続を解放（タグ `gate:slow_body`。0 で無制限） |
@@ -110,7 +111,10 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   （`/.ENV` や `/.env;x` も `/.env` のデコイに当たります）。こうした変形を含むパスにはタグ `gate:path_anomaly` が付きます。
 - **配ってはいけない実在ファイル**（本物の `/.env` や `/.git/`）は `protected_paths` に書くと、Gate が 404 を返し、上流へ転送しません。判定はデコイの照合と同じ正規化（上の変形すべて）で、全メソッドが対象です。判定は遮断・レート制限・tarpit の後なので、遮断中の相手には他のパスと同じ 403、レート制限の枠切れなら 429 が返ります（先に判定すると、遮断中の相手には守るパスだけ 404 になり、守るファイルの一覧を外から数えられてしまうため）。どちらの場合も上流へは転送しません。同じパスがデコイにも載っていれば `protected_paths` が優先され、デコイは返しません。イベントは残り、status 404・タグ `gate:protected_path`・ラベル `gate.protected_path`（一致した項目）が付きます。**限界**: Gate の 404 ページは上流自身の 404 ページと違って見えることがあり、慎重な攻撃者はそれで特別なパスだと推測できます。可能なら上流側でもそのファイルを配らないようにしてください（`protected_paths` は配られてしまうのを防ぐ仮想パッチです）。
 - Gate 自身が返す応答（遮断の 403、デコイ、上流障害の 502/504 など）には `Cache-Control: no-store` を付けます。Gate の前に CDN を
-  置く場合は、CDN が 404 などを強制的にキャッシュする設定になっていないか確認してください。
+  置く場合は、CDN が 404 などを強制的にキャッシュする設定になっていないか確認してください。CDN の設定が `Cache-Control` を
+  上書きする場合は、`gate.cdn_no_store=true`（`TOKIWA_GATE__CDN_NO_STORE=true`）で `CDN-Cache-Control: no-store` と
+  `Surrogate-Control: no-store` も付けられます（既定は付けません。CDN が無いとこれらのヘッダが利用者に届き、Gate の応答だと
+  見分ける手掛かりになるため）。
 - `Content-Encoding: gzip` / `deflate` の要求ボディは展開してから記録します（タグ `gate:req_encoded`。上流には圧縮したまま送ります）。
   br・zstd は展開できず、タグ `gate:req_encoding_unknown` だけが残ります。
 - 捕捉したデータは **送信前に Gate 側でマスク** されます（`Authorization` や `Cookie` などのヘッダ値、
@@ -190,11 +194,13 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
 - 他ユーザーのプロセス情報を読むには root 相当の権限が必要になる場合があります。
 - ポートの初回スナップショットで見つかった待ち受けは、既定（`agent.ports_first_snapshot: info`）では重大度「情報」として
   記録されます（`learn` にすると記録せずに基準として覚えるだけ）。以後、新しい待ち受けが現れると検知されます。
-- **コマンドライン**: 待ち受け・接続のプロセスのコマンドラインは、送信前にエージェント側で秘密を伏字にします
+- **コマンドライン**: 既定では送りません（`agent.send_cmdline=false`。監査 #215: 同梱の検知器と Sigma ルールはコマンドラインを
+  使わないため）。送るのはプロセスの名前・実行ファイル・ユーザーだけです。自作の Sigma ルール（`process.cmdline` / `CommandLine`）、
+  コマンドライン中のハニートークンの照合、調査画面で使うなら `TOKIWA_AGENT__SEND_CMDLINE=true` にします。送る場合、待ち受け・接続の
+  プロセスのコマンドラインは送信前にエージェント側で秘密を伏字にします
   （`--password X`・`--api-key X` など名前で分かる引数、`mysql -pX`・`redis-cli -a X`・`sshpass -p X`・`curl -u user:X`・
   `smbclient -U user%X` など代表的なツールのオプション、`*_KEY=X` などの環境変数代入、URL 中の資格情報）。プログラム名・
-  オプション名・パスは残します。位置引数で渡したパスワードなどは伏字にならないことがあるため、引数に秘密を置くホストでは
-  `TOKIWA_AGENT__SEND_CMDLINE=false`（名前・実行ファイル・ユーザーだけを送る）を推奨します。引数で渡したハニートークンも伏字になり、
+  オプション名・パスは残します。位置引数で渡したパスワードなどは伏字にならないことがあります。引数で渡したハニートークンも伏字になり、
   デセプションの照合には掛かりません。
   TOKIWA 自身のプロセス（`tokiwa gate` / `agent` / `serve`、`python -m tokiwa`）は引数を一切送らず、`tokiwa gate run [arguments withheld]`
   のようにサブコマンドだけを送ります（引数に API トークンが載っていても DB・UI・LLM に届かないように。#214）。

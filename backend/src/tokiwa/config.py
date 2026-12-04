@@ -10,7 +10,11 @@ Static configuration is loaded from (highest priority first):
 Mistakes do not fall back to the defaults silently (audit #161): unknown keys in the YAML file, ``TOKIWA_*``
 variables that name no setting and a ``TOKIWA_CONFIG`` file that is missing or a directory are logged as WARNING
 when the settings are first read (:mod:`tokiwa.config_diagnostics`), and refuse startup with
-``TOKIWA_STRICT_CONFIG=1``. ``tokiwa config show`` prints the effective values (secrets masked) and their source.
+``TOKIWA_STRICT_CONFIG=1``. With ``env=prod`` (the image default) problems with the config file itself - a missing or
+directory ``TOKIWA_CONFIG``, unknown keys in it - refuse startup unless ``TOKIWA_STRICT_CONFIG=0`` (audit #206):
+those are almost always the operator's typo or a broken bind mount, while a stray ``TOKIWA_*`` variable may come from
+the platform (CI, Kubernetes service links) and stays a warning. ``tokiwa config show`` prints the effective values
+(secrets masked) and their source.
 
 Runtime-editable settings (changed from the UI) are stored in the ``settings_kv`` table and overlaid by the
 service that owns them (e.g. ``tokiwa.llm.settings``). Each module owns exactly one section class below;
@@ -51,9 +55,11 @@ class ServerSettings(BaseModel):
     # Gate batch (64 headers x 2 KiB each per event) is about 15 MB. Shippers DROP a batch answered with 413.
     max_body_bytes: int = Field(default=1024 * 1024, ge=1024)
     max_ingest_body_bytes: int = Field(default=32 * 1024 * 1024, ge=1024)
-    # Serve the unauthenticated Swagger UI (/api/docs) and OpenAPI document (/api/openapi.json).
-    # True keeps existing setups and docs working; set false in production (they map the API for scanners).
-    expose_docs: bool = True
+    # Serve the unauthenticated Swagger UI (/api/docs) and OpenAPI document (/api/openapi.json). They map every route,
+    # parameter and the version for scanners. Unset (None) = automatic (audit #232): off with env=prod (the image
+    # default), on otherwise so local development keeps /api/docs. Set true / false to override. Read it through
+    # Settings.api_docs_exposed().
+    expose_docs: bool | None = None
     # CSP / X-Frame-Options / nosniff / Referrer-Policy on every response (tokiwa.api.middleware). Turn off only
     # if a reverse proxy sets its own policy or a customised UI needs a different CSP.
     security_headers: bool = True
@@ -599,11 +605,20 @@ class GateSettings(BaseModel):
     # normalisation: case, backslash as slash, ;params, NTFS ::$DATA, trailing dot / space, percent / double /
     # overlong UTF-8 encodings) and never forwards the request, for every method. Checked after blocked /
     # rate_limited / tarpit (those clients get the same 403 / 429 / delay as on any other path, so the answer does
-    # not list the protected files) and before decoys and the upstream. Syntax as decoy paths: an exact path, or a prefix ending in *
-    # (["/.env", "/.git/*"]). Gate-local on purpose (not part of the server policy): it works before the first
-    # policy and while the server is unreachable. A catch-all ("/", "/*") is refused: warned about and ignored, and
-    # TOKIWA_STRICT_CONFIG=1 refuses to start. The Gate's 404 page can differ from the upstream's own (docs/gate.md §8).
+    # not list the protected files) and before decoys and the upstream. Syntax as decoy paths: an exact path, or a
+    # prefix ending in * (["/.env", "/.git/*"]). Gate-local on purpose (not part of the server policy): it works
+    # before the first policy and while the server is unreachable. A catch-all ("/", "/*") is refused: warned about
+    # and ignored, and TOKIWA_STRICT_CONFIG=1 refuses to start. The Gate's 404 page can differ from the upstream's
+    # own (docs/gate.md §8, #246).
     protected_paths: list[str] = Field(default_factory=list)
+    # Behind a CDN (audit #211): wherever the Gate sets Cache-Control: no-store on its own answers (403 / 429 /
+    # decoys / the deceive 404 / 502 ...), also send CDN-Cache-Control: no-store (RFC 9213) and
+    # Surrogate-Control: no-store, for CDN settings that override the origin's Cache-Control. A decoy's own
+    # Cache-Control still wins (then none of these is added). Off by default: without a CDN in front the headers
+    # reach the client and mark the Gate's answers as different from the upstream's (#246).
+    # TODO(verify): which CDN honours (and strips) which header; whether to add Vary: * as well (unverified whether
+    # the HTTP semantics allow a reverse proxy to generate it for its own answers).
+    cdn_no_store: bool = False
     # Tarpit holds each matching request for up to 30 s. Requests beyond these many held at once (in total / per
     # client IP) get 429 instead of a slot, so a flood of fire-and-forget requests cannot pile up in the Gate. 0 = no cap.
     tarpit_max_concurrent: int = Field(default=256, ge=0)
@@ -648,8 +663,11 @@ class AgentSettings(BaseModel):
     # Skip unconnected UDP sockets on ephemeral ports (client sockets; would make PORT_CHANGE noisy).
     udp_ignore_ephemeral: bool = True
     # Send the command line of socket-owning processes (audit #70). Secrets in argv (--password X, -pX,
-    # curl -u user:pass, NAME_KEY=X ...) are masked on the host first; false sends only name / exe / user.
-    send_cmdline: bool = True
+    # curl -u user:pass, NAME_KEY=X ...) are masked on the host first, but the masking is a heuristic. Off by default
+    # (audit #215, decision B of the PR #243 review): no built-in detector or bundled Sigma rule reads it; it feeds
+    # your own Sigma rules on process.cmdline, decoy-token matching in command lines and the investigation view.
+    # false sends only name / exe / user.
+    send_cmdline: bool = False
     # Where log tailing starts on first open: "end" (only new lines) or "beginning" (replay the file).
     log_start_at: Literal["end", "beginning"] = "end"
     # Audit #122: where each log was read up to, saved after events were delivered and used after a restart, so
@@ -770,6 +788,12 @@ class Settings(BaseSettings):
     notify: NotifySettings = Field(default_factory=NotifySettings)
     copilot: CopilotSettings = Field(default_factory=CopilotSettings)
 
+    def api_docs_exposed(self) -> bool:
+        """``server.expose_docs`` when set, otherwise off in production and on elsewhere (audit #232)."""
+        if self.server.expose_docs is not None:
+            return self.server.expose_docs
+        return self.env != "prod"
+
     @classmethod
     def settings_customise_sources(
         cls,
@@ -794,12 +818,13 @@ CONFIG_ENV = "TOKIWA_CONFIG"
 DEFAULT_CONFIG_FILE = "tokiwa.yaml"
 STRICT_CONFIG_ENV = "TOKIWA_STRICT_CONFIG"
 _TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
 
 log = logging.getLogger(__name__)
 
 
 class ConfigError(ValueError):
-    """Raised by :func:`get_settings` under ``TOKIWA_STRICT_CONFIG=1`` when the configuration has problems.
+    """Raised by :func:`get_settings` when the configuration has problems it refuses (:func:`strict_config_mode`).
 
     The message names keys and paths only, never values (a misspelt API-key variable must not reach a log).
     """
@@ -831,7 +856,24 @@ def load_config_file() -> dict[str, Any]:
 
 
 def strict_config_enabled() -> bool:
+    """``TOKIWA_STRICT_CONFIG=1``: refuse every reported problem (the other strict checks follow this one only)."""
     return os.environ.get(STRICT_CONFIG_ENV, "").strip().lower() in _TRUE
+
+
+def strict_config_mode(settings: Settings) -> Literal["all", "file", "off"]:
+    """Which reported configuration problems refuse startup (audit #206).
+
+    ``all``: ``TOKIWA_STRICT_CONFIG=1``. ``off``: ``TOKIWA_STRICT_CONFIG=0`` (only warn). Unset: ``file`` with
+    ``env=prod`` - problems with the config file itself, never the ``TOKIWA_*`` variables, which the platform may add
+    (a CI-only variable did exactly that; Kubernetes service links name variables after the Service) - and ``off``
+    elsewhere.
+    """
+    raw = os.environ.get(STRICT_CONFIG_ENV, "").strip().lower()
+    if raw in _TRUE:
+        return "all"
+    if raw in _FALSE:
+        return "off"
+    return "file" if settings.env == "prod" else "off"
 
 
 class _YamlSource(PydanticBaseSettingsSource):
@@ -896,11 +938,19 @@ def get_settings() -> Settings:
     issues = config_issues(settings)
     for issue in issues:
         log.warning("config: %s", issue)
-    if issues and strict_config_enabled():
+    mode = strict_config_mode(settings)
+    if mode == "all" and issues:
         raise ConfigError(
             f"{len(issues)} configuration problem(s) and {STRICT_CONFIG_ENV} is set: "
             + "; ".join(str(i) for i in issues)
             + " (inspect with `tokiwa config show`)"
+        )
+    file_problems = [i for i in issues if i.source == "file"]
+    if mode == "file" and file_problems:
+        raise ConfigError(
+            f"{len(file_problems)} config file problem(s) and env=prod refuses them by default: "
+            + "; ".join(str(i) for i in file_problems)
+            + f" (inspect with `tokiwa config show`; {STRICT_CONFIG_ENV}=0 only warns)"
         )
     return settings
 

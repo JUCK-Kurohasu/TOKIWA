@@ -218,4 +218,4 @@ JWT がリバースプロキシのアクセスログに残るため。`access_to
 | GET | /health | public | 未認証（API トークンを含む）は常に `{"status": "ok"}`・200。有効なユーザー JWT 付きのときだけ `version` と `checks` も返し、`checks` のどれかが `degraded` なら `status` も `"degraded"`（HTTP は 200 のまま。DB 障害時も 200）。`checks.sigma`: `status`（`ok` / `degraded` = ルールディレクトリが無い・有効なルールファイルが 0 件 / `disabled` = 検知器を無効化・ディレクトリ未設定 / `starting` / `unknown`）, `rule_dirs`, `missing_dirs`（件数）, `file_rules_found`, `file_rules_invalid`, `rules_active`, `file_rules_active`、admin のみ `missing_dir_paths`（#177） |
 
 未定義の `/api/*` は SPA の index.html ではなく JSON の 404（`{"detail": "Not Found"}`）。`/api/docs`・`/api/openapi.json` は
-`server.expose_docs`（既定 true、本番は false 推奨）で無効化できる。ReDoc（旧 `/redoc`）は提供しない。
+`server.expose_docs`（未設定なら `env=prod` で無効・それ以外で有効。#232）で切り替えられる。ReDoc（旧 `/redoc`）は提供しない。

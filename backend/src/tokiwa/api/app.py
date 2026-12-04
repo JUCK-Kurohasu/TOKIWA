@@ -119,17 +119,18 @@ def create_app(*, run_jobs: bool = True, init_db: bool = True) -> FastAPI:
             if init_db:
                 await dispose_engine()
 
+    docs_exposed = settings.api_docs_exposed()
     app = FastAPI(
         title="TOKIWA",
         version=__version__,
         description="LLM-driven SIEM/XDR against generative-AI-driven cyber attacks",
         lifespan=lifespan,
-        # server.expose_docs (default true for compatibility; false recommended in production, audit #93): the
-        # Swagger UI and the full OpenAPI document are unauthenticated and map the whole API surface for a
-        # scanner. ReDoc is off (it was an undocumented second copy at /redoc that needs Google Fonts + blob
-        # workers in the CSP); the OAuth2 redirect page lives under /api/docs/ with the docs' CSP.
-        docs_url="/api/docs" if settings.server.expose_docs else None,
-        openapi_url="/api/openapi.json" if settings.server.expose_docs else None,
+        # server.expose_docs (audit #93; unset = off with env=prod, on elsewhere, audit #232): the Swagger UI and
+        # the full OpenAPI document are unauthenticated and map the whole API surface for a scanner. ReDoc is off
+        # (it was an undocumented second copy at /redoc that needs Google Fonts + blob workers in the CSP); the
+        # OAuth2 redirect page lives under /api/docs/ with the docs' CSP.
+        docs_url="/api/docs" if docs_exposed else None,
+        openapi_url="/api/openapi.json" if docs_exposed else None,
         redoc_url=None,
         swagger_ui_oauth2_redirect_url="/api/docs/oauth2-redirect",
     )

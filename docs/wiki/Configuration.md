@@ -41,7 +41,7 @@ Docker Compose（`deploy/compose.yaml`）では、`.env` のうち **サーバ�
 - 設定項目に当たらない `TOKIWA_*` 環境変数（`TOKIWA_LLM__PROVIDR`、`__` を `_` 1 つにした `TOKIWA_LLM_PROVIDER` など）
 - `TOKIWA_CONFIG` で指定したファイルが存在しない・ディレクトリ（Docker の bind mount は元のファイルが無いとディレクトリを作ります）
 
-`TOKIWA_STRICT_CONFIG=1` にすると、これらがあるとき起動を拒否します（既定は警告のみ）。Compose・ヘルスチェック・ラボのスクリプトが使う
+`TOKIWA_STRICT_CONFIG=1` にすると、これらがあるとき起動を拒否します。`TOKIWA_ENV=prod`（Docker イメージの既定）では、設定ファイル自体の問題（YAML の未知のキー、`TOKIWA_CONFIG` のファイルが無い・ディレクトリ）だけは既定で起動を拒否します（`TOKIWA_STRICT_CONFIG=0` で警告だけに戻せます）。`TOKIWA_*` 環境変数の問題は、CI や Kubernetes の Service が自動で足す変数もあるため警告のままです。`dev` / `test` では既定は警告のみです。Compose・ヘルスチェック・ラボのスクリプトが使う
 設定以外の変数（`TOKIWA_BIND`・`TOKIWA_HEALTHCHECK_URL` など）とメール通知のパスワード変数は対象外です。`tokiwa serve` の起動ログには、
 読み込んだ設定ファイル・`data_dir`・DB（パスワードは伏字）・LLM プロバイダも INFO で 1 行出ます。
 
@@ -80,7 +80,7 @@ deception:
 
 | キー | 既定 | 説明 |
 |---|---|---|
-| `env` | `dev` | `dev` / `prod` / `test` |
+| `env` | `dev` | `dev` / `prod` / `test`（環境変数 `TOKIWA_ENV`。Docker イメージは `prod`）。`prod` では API ドキュメントが既定で非公開になり、設定ファイルの問題で起動を拒否します |
 | `log_level` | `INFO` | ログレベル |
 | `server.host` / `server.port` | `0.0.0.0` / `8788` | 待ち受け |
 | `server.base_url` | `http://localhost:8788` | 利用者が開く URL（通知のリンクなど） |
@@ -92,7 +92,7 @@ deception:
 | `auth.setup_code_required` | `true` | 初回セットアップ（最初の管理者作成）に、起動ログと `data_dir/setup-code` に出る 1 回限りのコードを要求する |
 | `server.max_body_bytes` | 1048576（1 MiB） | リクエストボディの上限。超えると 413。インジェスト以外の全 API に適用 |
 | `server.security_headers` | `true` | 全応答に CSP・`X-Frame-Options: DENY`・`nosniff`・`Referrer-Policy: no-referrer` を付ける。プロキシで独自ポリシーを付ける場合やカスタム UI で CSP が合わない場合のみ `false` |
-| `server.expose_docs` | `true` | API ドキュメント（`/api/docs`・`/api/openapi.json`）を認証なしで公開する。本番では `false` を推奨 |
+| `server.expose_docs` | 自動 | API ドキュメント（`/api/docs`・`/api/openapi.json`）を認証なしで公開するか。未設定なら `env=prod` では公開せず、それ以外では公開する。`true` / `false` を書けばそれが優先 |
 | `server.max_ingest_body_bytes` | 33554432（32 MiB） | `/api/v1/ingest/` のボディ上限。超えたバッチは 413 になり、Gate / エージェントはそのバッチを**破棄**する。`batch_size` を大きくする場合は合わせて上げる |
 | `auth.login_max_failures` | 5 | 同じユーザー名 × 送信元 IP のログイン失敗がこの回数に達すると、一時的に拒否（429）。0 で無効 |
 | `auth.login_max_failures_per_ip` | 30 | 1 つの送信元 IP からの失敗（ユーザー名を問わない。パスワードスプレー対策）の上限。0 で無効 |
@@ -197,6 +197,7 @@ deception:
 | `gate.max_request_headers` | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431 を返す（0 で無効） |
 | `gate.forward_client_headers` | `[]` | 既定では除去する `X-Real-IP`・`Forwarded`・`CF-Connecting-IP`・`X-Original-URL` 等のうち、そのまま上流へ渡すもの（前段の信頼できるプロキシが付けるものだけ） |
 | `gate.protected_paths` | `[]` | 上流に実在するが配ってはいけないファイル（本物の `/.env`・`/.git/` など）。完全一致のパスか `*` で終わる接頭辞（`["/.env", "/.git/*"]`）。一致する要求とその表記ゆれに Gate 自身が 404 を返し（遮断・レート制限中の相手には他のパスと同じ 403 / 429）、上流へは転送しない。サーバーのポリシーとは無関係。全体に一致する `/`・`/*` は警告して無視（`TOKIWA_STRICT_CONFIG=1` なら起動拒否） |
+| `gate.cdn_no_store` | false | Gate の前に CDN を置くとき用。Gate 自身が `Cache-Control: no-store` を付ける応答（遮断の 403、deceive の 404、デコイ、上流障害の 502 など）に `CDN-Cache-Control: no-store` と `Surrogate-Control: no-store` も付ける（CDN の設定が `Cache-Control` を上書きする場合向け）。デコイ自身が `Cache-Control` を持つときは付けない。CDN が無いとこれらのヘッダが利用者に届き、Gate の応答だと見分ける手掛かりになるので既定は false |
 | `gate.tarpit_max_concurrent` / `gate.tarpit_max_per_client` | 256 / 8 | tarpit で同時に保持する要求の上限（全体 / 同じ IP）。超えた要求は 429。0 で無制限 |
 | `gate.trusted_proxies` | `[]` | `X-Forwarded-For` を読む接続元（前段 LB / CDN の IP・CIDR）。空は従来動作（全接続元を信頼）で警告 |
 | `gate.body_idle_timeout_seconds` / `gate.body_total_timeout_seconds` | 15 / 120 | リクエストボディの無通信 / 全体の上限。超えると 408。0 で無制限 |
@@ -210,7 +211,7 @@ deception:
 | `agent.interval_seconds` | 10 | ホストセンサーの収集間隔 |
 | `agent.nginx_json_logs` / `caddy_json_logs` / `suricata_eve_logs` / `zeek_log_dirs` | `[]` | 取り込むログ |
 | `agent.verify_tls` | true | サーバーの TLS 証明書を検証する |
-| `agent.send_cmdline` | true | プロセスのコマンドラインを送る（秘密は送信前に伏字）。false なら名前・実行ファイル・ユーザーだけ |
+| `agent.send_cmdline` | false | プロセスのコマンドラインを送る（秘密は送信前に伏字にするが、推測による）。既定では名前・実行ファイル・ユーザーだけ。同梱の検知器と Sigma ルールはコマンドラインを使わない。自作の Sigma ルール（`process.cmdline`）・コマンドライン中のハニートークンの照合・調査画面で使うなら true |
 | `agent.max_connections_per_cycle` | 1000 | 1 周期に送る新しい接続の上限（超過分は次の周期へ） |
 | `agent.log_timezone` | なし | オフセットの無いログ時刻のタイムゾーン（`Asia/Tokyo`・`+09:00`・`UTC`）。未設定は UTC とみなして警告 |
 | `agent.health_report_seconds` | 300 | 読めなかった行・時刻を報告する最短間隔（`agent.health` イベント） |

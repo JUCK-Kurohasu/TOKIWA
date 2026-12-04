@@ -96,6 +96,11 @@ GENERIC_404 = (
     b"<!DOCTYPE html>\n<html><head><title>404 Not Found</title></head>\n"
     b"<body><h1>Not Found</h1><p>The requested URL was not found on this server.</p></body></html>\n"
 )
+# gate.cdn_no_store (audit #211): next to the Gate's own Cache-Control: no-store, for CDNs that override it.
+CDN_NO_STORE_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"cdn-cache-control", b"no-store"),
+    (b"surrogate-control", b"no-store"),
+)
 _NO_INJECT_STATUS = frozenset({204, 206, 304})
 # Request body held in memory while a tarpitted request waits (watching for a disconnect reads the body too).
 TARPIT_BUFFER_BYTES = 64 * 1024
@@ -941,6 +946,8 @@ class Gate:
         # upstream hiccup) and serve it to everyone else (#148). A decoy's own Cache-Control wins.
         if not any(k == b"cache-control" for k, _ in extra_headers or ()):
             headers.append((b"cache-control", b"no-store"))
+            if self.settings.cdn_no_store:
+                headers.extend(CDN_NO_STORE_HEADERS)
         if extra_headers:
             headers.extend(extra_headers)
         send_body = b"" if ex.method == "HEAD" else body

@@ -139,7 +139,7 @@ docker run --rm --network <lab-net> -e TOKIWA_HEALTHCHECK_URL=none tokiwa:local 
   無いと Docker がディレクトリを作ってしまう。秘密は YAML ではなく環境変数で渡す方がよい。
 - **設定ミスは警告される**（監査 #161）: YAML の未知のキー、設定項目に当たらない `TOKIWA_*` 環境変数（`TOKIWA_LLM__PROVIDR`、
   `TOKIWA_LLM_PROVIDER` のような `_` 1 つ）、`TOKIWA_CONFIG` のファイルが無い・ディレクトリ — を起動時に `config:` で始まる
-  WARNING で出す（名前とパスのみ。値は出さない）。`TOKIWA_STRICT_CONFIG=1` で起動拒否にできる（既定は警告のみ）。
+  WARNING で出す（名前とパスのみ。値は出さない）。`TOKIWA_STRICT_CONFIG=1` で起動拒否にできる。`TOKIWA_ENV=prod`（イメージの既定）では設定ファイル自体の問題（YAML の未知キー・`TOKIWA_CONFIG` のファイルが無い・ディレクトリ）だけは既定で起動拒否（`TOKIWA_STRICT_CONFIG=0` で警告のみ。#206）。環境変数の問題は警告のまま（CI や Kubernetes の Service リンクが足す変数があるため）。
   `TOKIWA_CONFIG=`（空）は「YAML を読まない」の明示。起動ログには読み込んだ設定ファイル・`data_dir`・DB（パスワード伏字）・
   LLM プロバイダが INFO で 1 行出る。
 - 効いている値と出所は `docker compose -f deploy/compose.yaml exec tokiwa tokiwa config show`（`--changed` で既定から変わった項目、
@@ -343,7 +343,7 @@ PostgreSQL はホストに公開しない（compose ネットワーク内のみ�
   CSP を重ねると両方が適用される（厳しい方が勝つ）ので、通常は足さない。HSTS は TLS を終端するプロキシで付ける。
 - ボディ上限はアプリ側にもある（`server.max_body_bytes` 1 MiB / ingest は `server.max_ingest_body_bytes` 32 MiB、超過は 413）。
   プロキシの上限はこれ以上にする（小さいと ingest バッチがプロキシで 413 になり、センサーがそのバッチを破棄する）。
-- 本番では `TOKIWA_SERVER__EXPOSE_DOCS=false`（`/api/docs`・`/api/openapi.json` を無効化）を推奨。
+- `/api/docs`・`/api/openapi.json` は `TOKIWA_ENV=prod`（イメージの既定）では既定で無効（#232）。必要なら `TOKIWA_SERVER__EXPOSE_DOCS=true`。
 
 nginx:
 
