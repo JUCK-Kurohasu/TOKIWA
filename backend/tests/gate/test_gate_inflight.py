@@ -162,3 +162,43 @@ async def test_health_details_stay_private(make_gate: GateFactory) -> None:
         transport=httpx.ASGITransport(app=app, client=("8.8.8.8", 1)), base_url="http://x"
     ).get("/__tokiwa/health")
     assert public.json() == {"status": "ok"}  # nothing about in-flight requests for the internet
+
+
+async def test_the_announcement_is_not_counted_as_a_request_by_anything_downstream(
+    make_gate: GateFactory, settings: Any
+) -> None:
+    """It carries source + http (so the SOC can search it), so check that nothing treats it as a second request:
+    the AI session tracker only counts HTTP-kind events, and no detector that accepts CUSTOM events alerts on it
+    or feeds a request window (web.* rate counters)."""
+    from datetime import UTC, datetime
+
+    from tokiwa.aidetect.sessions import SessionTracker
+    from tokiwa.detect.context import DetectionContext
+    from tokiwa.detect.engine import DetectionEngine
+    from tokiwa.gate.inflight import progress_event
+
+    _app, gate = await make_gate()
+    ex = Exchange("GET", "http", "/slow-report", "id=7", [(b"host", b"shop.example")], CLIENT_IP, 40000)
+    ex.started_at = datetime(2026, 12, 4, 9, 0, 0, tzinfo=UTC)
+    event = progress_event(gate.builder, ex, 20.0, 1)
+    assert event.kind.value == "custom" and event.http is not None
+
+    tracker = SessionTracker()
+    tracker.observe_batch([event])
+    assert tracker._by_id == {}  # no session is opened by it, no request is counted
+    done = Exchange("GET", "http", "/slow-report", "id=7", [(b"host", b"shop.example")], CLIENT_IP, 40000)
+    done.started_at, done.status = ex.started_at, 200
+    final = gate.builder.build(done)[0]
+    (session,) = tracker.observe_batch([final])
+    assert session.request_count == 1
+    tracker.observe_batch([event])  # the announcement of the same request, same timestamp, same address
+    assert session.request_count == 1
+
+    detectors = DetectionEngine(settings).all_detectors()
+    ctx = DetectionContext(settings)
+    drafts = []
+    for det in detectors.values():
+        if det.accepts(event):
+            drafts += await det.process(event, ctx)
+    assert [d.rule_id for d in drafts] == []
+    assert not [k for k in ctx._windows if k[0].startswith("web.")]

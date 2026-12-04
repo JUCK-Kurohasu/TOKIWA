@@ -191,7 +191,8 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   （`normalize_path`、docs/deception.md）は大文字小文字を保つ。
   **overlong UTF-8**（ASCII 文字を長い形で綴ったもの。`%c0%af`=`/`、`%c0%ae`=`.`、`%c1%9c`=`\`、`%e0%80%af`、`%f0%80%80%af`、`%c0%80`=NUL。
   厳密な UTF-8 デコーダは拒否するが、古い一部のサーバーは解釈するとされる）は、**照合キーに反映する**（#213）。uvicorn は
-  `scope['path']` を作るとき `%c0%af` を U+FFFD 2 文字に置き換えて元のバイトを失うため、`scope['raw_path']`（送られたままのターゲット）から
+  `scope['path']` を `urllib.parse.unquote`（不正な UTF-8 は U+FFFD に置換）で作る（uvicorn 0.54 の `protocols/http/h11_impl.py` と `httptools_impl.py`
+  のコードで確認。他の版は未確認 TODO(verify)）ので `%c0%af` は U+FFFD 2 文字になって元のバイトを失い、`scope['raw_path']`（送られたままのターゲット）から
   再構成して、通常の照合に外れたときだけもう一度照合する（U+FFFD を含まない通常の要求は追加コストなし）。二重エンコード
   （`%25c0%25af`）は `scope['path']` に `%c0%af` のまま届くので、`match_key` の 2 回目のデコードの前に畳む。畳むのは ASCII（U+0000〜U+007F）の
   overlong 形だけで、正規の UTF-8（`%e3%81%82` など）・途中で切れた列・ASCII 以外の overlong は変えない。畳んだ結果が `%` になるもの

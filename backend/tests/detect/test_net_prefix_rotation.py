@@ -94,21 +94,13 @@ async def test_not_for_ipv4_and_not_for_addresses_spread_over_many_prefixes(
     assert await _run(det, DetectionContext(get_settings()), spread) == []
 
 
-async def test_severity_is_medium_when_the_count_is_four_times_the_threshold(
-    det: Detector, settings: Settings, make_http_event: Callable[..., Event]
+async def test_a_growing_burst_is_raised_from_low_to_medium_at_four_times_the_threshold(
+    det: Detector, ctx: DetectionContext, make_http_event: Callable[..., Event]
 ) -> None:
-    s = settings.model_copy(deep=True)
-    s.detection.prefix_rotation_min_addresses = 2
-    ctx = DetectionContext(s)
-    # a single event that finds 8 addresses already in the table crosses 4x at once
-    events = _v6(make_http_event, 8)
-    await IpPrefixEnricher().enrich(events)
-    s.detection.prefix_rotation_min_addresses = 100  # keep it quiet while the table fills
-    for e in events[:-1]:
-        await det.process(e, ctx)
-    s.detection.prefix_rotation_min_addresses = 2
-    out = await det.process(events[-1], ctx)
-    assert len(out) == 1 and out[0].severity == Severity.MEDIUM and out[0].confidence == 0.7
+    out = await _run(det, ctx, _v6(make_http_event, 100))
+    assert [a.severity for a in out] == [Severity.LOW, Severity.MEDIUM]  # at the 16th and at the 64th address
+    assert out[1].confidence == 0.7 and out[1].details["distinct_addresses"] == 64
+    assert out[0].fingerprint == out[1].fingerprint  # the engine raises the severity of the same alert row
 
 
 async def test_threshold_window_and_switch_come_from_the_settings(
@@ -126,17 +118,26 @@ async def test_threshold_window_and_switch_come_from_the_settings(
 async def test_a_prefix_sent_by_the_sensor_is_not_trusted(
     det: Detector, ctx: DetectionContext, make_http_event: Callable[..., Event]
 ) -> None:
-    """Without the enricher a forged ip_prefix must not decide the prefix: it is recomputed from the address."""
+    """The detector computes the prefix from the address; a forged ``ip_prefix`` (no enricher ran here) is ignored,
+    both to hide a rotating /64 behind another prefix and to frame somebody else's."""
     events = _v6(make_http_event, 20)
-    for e in events:
+    for i, e in enumerate(events):
         assert e.source
-        e.source.ip_prefix = "2001:db8:ffff::/64"
-    # (not enriched on purpose) -> only when the field is empty is it recomputed; the engine always enriches first
-    await IpPrefixEnricher().enrich(events)
+        e.source.ip_prefix = f"2001:db8:ffff:{i:x}::/64"  # a different forged prefix on every event
     out: list[AlertDraft] = []
     for e in events:
         out += await det.process(e, ctx)
-    assert out and out[0].entities["source_prefix"] == PREFIX
+    assert len(out) == 1 and out[0].entities["source_prefix"] == PREFIX
+    assert out[0].fingerprint == f"net.prefix_rotation|{PREFIX}"
+    # and the other way round: one forged prefix on addresses that are really in different /64s
+    ctx2 = DetectionContext(get_settings())
+    spread = [
+        make_http_event("/x", ip=f"2001:db8:abc:{i:x}::1", ts=T0 + timedelta(seconds=i)) for i in range(1, 40)
+    ]
+    for e in spread:
+        assert e.source
+        e.source.ip_prefix = PREFIX
+        assert await det.process(e, ctx2) == []
 
 
 async def test_memory_is_bounded(

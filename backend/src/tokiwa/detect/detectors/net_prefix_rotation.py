@@ -18,8 +18,9 @@ events of the most recent addresses as evidence; it never proposes anything itse
 such an actor, it turns the evidenced addresses of one campaign into **one proposal for the /64**, which respond never
 auto-approves (ADR-0008 C): the prefix can contain uninvolved hosts, so a person decides.
 
-The prefix is the server-assigned ``source.ip_prefix`` (:mod:`tokiwa.enrich.ip_prefix`); it is recomputed from the
-address when the enricher did not run, never read from a sender's value.
+The prefix is computed here from ``source.ip`` with the same function the server-side enricher
+(:mod:`tokiwa.enrich.ip_prefix`) uses for ``source.ip_prefix``; the stored field is never read, because a sender can
+put a value in it.
 
 State: in this process's memory (per worker), lost on restart: after one the window starts from scratch, so an actor
 is noticed one window later. Bounded: at most ``_MAX_PREFIXES`` /64s are tracked (least recently seen is dropped when
@@ -95,10 +96,12 @@ class PrefixRotationDetector(Detector):
         if not cfg.prefix_rotation_enabled:
             return []
         src = event.source
-        if src is None or not src.ip:
+        if src is None or not src.ip or ":" not in src.ip:  # IPv6 only (and nothing to parse for IPv4)
             return []
-        prefix = src.ip_prefix or campaign_prefix(src.ip, cfg.campaign_prefix_v4, cfg.campaign_prefix_v6)
-        if prefix is None or ":" not in prefix:  # IPv6 only
+        # Always from the address itself: ``source.ip_prefix`` is a field a sender can fill in, and although the
+        # enricher overwrites it, nothing here should depend on that having run.
+        prefix = campaign_prefix(src.ip, cfg.campaign_prefix_v4, cfg.campaign_prefix_v6)
+        if prefix is None or ":" not in prefix:  # an IPv4-mapped address comes back as its /24
             return []
         window = cfg.prefix_rotation_window_seconds
         table = ctx.state.setdefault(self.id, "table", _Table, ttl=_TABLE_TTL)
@@ -108,12 +111,14 @@ class PrefixRotationDetector(Detector):
         threshold = cfg.prefix_rotation_min_addresses
         if count < threshold:
             return []
-        # One alert per prefix per window (the engine would merge repeats anyway; this keeps the hot path cheap).
-        if ctx.state.get(self.id, f"alerted|{prefix}"):
+        # One alert per prefix per window and level (the engine would merge repeats anyway; this keeps the hot path
+        # cheap). A burst that keeps growing past 4x the threshold raises the same alert row from LOW to MEDIUM.
+        level = 2 if count >= 4 * threshold else 1
+        if (ctx.state.get(self.id, f"alerted|{prefix}") or 0) >= level:
             return []
-        ctx.state.set(self.id, f"alerted|{prefix}", True, ttl=window)
+        ctx.state.set(self.id, f"alerted|{prefix}", level, ttl=window)
         recent = list(state.seen.items())[-_EVIDENCE_MAX:]
-        severity = Severity.MEDIUM if count >= 4 * threshold else Severity.LOW
+        severity = Severity.MEDIUM if level == 2 else Severity.LOW
         return [
             self.draft(
                 event,

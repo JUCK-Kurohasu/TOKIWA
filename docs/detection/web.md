@@ -150,9 +150,9 @@ medium は LLM トリアージ（`triage.min_severity_for_llm` 既定 medium）�
 
 | id | 意図 | MITRE | 既定重大度 | 条件（既定値） |
 |---|---|---|---|---|
-| `net.prefix_rotation` | /64 を持つ IPv6 の主体が要求ごとにアドレスを替えて、アドレス単位の制限・遮断をすり抜ける（自動化ツールの兆候） | なし（TODO(verify): 対応する技術の選定） | low（しきい値の 4 倍で medium） | 同じ IPv6 /64 の **異なるアドレス** が 600 秒窓に ≥ 16 個 |
+| `net.prefix_rotation` | /64 を持つ IPv6 の主体が要求ごとにアドレスを替えて、アドレス単位の制限・遮断をすり抜ける（自動化ツールの兆候） | なし（TODO(verify): 対応する技術の選定） | low（しきい値の 4 倍に達すると同じアラートが medium に上がる） | 同じ IPv6 /64 の **異なるアドレス** が 600 秒窓に ≥ 16 個 |
 
-- 接頭辞はサーバー側の enricher（`tokiwa.enrich.ip_prefix`）が付ける `source.ip_prefix`（IPv4 は /24、IPv6 は /64。長さは
+- 接頭辞はサーバー側の enricher（`tokiwa.enrich.ip_prefix`）が付ける `source.ip_prefix`（検知器自身は保存された値を読まず、`source.ip` から同じ関数で計算する）（IPv4 は /24、IPv6 は /64。長さは
   `detection.campaign_prefix_v4/v6`）。**Gate や送信側が付けた値は破棄**する（ingest だけのトークンでも偽造できるため。#40 と同じ系統）。
   検知器は IPv6 だけを見る（IPv4 の /24 に多数のアドレスがあるのは NAT・共有レンジで普通）。
 - 1 つの端末は普通 1 個から数個のアドレス（固定 + 一時アドレス）しか使わない。それが 10 分に 16 個以上というのは、アドレスを
