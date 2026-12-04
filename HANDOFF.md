@@ -17,9 +17,9 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
 - **残り**: #16 の系統図（2026-12-04 04:11 UTC）と API の open 一覧が一致。97 件 = high 2 / medium 41 / low 53 / info 1
   （元 Issue 43 + 切り出し 54。親の #16・#152 は数えない）。元 Issue の工数は監査 JSONL の値（L: #38 #46 #50 #77 #81 #116、S: #58 #106 #112、
   他は M）。切り出しには工数の記載が無い（本文の「残作業の見積もり」は重大度）。
-- **判断だけで閉じられる（実装済み）**: #207（compose の上限を既定で付けるか。今は 0 = 上限なし）、#206（未知キーで起動失敗を本番既定に
-  するか。今は `TOKIWA_STRICT_CONFIG=1`）、#232（`server.expose_docs` の既定。今は true）、#208（`web.header_anomaly` 41〜64 行を low/medium）、
-  #211（deceive 応答の `Vary` / `CDN-Cache-Control`）、#215（`agent.send_cmdline` の既定。今は true）。
+- **判断だけで閉じられる 6 件 → 2026-12-04 にユーザーが決定**（このブランチで実装。詳細は下の「判断だけで閉じられる 6 件の決定」）:
+  #207 = A（上限は opt-in のまま閉じる）、#206 = D（`env=prod` では設定ファイルの問題だけ起動拒否）、#232 = C（`env=prod` で API ドキュメント非公開）、
+  #208 = A（41〜64 行は low のまま閉じる）、#211 = C（`gate.cdn_no_store` で opt-in）、#215 = B（`agent.send_cmdline` 既定 false）。
   判断 + 実装: #186（XFF の既定 + 提案への「XFF 由来」表示）、#223（リンクプレビューのトリップ + 検証済みクローラへの注入停止）、
   #236（監査ログの平文 IP + 削除対象の拡大）。
 - **ブロッカー・方針**: #139（Gate→サーバーの TLS 検証・ポリシー署名）→ #185 (1)・#190 の署名。実 LLM の予算 → #38 #60 #61 #136 #154 #194 #239。
@@ -106,8 +106,26 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   7. `detection.dedup_max_merge_seconds` → **既定 86400（1 日）**。済み（続くアラートは `details.continues_alert` で前のアラートを指す。
      1 日ごとの再通知の間引きは notify = P3 の範囲）。`web.fingerprint_split` は `none` のまま。
   実装は Sonnet High のサブエージェント 2 体（検知側 3・5・7 = ed09744、Gate 側 4・6 = f138172・1b72481）。統合後のチェックは下の「統合後のチェック」。
+- **判断だけで閉じられる 6 件の決定**（2026-12-04。#207・#208 は Issue を閉じた。残り 4 件はこのブランチで実装し `Refs`）:
+  - **#206 = D**: `env=prod`（Docker イメージの既定 `TOKIWA_ENV=prod`）では、設定ファイル自体の問題（YAML の未知キー、`TOKIWA_CONFIG` の
+    ファイルが無い・ディレクトリ・通常ファイルでない）だけ既定で起動拒否（`config.strict_config_mode` = `file`）。`TOKIWA_STRICT_CONFIG=0` で警告のみ、
+    `=1` は従来どおり全部拒否。`TOKIWA_*` 環境変数の問題は警告のまま（この PR の CI で CI 専用変数が引っかかった実例があり、Kubernetes の
+    Service リンクも `TOKIWA_SERVICE_HOST` 等を足すため。k8s は未検証）。Gate の平文 http・`protected_paths` の全体一致などの他の strict 判定は
+    従来どおり `=1` のときだけ。イメージは空の `/etc/tokiwa/tokiwa.yaml` を同梱するので、既定の起動は止まらない。
+  - **#232 = C**: `server.expose_docs` の既定を `None`（自動）にし、`Settings.api_docs_exposed()` で解決（`env=prod` なら false、それ以外 true、
+    明示値が優先）。ローカル開発（既定 `env=dev`）の `/api/docs` はそのまま。**注意**: ラボも同じイメージ（`env=prod`）なので、ラボでも
+    `/api/docs` は既定で非公開（必要なら `TOKIWA_SERVER__EXPOSE_DOCS=true`）。
+  - **#211 = C**: `gate.cdn_no_store`（既定 false）。Gate が自分で `Cache-Control: no-store` を付ける応答に `CDN-Cache-Control: no-store` と
+    `Surrogate-Control: no-store` も付ける（デコイ自身の `Cache-Control` があるときは付けない。上流の応答には付けない）。**判断時の候補に
+    あった `Vary: *` は入れていない**: リバースプロキシが自分の応答に `*` を生成してよいかを RFC で確かめようとしたが、この環境から
+    rfc-editor.org・ietf.org に出られず未確認（`TODO(verify)`）。どの CDN がどのヘッダに従うかも未確認。
+  - **#215 = B**: `agent.send_cmdline` の既定を false（`HostSensor` の引数の既定も false）。同梱の検知器と Sigma ルール 25 本は cmdline を読まない
+    ことをコードで確認済み（読むのは自作の Sigma ルール・デコイ照合・調査画面）。既存環境はアップデートで cmdline が来なくなる（リリースノート要）。
+    要テスト（未確認）: 伏字処理がパスワード型のハニートークンも隠すなら、デコイ照合は cmdline でもともと効いていない可能性。
+  - HANDOFF の旧記述の訂正: 判断の材料として「`TOKIWA_ENV` を読むコードは無い」と伝えたのは誤り。`Settings.env`（dev / prod / test）として
+    読まれていた（表示だけで挙動は変えていなかった）。今回の #206・#232 が、この値で挙動を変える最初の箇所。
 - **次の一手**: (a) ~~Wiki の翻訳~~（済み）。(b) ~~PR JUCK-Kurohasu/TOKIWA#243 の CI~~（全緑）→ ユーザーのレビュー・マージ。
-  (c) P1・P2 の判断 7 件は決定済み（上）。残りは冒頭の「判断だけで閉じられる」6 件 → P3・P4・P5 と方針 ADR（P7・P9・P10・P12）を振る。
+  (c) P1・P2 の判断 7 件と「判断だけで閉じられる」6 件は決定・実装済み（上）。次は P3・P4・P5 と方針 ADR（P7・P9・P10・P12）を振る。
   任意: Wiki の es で「cabeceras」/「encabezados」が混在（翻訳前からの揺れ）。
 
 ## 簡単な Issue の片付け（2026-12-03、ブランチ `claude/nifty-hypatia-w9l629`、PR JUCK-Kurohasu/TOKIWA#242 は 2026-12-04 に main へマージ済み）— #111 #82 #207 #113 #214 #229 #232 #206
@@ -145,6 +163,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
 - **やらなかった（理由）**: #202（Gate を通らない経路の注記。API・UI・イベント集計にまたがる）、#227、#103 / #230、#186 / #190、
   判断待ちの #208 / #211 / #215。
 - **要判断事項**: (1) #207 の上限を既定で付けるか（今は opt-in）。(2) #232 `server.expose_docs` の既定値。(3) #206 の strict 既定化。
+  → 2026-12-04 に決定（先頭の節の「判断だけで閉じられる 6 件の決定」）。
   (4) tests/core の CLI テストを PostgreSQL でも回すか（`db` フィクスチャ化が必要。8 件が DB を消さない前提）。
 - **Issue の扱い**: PR で閉じるのは #111 #82 #113 #214 #229。#207・#206・#232 は実装済みだが要判断が残るので開けたまま（コメント済み）、
   #189 は (5) だけ実装（(4) のエージェント側の二分割が残る）。
