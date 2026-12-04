@@ -115,6 +115,6 @@ export ANTHROPIC_API_KEY=sk-ant-...          # 或 TOKIWA_LLM__ANTHROPIC_API_KEY
 | `sensitive_headers` | `authorization`, `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`, `x-csrf-token` | 值会被整体遮盖的请求头 |
 | `mask_emails` | true | 电子邮件地址 |
 | `mask_ips` | false | IP 地址（分析需要，因此默认不遮盖） |
-| `max_field_chars` | 2,048 | 单个字段的最大字符数 |
+| `max_field_chars` | 2,048 | 单个字段的最大字符数（决定传给 LLM 的提示的大小，也就是费用）。Gate 保存的路径、查询、请求头的长度由 `gate.capture_field_chars` / `gate.capture_tail_chars` 另行决定 |
 
 该设置也用于 Gate 和 Agent 在发送前进行的脱敏。

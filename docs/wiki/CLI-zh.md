@@ -138,7 +138,9 @@ tokiwa gate run --upstream http://127.0.0.1:3000 [--listen 0.0.0.0:8080] [--serv
 | `--policy-refresh` | 5 | 策略拉取间隔（秒） |
 | `--batch-size` / `--flush-interval` | 100 / 1.0 | 发送的批次 |
 | `--upstream-timeout` | 30 | 上游的读写超时（秒） |
-| `--max-queue` | 10000 | 待发送队列的上限（超出时从最旧的开始丢弃） |
+| `--max-queue` | 10000 | 内存中待发送队列的上限。超过一半就转存到磁盘，超过上限时从最旧的开始丢弃 |
+| `--spool-max-mb` / `--spool-dir` | 256 / `<data_dir>/gate-spool-<sensor-id>` | 待发送队列转存到磁盘的上限（MiB；0 表示仅用内存）和存放位置 |
+| `--inflight-report-seconds` | 15 | 响应迟迟没有结束的请求，在结束之前只通报 1 次所需经过的秒数（0 表示关闭） |
 | `--preserve-host` / `--rewrite-host` | preserve | Host 请求头是原样发送，还是改写为上游的值 |
 | `--access-log` | off | uvicorn 的访问日志 |
 | `--log-level` | 配置值 | 日志级别 |

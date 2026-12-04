@@ -165,6 +165,8 @@ There are two things to keep: the **DB** and the **signing key `secret.key`** (b
 logged-in sessions become invalid (API tokens are not affected, because they are stored as hashes in the DB).
 Also keep the deception key ring `deception.key` (also in `/data`). If you lose it, the fake credentials and canary values inside decoys change, and values that an attacker already took are no longer detected ([Deception](Deception-en)).
 
+Also keep the Gate policy signing key `gate-policy-signing.key` (also in `/data`; it is created on the first policy delivery). If you lose it, a Gate that has pinned the public key refuses the server until you give it the new public key ([Connecting sensors](Sensors-en), "Policy signing").
+
 SQLite runs in WAL mode, so do not copy the files directly while it is running; use the online backup API instead.
 
 ```bash
@@ -174,6 +176,7 @@ mkdir -p backups
 $C cp tokiwa:/data/backup.db  "backups/tokiwa-$(date +%F).db"
 $C cp tokiwa:/data/secret.key "backups/secret-$(date +%F).key"
 $C cp tokiwa:/data/deception.key "backups/deception-$(date +%F).key"
+$C cp tokiwa:/data/gate-policy-signing.key "backups/gate-policy-signing-$(date +%F).key"
 $C exec -T tokiwa rm /data/backup.db
 ```
 
@@ -184,11 +187,12 @@ $C stop tokiwa
 $C cp backups/tokiwa-YYYY-MM-DD.db  tokiwa:/data/tokiwa.db
 $C cp backups/secret-YYYY-MM-DD.key tokiwa:/data/secret.key
 $C cp backups/deception-YYYY-MM-DD.key tokiwa:/data/deception.key
+$C cp backups/gate-policy-signing-YYYY-MM-DD.key tokiwa:/data/gate-policy-signing.key
 $C run --rm --entrypoint sh tokiwa -c 'rm -f /data/tokiwa.db-wal /data/tokiwa.db-shm'
 $C start tokiwa
 ```
 
-For PostgreSQL, use `pg_dump -Fc` / `pg_restore`, and save `secret.key` and `deception.key` separately.
+For PostgreSQL, use `pg_dump -Fc` / `pg_restore`, and save `secret.key`, `deception.key` and `gate-policy-signing.key` separately.
 
 ## Upgrading
 
