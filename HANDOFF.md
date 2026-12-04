@@ -79,13 +79,13 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
     `server_url` が非 loopback の `http://` なら起動時に警告（`TOKIWA_STRICT_CONFIG=1` で拒否）。ポリシーは常に署名され（鍵 `data_dir/gate-policy-signing.key`）、
     Gate が公開鍵をピン留めしていなければ従来どおり受け入れて health に `unverified`。挿入 HTML・デコイは Gate が許可リストで検査し、自作の
     `content_template` の HTML（`<style>`・`id`/`class` 等）は拒否されることがある。
-  - Gate（#190・#139 (5)）: サーバーが確認したポリシーが `gate.server_degraded_after_minutes`（既定 5、0 で無効）の間無いと health が `degraded`
+  - Gate（#190・#139 (5)）: サーバーが確認したポリシーが `gate.server_degraded_after_minutes`（既定 2 = 判断 6 で 5 から変更、0 で無効）の間無いと health が `degraded`
     （HTTP 200 のまま。理由を見せるのは loopback / private の相手だけ）。サーバーが戻ると停止時間を `gate.health` で報告（60 秒未満は報告しない）。
     古いポリシー（巻き戻し）・ブロック 5 件以上が 1 割以下に減る・デコイ全消去を報告する（**拒否はしない**: サーバーの時計の修正で Gate が固まらないように）。
     サーバー側の検知器 `sensor.gate_policy_health` がアラートにする（送信元 IP なし = 提案は出ない。gate スコープの無いトークンからの報告は無視）。
-  - 検知: `net.prefix_rotation`（IPv6 の同じ /64 内でアドレス急増。既定 600 秒に 16 アドレスで LOW、4 倍で MEDIUM。未調整）と #50 の検知器 10 個が既定で有効。
+  - 検知: `net.prefix_rotation`（IPv6 の同じ /64 内でアドレス急増。600 秒に 16 アドレスで LOW、4 倍で MEDIUM。未調整のため**既定は観測モード = 全部 info**、判断 3）と #50 の検知器 10 個が既定で有効。
     Web 検知は長い値の末尾も検査する。`Endpoint.ip_prefix`（任意フィールド）をサーバーの enrich が付ける。
-    `detection.dedup_max_merge_seconds`（既定 0 = 従来どおり無期限にまとめる）と `detection.web.fingerprint_split`（既定 `none`）を追加（#198）。
+    `detection.dedup_max_merge_seconds`（既定 86400 = 1 日、判断 7。0 で従来どおり無期限にまとめる）と `detection.web.fingerprint_split`（既定 `none`）を追加（#198）。
   - 依存の追加: `cryptography`（ポリシー署名。要判断）。
 - **P1・P2 由来の判断（2026-12-04 にユーザーが決定）**:
   1. `cryptography` の追加 → **採用**（Ed25519 のまま）。耐量子署名（ML-DSA-65 とのハイブリッド）と TLS のハイブリッド鍵交換の確認は
