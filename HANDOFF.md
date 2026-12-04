@@ -70,7 +70,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   BOLA 修正の前後とも **tolerances: ok**、主要指標も同じ（攻撃セッション medium 以上 203/203、良性 FPR 0/50）。
   **CI の赤 2 件を修正**（d9fa50b の push で判明）: gitleaks（全履歴）がテストの 2 件（ダミーの `api_key` 値・テスト用鍵属性の型注釈）を検出 →
   `.gitleaksignore` に指紋を追加（CI と同じ v8.30.1 をローカルに入れて全履歴 0 件を確認）。PostgreSQL ジョブは strict 設定のテストが CI 専用の
-  `TOKIWA_TEST_DATABASE_URL` を未知キーとして拒否 → テスト内で外した。37f82cd 以降のコミットの PostgreSQL での結果は、この push の CI 待ち。
+  `TOKIWA_TEST_DATABASE_URL` を未知キーとして拒否 → テスト内で外した。**PR の CI は全ジョブ緑**（4ce6f88: PostgreSQL・gitleaks 全履歴・eval tolerances・docker を含む）。マージ可能（衝突なし）。
   **Wiki は 4 言語とも更新済み**（`-en` / `-zh` / `-es` は Sonnet High のサブエージェント 1 体が日本語版の差分を同じ位置に反映。97df07b。
   `check_wiki.py` OK。訳語は各ページの既存の訳に合わせた: es は Configuration が「cabeceras」、Sensors / Data-Handling が「encabezados」のまま）。
 - **既定動作の変更**:
@@ -91,7 +91,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   (4) #213 は上流タイプ別の設定にせず全プロファイルの和集合で照合（デコイは実在しないパスなので余分な一致は無害、という判断）。
   (5) `web.bola` の資格情報なし = low（info にすればインシデントも開かない。今は「見えるが提案しない」を選んだ）。解析用 Cookie だけでも資格情報とみなす。
   (6) `gate.server_degraded_after_minutes` = 5 と、巻き戻し・全消去を拒否せず報告に留める方針。(7) #198 の 2 設定の既定（0 / none = 従来どおり）。
-- **次の一手**: (a) ~~Wiki の翻訳~~（済み）。(b) PR JUCK-Kurohasu/TOKIWA#243 の CI（PostgreSQL 含む）を緑にしてレビューへ。
+- **次の一手**: (a) ~~Wiki の翻訳~~（済み）。(b) ~~PR JUCK-Kurohasu/TOKIWA#243 の CI~~（全緑）→ ユーザーのレビュー・マージ。
   (c) ユーザーの判断（上の 6 件 + P1・P2 の要判断 7 件）→ P3・P4・P5 と方針 ADR（P7・P9・P10・P12）を振る。
   任意: Wiki の es で「cabeceras」/「encabezados」が混在（翻訳前からの揺れ）。
 
