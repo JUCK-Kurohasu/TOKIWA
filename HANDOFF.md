@@ -4,7 +4,8 @@
 > 秘密情報・社内情報は書かない。
 
 最終更新: 2026-12-04（監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理・PR JUCK-Kurohasu/TOKIWA#241・「簡単な Issue の片付け」PR JUCK-Kurohasu/TOKIWA#242 は
-すべて main にマージ済み（#242 は 2026-12-04 04:11 UTC、main = `e08e19e`）。いまはブランチ `claude/optimistic-lovelace-v7xlvq` で監査の残りの P1（Gate）・P2（Web 検知）を実装中（下の最初の節））
+すべて main にマージ済み（#242 は 2026-12-04 04:11 UTC、main = `e08e19e`）。ブランチ `claude/optimistic-lovelace-v7xlvq`（ドラフト PR JUCK-Kurohasu/TOKIWA#243）で
+監査の残りの P1（Gate）・P2（Web 検知）を実装済み。残りは Wiki 翻訳と CI（下の最初の節））
 状態: **第 1 波はすべて main にマージ済み**。GitHub Actions の CI 全ジョブ緑（#242 の head で確認）。
 **第 2 波の仕様**（`docs/tasks/wave2-*.md`）は一部が古い（Alembic は #162 で導入済み、retention は #80、web_spray は #75、scoring-tuning は
 下の P7、live-llm-eval は実 LLM 群と重なる）。第 2 波を別の山として扱わず、**監査の残りを下の作業パッケージで進める**。§0 は経緯として残す。
@@ -44,31 +45,51 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
 
 - **P1・P2 の進め方（このセッション）**: 統合担当（メイン）が worktree のサブエージェント（Sonnet、effort high。ユーザー指定で token 節約）
   にレーン分けして実装させ、統合・全チェック・push・ドラフト PR（JUCK-Kurohasu/TOKIWA#243）まで行う。
-- **レーンと状態（2026-12-04 05:50 UTC）**: 4 レーン中 3 レーンが **Sonnet の 5 時間上限（09:10 UTC リセット）で途中停止**。コミット済みの分だけを
-  メインのブランチにマージ済み。未コミットの作業は各 worktree（`.claude/worktrees/agent-<id>`、git 管理外）に残っている。09:15 UTC に同じエージェントを
-  再開する予約あり（新しいエージェントは起動しない）。**別セッションで引き継ぐ場合、worktree はこのコンテナにしか無い**ので、未コミット分はやり直しになる。
+- **レーンと状態（2026-12-04 06:10 UTC）**: **P1・P2 の実装はすべてブランチにマージ済み**。4 レーン中 3 レーンが Sonnet の 5 時間上限で途中停止したため、
+  コミット済みの分をマージし、worktree に残った未コミットの作業はメインが仕上げてコミットした（37f82cd = #190・#139 (5)、8905ef6 = #198）。
+  P2-A は最終報告が届かなかったので、良性コーパス（`docs/audit/2026-11/repro/L16/pass2`）の再生をメインで行い、見つかった `web.bola` の誤検知を直した（下）。
 
   | レーン | マージ済み | 残り |
   |---|---|---|
-  | P1-A #139 #190 | #139 (1) CA・verify・クライアント証明書、(2) 平文 http の警告（strict で拒否）、(3) Ed25519 のポリシー署名、(4) 挿入 HTML・デコイの許可リスト | #139 (5) 巻き戻し・全消去の検知、#190（worktree に未コミット） |
-  | P1-B #213 #191 #193 #201 | 全部（レーン完了） | #201 の相関・トリアージが `source.ip_prefix` を使う部分（担当外） |
-  | P2-A #50 | 検知器 10 個（nosql_injection・proto_pollution・mass_assignment・graphql_abuse・open_redirect・crlf_injection・host_header_poisoning・dangerous_upload・bola・jwt_header） | 良性コーパス L16/pass2 での 0 件確認・最終報告（レーン側の確認が未報告） |
-  | P2-B #212 #185 #198 | #212 先頭 + 末尾の検査、#185 Gate の捕捉を検査範囲に揃え末尾も捕捉（LLM の上限とは別の設定） | #198（worktree に未コミット） |
+  | P1-A #139 #190 | #139 (1) CA・verify・クライアント証明書、(2) 平文 http の警告（strict で拒否）、(3) Ed25519 のポリシー署名、(4) 挿入 HTML・デコイの許可リスト、(5) 巻き戻し・全消去の報告。#190 health の `degraded` と停止時間の報告 | なし |
+  | P1-B #213 #191 #193 #201 | 全部 | #201 の相関・トリアージが `source.ip_prefix` を使う部分（担当外。P7 で扱う） |
+  | P2-A #50 | 検知器 10 個（nosql_injection・proto_pollution・mass_assignment・graphql_abuse・open_redirect・crlf_injection・host_header_poisoning・dangerous_upload・bola・jwt_header）+ `web.bola` の資格情報による上限 | しきい値の実測（全検知器 `TODO(verify)`。評価データに API 攻撃の場面が無い） |
+  | P2-B #212 #185 #198 | 全部 | なし |
 
-- **統合後のチェック（マージ後の head）**: backend 2737 passed / 0 failed、ruff・format 緑、mypy は既知の 4 件のみ、server-env の生成ブロックは同期済み。
-  eval の tolerances と PostgreSQL は CI で確認する（PR を参照）。Wiki は日本語版だけ更新済み（`-en` / `-zh` / `-es` は全レーンの完了後に 1 体でまとめて揃える）。
-- **既定動作の変更（マージ済みの分）**:
+- **良性コーパス L16/pass2 の再生（6,855 イベント、mock LLM）**: 修正前は googlebot のクロール（Cookie なしで `/products/1..59`、41 以上は 404）が
+  `web.bola` **high** → インシデント → **rate_limit 提案**になっていた。BOLA は「ログインした利用者が他人のオブジェクトを読む」認可の欠陥なので、
+  資格情報ヘッダ（`Authorization` / `Proxy-Authorization` / `Cookie` / `X-Api-Key` / `X-Auth-Token`。値は伏字でも名前は残る）で上限を決めた:
+  ありなら従来どおり、**Gate で無しなら low（`bola.unauthenticated`、high にならない）**、ヘッダを記録しないアクセスログ由来は最大 medium。
+  修正後は googlebot が low 2 件・提案なし（提案 5 → 4。残る 4 件は `text_user` と `internal_authorised_scan` で、監査時から既知の形）。
+  low でも新しいインシデントは開く（`correlate.service.NEW_INCIDENT_MIN_SEVERITY = LOW`、共有モジュールなので触っていない）。
+  `text_user` の `web.nosql_injection` low 1 件は正規の Mongo フィルタ API（`$in` / `$gt`）で、設計どおりの low（演算子だけでは low）。
+- **統合後のチェック（このブランチの head）**: backend 全テスト **2761 passed / 0 failed**（SQLite）、ruff・format 緑、mypy は既知の 4 件のみ、
+  server-env の生成ブロックは同期済み、`scripts/check_wiki.py` OK。CI 評価（`sim generate --profile ci --seed 7` → `eval run` → `check-tolerances`）は
+  BOLA 修正の前後とも **tolerances: ok**、主要指標も同じ（攻撃セッション medium 以上 203/203、良性 FPR 0/50）。
+  **CI の赤 2 件を修正**（d9fa50b の push で判明）: gitleaks（全履歴）がテストの 2 件（ダミーの `api_key` 値・テスト用鍵属性の型注釈）を検出 →
+  `.gitleaksignore` に指紋を追加（CI と同じ v8.30.1 をローカルに入れて全履歴 0 件を確認）。PostgreSQL ジョブは strict 設定のテストが CI 専用の
+  `TOKIWA_TEST_DATABASE_URL` を未知キーとして拒否 → テスト内で外した。PostgreSQL の残りは CI で確認する。
+  **Wiki は日本語版だけ更新済み**（`-en` / `-zh` / `-es` は未反映。差分は約 30 KB、大半が Sensors。`check_wiki.py` は構造しか見ないので通る）。
+- **既定動作の変更**:
   - Gate: overlong UTF-8（`%c0%af` 等）でもデコイに当たる。処理中リクエストを health に出し、15 秒（`gate.inflight_report_seconds`）を超えたものは完了前に
     `gate.health` で 1 回だけ知らせる（毎分 30 件まで）。**送信待ちのディスク退避が既定で有効**（`<data_dir>/gate-spool-<sensor_id>`、600、上限 256 MiB）。
     `server_url` が非 loopback の `http://` なら起動時に警告（`TOKIWA_STRICT_CONFIG=1` で拒否）。ポリシーは常に署名され（鍵 `data_dir/gate-policy-signing.key`）、
     Gate が公開鍵をピン留めしていなければ従来どおり受け入れて health に `unverified`。挿入 HTML・デコイは Gate が許可リストで検査し、自作の
     `content_template` の HTML（`<style>`・`id`/`class` 等）は拒否されることがある。
+  - Gate（#190・#139 (5)）: サーバーが確認したポリシーが `gate.server_degraded_after_minutes`（既定 5、0 で無効）の間無いと health が `degraded`
+    （HTTP 200 のまま。理由を見せるのは loopback / private の相手だけ）。サーバーが戻ると停止時間を `gate.health` で報告（60 秒未満は報告しない）。
+    古いポリシー（巻き戻し）・ブロック 5 件以上が 1 割以下に減る・デコイ全消去を報告する（**拒否はしない**: サーバーの時計の修正で Gate が固まらないように）。
+    サーバー側の検知器 `sensor.gate_policy_health` がアラートにする（送信元 IP なし = 提案は出ない。gate スコープの無いトークンからの報告は無視）。
   - 検知: `net.prefix_rotation`（IPv6 の同じ /64 内でアドレス急増。既定 600 秒に 16 アドレスで LOW、4 倍で MEDIUM。未調整）と #50 の検知器 10 個が既定で有効。
     Web 検知は長い値の末尾も検査する。`Endpoint.ip_prefix`（任意フィールド）をサーバーの enrich が付ける。
+    `detection.dedup_max_merge_seconds`（既定 0 = 従来どおり無期限にまとめる）と `detection.web.fingerprint_split`（既定 `none`）を追加（#198）。
   - 依存の追加: `cryptography`（ポリシー署名。要判断）。
 - **要判断（P1・P2 由来）**: (1) `cryptography` の追加。(2) ディスク退避を既定で有効・256 MiB にするか。(3) `net.prefix_rotation` の閾値（実測なし）。
   (4) #213 は上流タイプ別の設定にせず全プロファイルの和集合で照合（デコイは実在しないパスなので余分な一致は無害、という判断）。
-- **次の一手**: 09:15 UTC 以降に 3 レーンを再開 → 完了ごとにマージ・チェック・push → Wiki の翻訳 → HANDOFF 更新。その後、ユーザーの判断（上の 6 件 + P1・P2 の要判断）
+  (5) `web.bola` の資格情報なし = low（info にすればインシデントも開かない。今は「見えるが提案しない」を選んだ）。解析用 Cookie だけでも資格情報とみなす。
+  (6) `gate.server_degraded_after_minutes` = 5 と、巻き戻し・全消去を拒否せず報告に留める方針。(7) #198 の 2 設定の既定（0 / none = 従来どおり）。
+- **次の一手**: (a) Wiki の `-en` / `-zh` / `-es` を日本語版に揃える（Sonnet High 1 体で可。差分は `git diff e08e19e -- docs/wiki/*.md` の日本語ページ 6 枚）。
+  (b) PR JUCK-Kurohasu/TOKIWA#243 の CI（PostgreSQL 含む）を緑にしてレビューへ。(c) ユーザーの判断（上の 6 件 + P1・P2 の要判断）
   → P3・P4・P5 と方針 ADR（P7・P9・P10・P12）を振る。
 
 ## 簡単な Issue の片付け（2026-12-03、ブランチ `claude/nifty-hypatia-w9l629`、PR JUCK-Kurohasu/TOKIWA#242 は 2026-12-04 に main へマージ済み）— #111 #82 #207 #113 #214 #229 #232 #206
