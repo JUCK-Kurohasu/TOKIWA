@@ -411,6 +411,16 @@ class GateSettings(BaseModel):
     listen_port: int = 8080
     upstream: str = "http://127.0.0.1:3000"
     server_url: str = "http://127.0.0.1:8788"
+    # TLS towards the TOKIWA server (audit #139). The Gate's client does not read SSL_CERT_FILE / HTTPS_PROXY (it is
+    # built with trust_env=False on purpose), so a private CA has to be named here. server_ca_file: PEM bundle that
+    # is trusted *instead of* the public CA list (like curl --cacert): a certificate from any other CA is refused.
+    # verify_tls=false switches certificate checking off altogether (same name and meaning as agent.verify_tls);
+    # the Gate then talks to whoever answers - lab use only. server_client_cert / server_client_key: client
+    # certificate (+ key; may be one PEM file) for a server or reverse proxy that requires mutual TLS.
+    verify_tls: bool = True
+    server_ca_file: Path | None = None
+    server_client_cert: Path | None = None
+    server_client_key: Path | None = None
     ingest_token: SecretStr | None = None
     # File holding the token (preferred). Re-read when it changes and after a 401, so a rotated token is
     # picked up without restarting the gate. Takes precedence over ingest_token when readable.

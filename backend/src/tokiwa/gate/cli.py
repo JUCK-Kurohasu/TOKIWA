@@ -13,7 +13,7 @@ from pathlib import Path
 import typer
 from pydantic import SecretStr
 
-from tokiwa.config import GateSettings, get_settings
+from tokiwa.config import ConfigError, GateSettings, get_settings
 
 app = typer.Typer(help="TOKIWA Gate: reverse-proxy sensor / enforcer", no_args_is_help=True)
 
@@ -45,6 +45,10 @@ def resolve_settings(
     server: str | None = None,
     token: str | None = None,
     token_file: Path | None = None,
+    verify_tls: bool | None = None,
+    server_ca_file: Path | None = None,
+    server_client_cert: Path | None = None,
+    server_client_key: Path | None = None,
     sensor_id: str | None = None,
     capture_body_bytes: int | None = None,
     trust_forwarded_for: bool | None = None,
@@ -66,6 +70,14 @@ def resolve_settings(
     if token:
         update["ingest_token"] = SecretStr(token)
         update["token_file"] = None  # an explicit --token wins and is not reloaded
+    if verify_tls is not None:
+        update["verify_tls"] = verify_tls
+    if server_ca_file is not None:
+        update["server_ca_file"] = server_ca_file
+    if server_client_cert is not None:
+        update["server_client_cert"] = server_client_cert
+    if server_client_key is not None:
+        update["server_client_key"] = server_client_key
     if sensor_id:
         update["sensor_id"] = sensor_id
     if capture_body_bytes is not None:
@@ -89,6 +101,20 @@ def run(
     token: str | None = typer.Option(None, help="API token (scopes ingest+gate). Prefer --token-file / env"),
     token_file: Path | None = typer.Option(
         None, help="File containing the API token; re-read when it changes (rotation without restart)"
+    ),
+    verify_tls: bool | None = typer.Option(
+        None,
+        "--verify-tls/--no-verify-tls",
+        help="Check the TOKIWA server's TLS certificate (default on; --no-verify-tls is for the lab only)",
+    ),
+    server_ca_file: Path | None = typer.Option(
+        None, help="PEM CA bundle that signs the server's certificate (trusted instead of the public CA list)"
+    ),
+    server_client_cert: Path | None = typer.Option(
+        None, help="Client certificate (PEM) when the server / its proxy requires mutual TLS"
+    ),
+    server_client_key: Path | None = typer.Option(
+        None, help="Private key for --server-client-cert (omit when the key is in the same PEM file)"
     ),
     sensor_id: str | None = typer.Option(None, help="Sensor id recorded on events (default gate-1)"),
     capture_body_bytes: int | None = typer.Option(None, help="Request body prefix to capture (bytes)"),
@@ -136,6 +162,10 @@ def run(
         server=server,
         token=token,
         token_file=token_file,
+        verify_tls=verify_tls,
+        server_ca_file=server_ca_file,
+        server_client_cert=server_client_cert,
+        server_client_key=server_client_key,
         sensor_id=sensor_id,
         capture_body_bytes=capture_body_bytes,
         trust_forwarded_for=trust_forwarded_for,
@@ -144,7 +174,12 @@ def run(
         flush_interval=flush_interval,
     )
     options = GateOptions(upstream_timeout=upstream_timeout, max_queue=max_queue, preserve_host=preserve_host)
-    asgi_app = create_gate_app(gate_settings, options=options, redaction=s.llm.redaction)
+    try:
+        asgi_app = create_gate_app(gate_settings, options=options, redaction=s.llm.redaction)
+    except ConfigError as exc:
+        # A refused configuration (unusable TLS files, TOKIWA_STRICT_CONFIG=1 findings): the reason, not a traceback.
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
     typer.echo(
         f"TOKIWA Gate {gate_settings.sensor_id}: http://{gate_settings.listen_host}:{gate_settings.listen_port}"
         f" -> {gate_settings.upstream} (server {gate_settings.server_url})"

@@ -26,7 +26,10 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 |---|---|---|---|
 | upstream | `--upstream` | http://127.0.0.1:3000 | パス接頭辞可（`http://app/base`） |
 | listen_host / listen_port | `--listen host:port` | 0.0.0.0:8080 | `[::]:8080`, `:8080` 可 |
-| server_url | `--server` | http://127.0.0.1:8788 | |
+| server_url | `--server` | http://127.0.0.1:8788 | TOKIWA サーバー。`https://` なら下の TLS 設定が効く |
+| server_ca_file | `--server-ca-file` | なし | サーバー証明書を発行した CA の PEM。**公開 CA の一覧の代わりに**これだけを信頼する（curl `--cacert` と同じ）。Gate は `trust_env=False` で `SSL_CERT_FILE` を読まないので、社内 CA・自己署名はここで指定する（監査 #139）。ファイルが無い・読めないと起動を拒否する（黙って公開 CA に戻らない） |
+| verify_tls | `--verify-tls/--no-verify-tls` | true | サーバー証明書を検証する（`agent.verify_tls` と同名・同義）。false は誰でもサーバーになりすませるので検証用だけ。起動時に警告 |
+| server_client_cert / server_client_key | `--server-client-cert` / `--server-client-key` | なし | サーバー（または前段のプロキシ）が相互 TLS を要求するときのクライアント証明書。鍵が同じ PEM にあれば `key` は省略可 |
 | token_file | `--token-file` | なし | 変更（mtime/サイズ/inode）時と 401 受信時に読み直す。空・読めないときは直前のトークンを維持 |
 | ingest_token | `--token-file` / env（`--token` は非推奨） | なし | scope `ingest` と `gate` が必要（`token create` の既定は `ingest` のみなので `--scope gate` を明示）。`--token` は引数が `ps`・`docker inspect` に見えるので起動時に警告する（監査 #143、docs/deploy.md §4） |
 | sensor_id | `--sensor-id` | gate-1 | イベントの `sensor_id` |

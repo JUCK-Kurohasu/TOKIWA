@@ -171,6 +171,8 @@ deception:
 | `gate.upstream` | `http://127.0.0.1:3000` | 転送先 |
 | `gate.listen_host` / `gate.listen_port` | `0.0.0.0` / 8080 | 待ち受け |
 | `gate.server_url` | `http://127.0.0.1:8788` | TOKIWA サーバー |
+| `gate.server_ca_file` / `gate.verify_tls` | なし / true | サーバー証明書を発行した CA の PEM（公開 CA の代わりにこれだけを信頼。Gate は `SSL_CERT_FILE` を読まない）/ 証明書検証の有無（false は検証用だけ） |
+| `gate.server_client_cert` / `gate.server_client_key` | なし | 相互 TLS 用のクライアント証明書と鍵（同じ PEM なら鍵は省略可） |
 | `gate.ingest_token` | なし | API トークン（scope: ingest + gate） |
 | `gate.token_file` | なし | API トークンのファイル。変更時と 401 受信時に読み直す（ローテーション時に再起動不要）。読めれば `ingest_token` より優先 |
 | `gate.capture_body_bytes` | 4096 | 捕捉するボディの先頭バイト数 |

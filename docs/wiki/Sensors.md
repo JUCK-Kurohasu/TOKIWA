@@ -75,6 +75,9 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | upstream | `--upstream` | `http://127.0.0.1:3000` | 転送先。パス接頭辞も可（`http://app/base`） |
 | listen | `--listen host:port` | `0.0.0.0:8080` | 待ち受けアドレス |
 | server_url | `--server` | `http://127.0.0.1:8788` | TOKIWA サーバー |
+| server_ca_file | `--server-ca-file` | なし | サーバー証明書を発行した CA の PEM。公開 CA の一覧の**代わりに**これだけを信頼する。Gate は環境変数 `SSL_CERT_FILE` を読まないので、社内 CA・自己署名のサーバーに `https://` で繋ぐときに指定する。ファイルが読めないと起動を拒否する |
+| verify_tls | `--verify-tls/--no-verify-tls` | true | サーバー証明書を検証する（`agent.verify_tls` と同じ）。false は検証用だけ |
+| server_client_cert / server_client_key | `--server-client-cert` / `--server-client-key` | なし | 相互 TLS を要求するサーバー / プロキシ用のクライアント証明書（鍵が同じ PEM なら `key` は省略可） |
 | ingest_token | `--token-file`（`--token` は `ps` で見えるので使わない） | なし | スコープ `ingest` と `gate` が必要。環境変数 `TOKIWA_GATE__INGEST_TOKEN` でも可 |
 | capture_body_bytes | `--capture-body-bytes` | 4096 | 捕捉するリクエストボディの先頭バイト数（0 で捕捉しない） |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | ポリシーを取りに行く間隔 |
