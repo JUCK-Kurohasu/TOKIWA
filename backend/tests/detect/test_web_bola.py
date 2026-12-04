@@ -1,0 +1,209 @@
+"""web.bola (audit #50 a): object-ID enumeration, state bounds and the false-positive shapes."""
+
+from __future__ import annotations
+
+import random
+import uuid
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from typing import Any
+
+from tokiwa.config import Settings
+from tokiwa.detect.base import Detector
+from tokiwa.detect.context import DetectionContext
+from tokiwa.schemas.common import Severity
+from tokiwa.schemas.events import Event
+from tokiwa.util import utcnow
+
+T0 = utcnow().replace(microsecond=0)
+
+
+async def feed(
+    det: Detector,
+    ctx: DetectionContext,
+    make_http_event: Callable[..., Event],
+    reqs: list[tuple[str, int]],
+    *,
+    step: float = 2.0,
+    start: datetime = T0,
+    **kw: Any,
+) -> list[Any]:
+    out: list[Any] = []
+    for i, (path, status) in enumerate(reqs):
+        ev = make_http_event(path, status=status, ts=start + timedelta(seconds=i * step), **kw)
+        out.extend(await det.process(ev, ctx))
+    return out
+
+
+async def test_sequential_walk_fires_once_at_the_threshold(
+    det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    out = await feed(
+        det("web.bola"),
+        DetectionContext(settings),
+        make_http_event,
+        [(f"/api/orders/{1000 + i}", 200) for i in range(60)],
+    )
+    assert len(out) == 1
+    d = out[0]
+    assert d.severity == Severity.MEDIUM and d.details["signatures"] == ["bola.enumeration_sequential"]
+    assert d.details["distinct_ids"] == 30 and d.details["id_range"] == [1000, 1029]
+    assert d.details["denied"] == 0 and d.details["sequential_ratio"] == 1.0
+    assert d.fingerprint == "web.bola|203.0.113.10|GET /api/orders/{n}"
+    assert d.details["actor_unit"] == "ip"
+    assert len(d.evidence_event_ids) == 20
+
+
+async def test_mixed_403_and_200_fires_early_then_escalates_to_high(
+    det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    reqs = [(f"/api/users/{i}/profile", 200 if i % 3 else 403) for i in range(1, 61)]
+    out = await feed(det("web.bola"), DetectionContext(settings), make_http_event, reqs)
+    assert [d.severity for d in out] == [Severity.MEDIUM, Severity.HIGH]
+    first, second = out
+    assert first.details["signatures"] == ["bola.enumeration_mixed"] and first.details["distinct_ids"] == 12
+    assert second.details["distinct_ids"] == 30 and second.details["denied"] >= 5
+    assert (
+        first.fingerprint == second.fingerprint
+    )  # the engine folds them into one alert (count / severity rise)
+
+
+async def test_uuid_ids_need_twice_the_count(
+    det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    rng = random.Random(1)
+    reqs = [(f"/api/docs/{uuid.UUID(int=rng.getrandbits(128))}", 200) for _ in range(70)]
+    out = await feed(det("web.bola"), DetectionContext(settings), make_http_event, reqs)
+    assert (
+        len(out) == 1 and out[0].details["distinct_ids"] == 60 and out[0].details["sequential_ratio"] is None
+    )
+
+
+async def test_query_id_parameter_is_an_id(
+    det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    ctx = DetectionContext(settings)
+    d = det("web.bola")
+    out: list[Any] = []
+    for i in range(40):
+        ev = make_http_event(
+            "/api/orders", query=f"order_id={500 + i}", ts=T0 + timedelta(seconds=i), status=200
+        )
+        out.extend(await d.process(ev, ctx))
+    assert len(out) == 1 and out[0].details["route"] == "GET /api/orders?order_id={n}"
+
+
+async def test_campaign_groups_rotating_addresses(
+    det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    d = det("web.bola")
+    ctx = DetectionContext(settings)
+    out: list[Any] = []
+    for i in range(40):
+        ev = make_http_event(
+            f"/api/orders/{i}",
+            ip=f"203.0.113.{i + 1}",
+            ts=T0 + timedelta(seconds=i),
+            campaign_id="cabc",
+        )
+        out.extend(await d.process(ev, ctx))
+    assert len(out) == 1 and out[0].details["actor_unit"] == "campaign"
+    assert out[0].fingerprint.startswith("web.bola|campaign:cabc|")
+    # the same traffic without a campaign is 40 actors with one request each
+    ctx2 = DetectionContext(settings)
+    out2: list[Any] = []
+    for i in range(40):
+        ev = make_http_event(f"/api/orders/{i}", ip=f"203.0.113.{i + 1}", ts=T0 + timedelta(seconds=i))
+        out2.extend(await d.process(ev, ctx2))
+    assert out2 == []
+
+
+async def test_session_is_the_key_when_there_is_no_campaign(
+    det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    d = det("web.bola")
+    ctx = DetectionContext(settings)
+    out: list[Any] = []
+    for i in range(40):
+        # two sessions from one address interleave; each walks only half of the counter
+        ev = make_http_event(
+            f"/api/orders/{i}", ts=T0 + timedelta(seconds=i), session_id="s1" if i % 2 else "s2"
+        )
+        out.extend(await d.process(ev, ctx))
+    assert out == []
+
+
+async def test_quiet_shapes(
+    det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    d = det("web.bola")
+    rng = random.Random(7)
+
+    async def quiet(reqs: list[tuple[str, int]], **kw: Any) -> bool:
+        return await feed(d, DetectionContext(settings), make_http_event, reqs, **kw) == []
+
+    # below the thresholds
+    assert await quiet([(f"/api/orders/{i}", 200) for i in range(29)])
+    # one object read over and over
+    assert await quiet([("/api/orders/42", 200)] * 300)
+    # 80 scattered (non-sequential) IDs, all 200: a user's own history, not a walk
+    assert await quiet([(f"/api/orders/{rng.randrange(1, 10**7)}", 200) for _ in range(80)])
+    # IDs spread over more than the window: only ~5 are inside it at any time
+    assert await quiet([(f"/api/orders/{i}", 200) for i in range(60)], step=60.0)
+    # 11 mixed IDs (below the mixed threshold)
+    assert await quiet([(f"/api/users/{i}/profile", 200 if i % 3 else 403) for i in range(11)])
+    # mixed but denied only twice
+    assert await quiet([(f"/api/users/{i}/x", 403 if i < 2 else 200) for i in range(30)][:20])
+    # no ID in the route / static assets / OPTIONS
+    assert await quiet([(f"/static/app.{i}.js", 200) for i in range(100)])
+    assert await quiet([(f"/api/search?q={i}", 200) for i in range(100)])
+    assert await quiet([("/api/orders", 200)] * 100)
+
+
+async def test_other_methods_are_other_routes(
+    det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    d = det("web.bola")
+    ctx = DetectionContext(settings)
+    out = []
+    for i in range(40):
+        method = "GET" if i % 2 else "DELETE"
+        out.extend(
+            await d.process(
+                make_http_event(f"/api/orders/{i}", method=method, ts=T0 + timedelta(seconds=i)), ctx
+            )
+        )
+    assert out == []  # 20 IDs per method, 10 apart in the counter: neither reaches the threshold
+
+
+async def test_exclude_regex_and_thresholds_are_configurable(
+    det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    d = det("web.bola")
+    reqs = [(f"/product/{i}", 200) for i in range(40)]
+    assert len(await feed(d, DetectionContext(settings), make_http_event, reqs)) == 1
+    settings.detection.web.bola_exclude_path_regex = r"^/product/"
+    assert await feed(d, DetectionContext(settings), make_http_event, reqs) == []
+    settings.detection.web.bola_exclude_path_regex = "("  # invalid: ignored, nothing is excluded by mistake
+    assert len(await feed(d, DetectionContext(settings), make_http_event, reqs)) == 1
+    settings.detection.web.bola_exclude_path_regex = ""
+    settings.detection.web.bola_min_ids = 50
+    assert await feed(d, DetectionContext(settings), make_http_event, reqs) == []
+
+
+async def test_state_is_bounded(
+    det: Callable[[str], Detector], settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    settings.detection.web.bola_max_tracked = 16
+    d = det("web.bola")
+    ctx = DetectionContext(settings)
+    for i in range(500):  # 500 different actors x routes
+        await d.process(make_http_event(f"/api/r{i}/{i}", ip=f"198.51.100.{i % 250}", ts=T0), ctx)
+    tracker = ctx.state.get("web.bola", "tracker")
+    assert len(tracker.tracks) <= 16
+    # IDs per key are capped too
+    ctx2 = DetectionContext(settings)
+    for i in range(1000):
+        await d.process(make_http_event(f"/api/o/{i * 100}", ts=T0 + timedelta(milliseconds=i)), ctx2)
+    [track] = ctx2.state.get("web.bola", "tracker").tracks.values()
+    assert len(track.ids) <= 256

@@ -196,6 +196,74 @@ class WebDetectionSettings(BaseModel):
     allowed_methods: list[str] = Field(
         default_factory=lambda: ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]
     )
+    # --- API attack detectors (audit #50; docs/detection/web.md section 9) ---------------------------------------
+    # How long (event time) one API-abuse sign of an actor counts as "another sign" for the weak detectors below.
+    api_signal_window_seconds: float = Field(default=600.0, ge=1.0)
+    # web.nosql_injection: JSON keys / bracketed parameter names that are Mongo-style operators. Comparison operators
+    # are ordinary query syntax in some REST APIs (Strapi ``filters[x][$eq]``, Feathers ``$in``), so alone they only
+    # raise ``nosql_generic_severity``; on a login-like path or next to a credential field they raise medium / high.
+    nosql_operators: list[str] = Field(
+        default_factory=lambda: [
+            "$ne", "$gt", "$gte", "$lt", "$lte", "$in", "$nin", "$regex", "$exists", "$not", "$nor", "$or",
+            "$and", "$type", "$mod", "$text", "$where", "$expr", "$function", "$accumulator", "$jsonschema",
+            "$elemmatch", "$all", "$size", "$options",
+        ]
+    )  # fmt: skip
+    nosql_credential_fields: list[str] = Field(
+        default_factory=lambda: [
+            "password", "passwd", "pass", "pwd", "passphrase", "secret", "token", "otp", "pin", "apikey", "api_key",
+            "api-key", "accesstoken", "access_token", "refreshtoken", "refresh_token", "resettoken", "reset_token",
+        ]
+    )  # fmt: skip
+    nosql_generic_severity: Literal["low", "medium"] = "low"
+    # web.mass_assignment: field names a client should not set on itself. Admin consoles and signup forms send these
+    # legitimately, so the default is low and it rises to medium only next to another API attack sign. Names are
+    # compared case-insensitively ignoring "_" and "-".
+    mass_assignment_fields: list[str] = Field(
+        default_factory=lambda: [
+            "role", "roles", "isAdmin", "admin", "isSuperuser", "superuser", "isStaff", "permissions",
+            "privileges", "userRole", "accessLevel", "isVerified", "emailVerified", "isOwner", "scopes",
+        ]
+    )  # fmt: skip
+    mass_assignment_severity: Literal["low", "medium"] = "low"
+    # web.graphql_abuse: operations in one array request / aliases of one field in one operation. Apollo's batching
+    # link sends at most 10 operations by default. TODO(verify): conservative guesses, not measured on real clients.
+    graphql_max_batch: int = Field(default=20, ge=1, le=100_000)
+    graphql_max_aliases: int = Field(default=15, ge=1, le=100_000)
+    # web.open_redirect: parameter names that carry a redirect target (case-insensitive, "_" / "-" ignored). A bare
+    # "url" / "link" is left out on purpose (share dialogs, link-outs, SSRF-style fetch parameters). Hosts that are
+    # fine as a target besides the request's own Host: exact name or a parent domain ("example.com" covers
+    # "login.example.com").
+    redirect_params: list[str] = Field(
+        default_factory=lambda: [
+            "next", "nexturl", "redirect", "redirect_to", "redirect_url", "redirect_uri", "redir", "rurl", "return",
+            "return_to", "return_url", "returnurl", "returnpath", "continue", "goto", "dest", "destination", "forward",
+            "forward_url", "back", "back_url", "success_url", "failure_url", "post_logout_redirect_uri",
+        ]
+    )  # fmt: skip
+    redirect_trusted_hosts: list[str] = Field(default_factory=list)
+    # web.host_header_poisoning: the host names this application is served under (exact, or a parent domain such as
+    # "example.com" for "login.example.com"; ports ignored). Empty = no allow-list: an X-Forwarded-Host that differs
+    # from Host is then flagged only on Gate events the client sent itself (not via a trusted proxy).
+    host_allowed: list[str] = Field(default_factory=list)
+    # web.dangerous_upload: extensions (without the dot) a web server may execute as code. ".pl" / ".py" / ".cgi" /
+    # ".cer" are left out on purpose: legitimate uploads far more often than attacks.
+    # web.bola: object-ID enumeration (docs/detection/web.md). Distinct IDs one actor (campaign > session > address)
+    # walks through one route within the window. TODO(verify): thresholds are not measured on real traffic.
+    bola_window_seconds: float = Field(default=300.0, ge=1.0)
+    bola_min_ids: int = Field(default=30, ge=3, le=256)  # sequential numeric IDs (UUIDs: twice this)
+    bola_min_ids_mixed: int = Field(default=12, ge=3, le=256)  # IDs when 403/404 and 2xx answers are mixed
+    bola_denied_statuses: list[int] = Field(default_factory=lambda: [403, 404])
+    bola_exclude_path_regex: str = ""  # routes never counted (public catalogue crawls ...); case-insensitive
+    bola_max_tracked: int = Field(
+        default=4096, ge=16, le=1_000_000
+    )  # (actor, route) pairs kept in memory (LRU)
+    upload_dangerous_extensions: list[str] = Field(
+        default_factory=lambda: [
+            "php", "php2", "php3", "php4", "php5", "php6", "php7", "php8", "pht", "phtm", "phtml", "phar", "phps",
+            "pgif", "shtml", "jsp", "jspx", "jspf", "jsw", "jsv", "asp", "aspx", "ashx", "asmx", "ascx", "asa", "cfm",
+        ]
+    )  # fmt: skip
 
 
 def default_sigma_rule_dirs(package_file: Path | None = None, prefix: Path | None = None) -> list[Path]:

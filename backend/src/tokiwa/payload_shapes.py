@@ -9,12 +9,21 @@ both sides so the names cannot drift.
 These are deliberately coarse, cheap regular expressions over a normalised view (lower-case, up to two rounds of
 URL decoding). They are evidence that "something attack-shaped was hidden here", not a replacement for the
 server's detectors; a determined attacker can avoid them, and the alert built on them is kept at medium.
+
+JWT headers (audit #50 c) are classified too, from the *header segment only* (see ``JWT_SHAPES``), through
+:func:`classify_all` / :func:`hidden_classes`. :func:`classify` is left alone on purpose (it gates masking in
+``llm.redact``).
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
+import itertools
+import json
 import re
-from urllib.parse import unquote_plus
+from typing import Any
+from urllib.parse import unquote, unquote_plus
 
 # Label the Gate puts on an HTTP event: comma-separated "<class>@<where>", where is path / query / body /
 # body_beyond (after the captured prefix) / header:<name>. Classes only, never values.
@@ -47,6 +56,83 @@ SHAPES: dict[str, re.Pattern[str]] = {
 }
 
 
+# JWT header classes (audit #50 c). Kept apart from ``SHAPES`` on purpose: ``classify()`` decides whether
+# ``llm.redact`` may leave a ``token=<value>`` parameter unmasked ("this is an attack, not a secret"), and a JWT
+# is a secret even when its header is hostile (a token with a ``jku`` header can be validly signed). These classes
+# are only produced by :func:`classify_all` / :func:`hidden_classes`, which feed labels, never the masking decision.
+# Only the *header* segment is decoded; the payload and the signature are never read, never returned, never stored.
+JWT_SHAPES: tuple[str, ...] = (
+    "jwt_alg_none",  # "alg":"none" (any case): the token asks the server to skip signature verification
+    "jwt_kid_path",  # "kid" that is a path: ../ , /dev/null, /etc/... (key lookup by file name)
+    "jwt_kid_injection",  # "kid" with SQL / shell metacharacters or SQL keywords (key lookup by query / command)
+    "jwt_key_url",  # "jku" / "x5u": the token names the URL its verification key is fetched from
+    "jwt_embedded_key",  # "jwk": the token carries its own verification key (outside a DPoP proof)
+)
+KNOWN_CLASSES = frozenset(SHAPES) | frozenset(JWT_SHAPES)
+# A JWS header segment: the base64url of a JSON object starts with "ey" ('{"' or '{ ') or "ew" ('{' + newline / tab).
+# It must start at a segment boundary (not after a base64url char or a ".", so the scan is linear and the payload
+# segment is never taken for a header), be followed by ".<payload>", and is capped.
+_JWT_HEADER = re.compile(r"(?<![A-Za-z0-9_.-])e[wy][A-Za-z0-9_-]{6,2048}(?=\.[A-Za-z0-9_-])")
+_MAX_JWT_CANDIDATES = 4
+_KID_PATH = re.compile(
+    r"(?:^|[/\\])\.\.(?:[/\\]|$)|^[/\\]|/dev/(?:null|zero|random|urandom)\b|/(?:etc|proc)/", re.IGNORECASE
+)
+_KID_INJECTION = re.compile(
+    r"['\"`;|<>]|\$\(|\bunion\b[^a-z0-9]{1,8}select\b|\bselect\b[^a-z0-9]{1,8}\S|\bor\b[^a-z0-9]{1,4}\d|\bsleep\s*\(",
+    re.IGNORECASE,
+)
+
+
+def _jwt_header(segment: str) -> dict[str, Any] | None:
+    try:
+        raw = base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
+    except (binascii.Error, ValueError):
+        return None
+    if len(raw) > 4096 or not raw.lstrip().startswith(b"{"):
+        return None
+    try:
+        obj = json.loads(raw)
+    except ValueError:  # includes UnicodeDecodeError
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _header_classes(header: dict[str, Any]) -> set[str]:
+    out: set[str] = set()
+    alg = header.get("alg")
+    if isinstance(alg, str) and alg.strip().lower() == "none":
+        out.add("jwt_alg_none")
+    kid = header.get("kid")
+    if isinstance(kid, str):
+        value = kid[:512]
+        for _ in range(2):  # a percent-encoded kid is decoded by some key stores
+            value = unquote(value)
+        if _KID_PATH.search(value):
+            out.add("jwt_kid_path")
+        if _KID_INJECTION.search(value):
+            out.add("jwt_kid_injection")
+    for name in ("jku", "x5u"):
+        url = header.get(name)
+        if isinstance(url, str) and ("://" in url or url.startswith(("//", "\\"))):
+            out.add("jwt_key_url")
+    typ = header.get("typ")
+    if isinstance(header.get("jwk"), dict) and not (isinstance(typ, str) and typ.lower() == "dpop+jwt"):
+        out.add("jwt_embedded_key")
+    return out
+
+
+def jwt_classes(text: str | None) -> set[str]:
+    """Hostile-header classes of the JWTs found in ``text`` (empty when none; classes only, nothing of the token)."""
+    if not text:
+        return set()
+    found: set[str] = set()
+    for m in itertools.islice(_JWT_HEADER.finditer(text[:MAX_SCAN_CHARS]), _MAX_JWT_CANDIDATES):
+        header = _jwt_header(m.group(0))
+        if header is not None:
+            found |= _header_classes(header)
+    return found
+
+
 def _views(text: str) -> list[str]:
     """The text plus up to two rounds of URL decoding (each only when it changes something). Case is kept."""
     cur = text[:MAX_SCAN_CHARS]
@@ -74,6 +160,20 @@ def classify(text: str | None) -> set[str]:
     return found
 
 
+def classify_all(text: str | None) -> set[str]:
+    """:func:`classify` plus the JWT header classes. For labels and detectors, never for a masking decision."""
+    if not text:
+        return set()
+    found: set[str] = set()
+    for view in _views(text):
+        for name, pattern in SHAPES.items():
+            if name not in found and pattern.search(view):
+                found.add(name)
+        if "ey" in view or "ew" in view:
+            found |= jwt_classes(view)
+    return found
+
+
 def hidden_classes(raw: str | None, shown: str | None) -> set[str]:
     """Classes present in ``raw`` but not in what the server will see (``shown``: the masked / cut value).
 
@@ -82,7 +182,7 @@ def hidden_classes(raw: str | None, shown: str | None) -> set[str]:
     """
     if not raw or raw == shown:
         return set()
-    return classify(raw) - classify(shown)
+    return classify_all(raw) - classify_all(shown)
 
 
 def format_label(entries: dict[str, set[str]]) -> str | None:
@@ -99,6 +199,6 @@ def parse_label(value: str | None) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     for part in (value or "").split(","):
         cls, sep, where = part.strip().partition("@")
-        if sep and cls in SHAPES and where:
+        if sep and cls in KNOWN_CLASSES and where:
             out.append((cls, where[:64]))
     return out
