@@ -107,3 +107,33 @@ async def test_large_adversarial_body_stays_bounded(
     for det in detectors:
         await det.process(ev, ctx)
     assert time.perf_counter() - t0 < 2.0
+
+
+async def test_oversized_fields_cost_a_bounded_window(
+    settings: Settings, make_http_event: Callable[..., Event]
+) -> None:
+    """#212: a field of 60,000 characters costs the head + tail window, not its length.
+
+    Measured on the dev container (2026-12): a 65 KiB prose query / body / header costs ~7-10 ms with the 8 KiB
+    head alone, ~11-14 ms with the default 4 KiB tail, and 58-83 ms if the whole field were inspected. The bound
+    below (several times the measured cost for three such fields, under what inspecting them whole would cost)
+    catches a change that makes the scan follow the field length again.
+    """
+    words = "the quick brown fox jumps over the lazy dog and then writes an ordinary sentence "
+    prose = (words * 800)[:60_000]
+    ev = make_http_event(
+        "/s",
+        method="POST",
+        query="pad=" + prose.replace(" ", "+"),
+        body=json.dumps({"pad": prose}),
+        headers={"content-type": "application/json", "x-note": prose},
+    )
+    detectors = [d for k, d in DetectionEngine(settings).all_detectors().items() if k.startswith("web.")]
+    cost = []
+    for _ in range(3):
+        ctx = DetectionContext(settings)
+        t0 = time.perf_counter()
+        for det in detectors:
+            await det.process(ev, ctx)
+        cost.append(time.perf_counter() - t0)
+    assert min(cost) < 0.25, cost

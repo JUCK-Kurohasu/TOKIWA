@@ -191,6 +191,8 @@ class Gate:
         self.builder = EventBuilder(
             sensor_id=settings.sensor_id,
             capture_body_bytes=settings.capture_body_bytes,
+            capture_field_chars=settings.capture_field_chars,
+            capture_tail_chars=settings.capture_tail_chars,
             redaction=redaction or get_settings().llm.redaction,
             # The server's deception settings, when this process shares its config (else the default name).
             priority_headers=(get_settings().deception.canary_header,),
@@ -371,7 +373,7 @@ class Gate:
             server_ip=server[0],
             server_port=server[1],
             http_version=scope.get("http_version"),
-            body=BodyCapture(self.settings.capture_body_bytes),
+            body=BodyCapture(self.settings.capture_body_bytes, self.settings.capture_tail_chars),
         )
         if self.settings.trust_forwarded_for:
             xff = ", ".join(v.decode("latin-1") for k, v in headers if k.lower() == b"x-forwarded-for")

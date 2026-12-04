@@ -24,13 +24,13 @@ TOKIWA が **何を受け取り、何を保存し、何を外部へ送り、ど�
 - サーバーは受け取ったイベントを **そのまま保存** します（取り込み時に改めてマスクしません）。サーバー側の
   `llm.redaction.*` を変えても、Gate / Agent から届くイベントの保存内容は変わりません。
 - 取り込み API（`POST /api/v1/ingest/events`）に自分で送るイベントも、マスクされずに保存されます。送る側でマスクしてください。
-- 1 フィールドは `llm.redaction.max_field_chars`（既定 2,048 文字）で切り詰められます（Gate のボディは `gate.capture_body_bytes` まで）。
+- 1 フィールドは `llm.redaction.max_field_chars`（既定 2,048 文字）で切り詰められます（ログ形式のセンサーと LLM に渡す入力）。Gate は別で、パス・クエリ・ヘッダ値は先頭 `gate.capture_field_chars`（既定 8,192）+ 末尾 `gate.capture_tail_chars`（既定 4,096）文字、ボディは先頭 `gate.capture_body_bytes`（既定 4,096）+ 末尾 `gate.capture_tail_chars` バイトを、伏字にしたあとに残します（間を省いた量はタグ `gate:truncated` とラベル `gate.truncated` に残ります）。
 
 ### センサー別の収集項目
 
 | センサー（dataset） | 保存するもの | 伏字にするもの | 保存しないもの |
 |---|---|---|---|
-| **Gate**（`gate.http`） | 送信元 / 宛先の IP・ポート、メソッド、Host、パス、クエリ、リクエストヘッダ（64 種類まで。検知に使うヘッダは位置に関係なく残す）とその順序、User-Agent、Referer、Content-Type、**テキスト系ボディの先頭 `gate.capture_body_bytes`（既定 4,096）バイト**、ボディのサイズ、ステータス、応答のサイズと Content-Type、処理時間 | `llm.redaction.sensitive_headers` のヘッダ値（`Authorization`・`Cookie` など）と、下の「伏字になるもの」 | 応答の本文、応答ヘッダ（Content-Type 以外）、バイナリのボディ（サイズだけ記録）、64 種類を超えたヘッダ（タグ `gate:headers_truncated` とヘッダ数だけ残る） |
+| **Gate**（`gate.http`） | 送信元 / 宛先の IP・ポート、メソッド、Host、パス、クエリ、リクエストヘッダ（64 種類まで。検知に使うヘッダは位置に関係なく残す）とその順序、User-Agent、Referer、Content-Type、**テキスト系ボディの先頭 `gate.capture_body_bytes`（既定 4,096）バイトと、長いボディでは末尾 `gate.capture_tail_chars`（既定 4,096）バイト**、ボディのサイズ、ステータス、応答のサイズと Content-Type、処理時間 | `llm.redaction.sensitive_headers` のヘッダ値（`Authorization`・`Cookie` など）と、下の「伏字になるもの」 | 応答の本文、応答ヘッダ（Content-Type 以外）、バイナリのボディ（サイズだけ記録）、64 種類を超えたヘッダ（タグ `gate:headers_truncated` とヘッダ数だけ残る） |
 | **Gate のデコイ配信**（`gate.deception`） | 上と同じ HTTP の内容をもう 1 件（デコイのログインフォームに入力された値も含む） | 同上 | 同上（このリクエストは守りたいアプリへ転送されない） |
 | **nginx / Caddy**（`nginx.access` / `caddy.access`） | 送信元 IP・ポート、メソッド、Host、パス、クエリ、ログに含まれるヘッダ、ステータス、サイズ、処理時間、元のログ行（`raw`。伏字の後、4 KB まで） | ヘッダ値（同上）、`password`・`token`・`cookie` などのキーの値、認証ユーザー名（nginx `remote_user`・Caddy `user_id`）、下の「伏字になるもの」 | リクエストボディ（アクセスログには含まれない） |
 | **Zeek**（`zeek.conn` / `zeek.http` / `zeek.notice`） | 接続（IP・ポート・バイト数・状態）、HTTP（パス・クエリ・UA・Referer・ステータス）、notice、元の行（`raw`、4 KB まで） | `password`・`username` などのキーの値、下の「伏字になるもの」 | 上の 3 種類以外のログ |

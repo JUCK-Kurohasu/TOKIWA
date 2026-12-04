@@ -28,7 +28,8 @@ BIG = EVENT_FIELD_MAX_CHARS + 10
 def test_cap_is_not_narrower_than_any_detector_window() -> None:
     """Truncating below a detector's inspection window would hide the tail of a field from it (audit #21)."""
     assert EVENT_FIELD_MAX_CHARS >= MAX_MATCH_CHARS
-    assert WebDetectionSettings().max_inspect_chars <= EVENT_FIELD_MAX_CHARS
+    web = WebDetectionSettings()  # head + tail window (audit #212)
+    assert web.max_inspect_chars + web.inspect_tail_chars <= EVENT_FIELD_MAX_CHARS
     assert EVENT_FIELD_MAX_CHARS >= AIDETECT_MAX_TEXT
 
 

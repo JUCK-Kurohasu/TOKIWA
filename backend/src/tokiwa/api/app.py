@@ -34,11 +34,12 @@ INGEST_PATH_PREFIX = "/api/v1/ingest/"
 
 def _warn_on_narrow_event_cap(settings: Settings) -> None:
     """Event strings are cut at EVENT_FIELD_MAX_CHARS; a wider detector window would never see the cut part."""
-    inspect = settings.detection.web.max_inspect_chars
+    web = settings.detection.web
+    inspect = web.max_inspect_chars + web.inspect_tail_chars  # head + tail (audit #212)
     if inspect > EVENT_FIELD_MAX_CHARS:
         log.warning(
-            "detection.web.max_inspect_chars=%d exceeds the event field cap (%d chars): longer fields are "
-            "truncated at ingest, so the extra inspection window is never used",
+            "detection.web.max_inspect_chars + inspect_tail_chars = %d exceeds the event field cap (%d chars): "
+            "longer fields are truncated at ingest, so the extra inspection window is never used",
             inspect,
             EVENT_FIELD_MAX_CHARS,
         )

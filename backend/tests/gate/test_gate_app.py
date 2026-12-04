@@ -118,7 +118,7 @@ async def test_post_body_forwarded_intact_and_captured_redacted(
 async def test_body_capture_limit_and_binary(
     make_gate: GateFactory, upstream: Upstream, fake_server: FakeServer
 ) -> None:
-    app, gate = await make_gate(capture_body_bytes=16)
+    app, gate = await make_gate(capture_body_bytes=16, capture_tail_chars=0)  # head only
     big = "x=" + "A" * 5000
     async with client_for(app) as c:
         await c.post("/upload", content=big, headers={"Content-Type": "application/x-www-form-urlencoded"})
