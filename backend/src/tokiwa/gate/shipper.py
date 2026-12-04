@@ -14,6 +14,12 @@ Design constraints (from docs/tasks/gate.md):
   408, 429) are retried with exponential backoff, keeping the batch at the head of the queue; permanent ones
   (other 4xx, e.g. a missing scope or a schema mismatch) drop the batch with an error log, because retrying
   them forever would only pin memory.
+- Disk spool (audit #193, :mod:`tokiwa.gate.spool`): when the in-memory queue passes half of ``max_queue``, the
+  background loop moves the oldest events above a quarter of it to append-only files (never from ``submit()``, which
+  is on the request path) and sends them first, oldest first, once the server answers. The spool has a size cap;
+  what it has to delete is added to the same drop counters, so it is reported like any other loss. A spool that
+  cannot be opened or written is a warning and memory-only operation, as before. ``submit()`` still evicts at
+  ``max_queue`` as the hard limit, for a flood faster than the loop.
 - 401 (token revoked / expired / rotated, audit #163) is *not* permanent: the token file is re-read and the
   batch is re-sent at once when the token changed; otherwise the events stay queued (bounded, oldest dropped)
   and are retried with backoff until the operator writes a valid token to the file.
@@ -28,9 +34,11 @@ import logging
 from collections import deque
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from pathlib import Path
 
 import httpx
 
+from tokiwa.gate.spool import Peek, Spool
 from tokiwa.gate.tokens import TokenSource
 from tokiwa.schemas.events import Event, EventKind
 from tokiwa.util import utcnow
@@ -52,6 +60,13 @@ class ShipperStats:
     drops_reported: int = 0  # dropped_overflow + dropped_rejected the server has been told about
     dropped_rejected: int = 0  # server answered a permanent 4xx for the batch
     failed_attempts: int = 0  # transient failures (will be retried)
+    # Disk spool (#193). ``dropped_overflow`` / ``dropped_notable`` also count what the spool had to delete.
+    spool_enabled: bool = False
+    spooled: int = 0  # events on disk now, waiting to be sent
+    spool_bytes: int = 0
+    spilled_total: int = 0  # events moved from memory to disk
+    spool_corrupt: int = 0  # lines that could not be read back (torn by a crash, damaged)
+    spool_errors: int = 0  # times writing to the disk failed
     last_error: str | None = None
     last_success: datetime | None = None
 
@@ -74,6 +89,8 @@ class EventShipper:
         timeout: float = 10.0,
         max_backoff: float = 30.0,
         sensor_id: str | None = None,
+        spool_dir: Path | None = None,
+        spool_max_bytes: int = 0,
     ) -> None:
         self.sensor_id = sensor_id
         self._client = client
@@ -92,15 +109,23 @@ class EventShipper:
         self._consecutive_failures = 0
         self._retry_at = 0.0
         self.stats = ShipperStats()
+        # Disk spool (#193): off unless a directory and a size are given (and it can be opened, see open_spool()).
+        self._spool: Spool | None = (
+            Spool(spool_dir, spool_max_bytes) if spool_dir is not None and spool_max_bytes > 0 else None
+        )
+        self._spool_lock = asyncio.Lock()
+        self._spool_retry_at = 0.0
+        self._spill_above = max(self.batch_size, self.max_queue // 2)  # start moving events to disk
+        self._spill_to = max(self.batch_size, self.max_queue // 4)  # ...until this many remain in memory
 
     # ------------------------------------------------------------------ producer side (request path)
     def submit(self, event: Event) -> None:
         (self._plain if is_plain_page_view(event) else self._notable).append(event)
         self.stats.submitted += 1
-        overflow = len(self) - self.max_queue
+        overflow = self._in_memory() - self.max_queue
         if overflow > 0:
             self._evict(overflow)
-        if len(self) >= self.batch_size:
+        if self._in_memory() >= self.batch_size:
             self._wakeup.set()
 
     def submit_many(self, events: list[Event]) -> None:
@@ -152,7 +177,8 @@ class EventShipper:
             sensor_id=self.sensor_id,
             message=(
                 f"Gate shipper lost {self._unreported_drops} event(s) since the last report: queue full "
-                f"(max {self.max_queue}) while the server was unreachable or slow, or batches rejected."
+                f"(max {self.max_queue} in memory{' + disk spool' if s.spool_enabled else ''}) while the server was "
+                "unreachable or slow, or batches rejected."
             ),
             tags=["gate:health"],
             labels={
@@ -161,12 +187,17 @@ class EventShipper:
                 "health.dropped_notable_total": str(s.dropped_notable),
                 "health.dropped_rejected_total": str(s.dropped_rejected),
                 "health.queued": str(len(self)),
+                "health.spooled": str(s.spooled),
                 "health.max_queue": str(self.max_queue),
             },
         )
 
-    def __len__(self) -> int:
+    def _in_memory(self) -> int:
         return len(self._notable) + len(self._plain)
+
+    def __len__(self) -> int:
+        """Everything waiting to be sent: memory plus the spool."""
+        return self._in_memory() + self.stats.spooled
 
     # ------------------------------------------------------------------ consumer side (background task)
     async def run(self) -> None:
@@ -183,6 +214,8 @@ class EventShipper:
             except TimeoutError:
                 timed_out = True
             self._wakeup.clear()
+            if self._spool is not None and self._in_memory() > self._spill_above:
+                await self._spill(self._spill_to)
             if not (len(self) or self._unreported_drops) or loop.time() < self._retry_at:
                 continue
             await self.flush(partial=timed_out)
@@ -190,28 +223,51 @@ class EventShipper:
     async def flush(self, *, partial: bool = True) -> int:
         """Send queued events now, in batches. ``partial=False`` sends full batches only.
 
-        Returns the number of events delivered. Never raises.
+        Events on the disk spool go first (they are the oldest), then memory. Returns the number of events
+        delivered. Never raises.
         """
         delivered = 0
         async with self._send_lock:
             while (len(self) and (partial or len(self) >= self.batch_size)) or self._unreported_drops:
                 report = self._unreported_drops
                 health = [self._health_event()] if report else []
-                batch = self._take(min(self.batch_size - len(health), len(self)))
-                outcome = await self._send(health + batch)
+                room = self.batch_size - len(health)
+                peek: Peek | None = None
+                batch: list[Event]
+                if self.stats.spooled:
+                    peek = await self._spool_peek(room)
+                    if peek is not None and peek.seq < 0:
+                        peek = None  # the spool cannot be read right now: send what is in memory
+                    elif peek is None:
+                        continue  # the spool turned out to be empty; the counters are fixed, look again
+                batch = peek.events if peek is not None else self._take(min(room, self._in_memory()))
+                if not batch and not health:
+                    if peek is None:
+                        break  # nothing to send (e.g. only an unreadable spool left)
+                    await self._spool_commit(peek)  # a stretch of unreadable lines only
+                    continue
+                try:
+                    outcome = await self._send(health + batch)
+                except asyncio.CancelledError:
+                    if peek is None:
+                        self._put_back(batch)  # shutdown flush timed out: keep them for the final spill
+                    raise
                 if outcome == "ok":
                     delivered += len(batch)
                     self.stats.drops_reported += report
+                    await self._spool_commit(peek)
                     continue
                 if outcome == "retry":
-                    self._put_back(batch)  # the health event is rebuilt next time with fresh counts
-                    overflow = len(self) - self.max_queue
-                    if overflow > 0:
-                        self._evict(overflow)
+                    if peek is None:
+                        self._put_back(batch)  # the health event is rebuilt next time with fresh counts
+                        overflow = self._in_memory() - self.max_queue
+                        if overflow > 0:
+                            self._evict(overflow)
                     break
                 # "drop": permanent rejection, move on to the next batch (the rejection itself is reported next).
                 # The report is not an event of the protected site: keep it out of dropped_rejected.
                 self.stats.dropped_rejected -= len(health)
+                await self._spool_commit(peek)
                 if not batch:
                     # Only the report was refused (e.g. a token without the scope): give up on these counts
                     # rather than re-sending a refused report every flush interval.
@@ -219,6 +275,106 @@ class EventShipper:
                     break
         self.stats.queued = len(self)
         return delivered
+
+    # ------------------------------------------------------------------ disk spool (#193)
+    async def open_spool(self) -> None:
+        """Prepare the spool directory (and count what a previous run left). Failure = memory only, with a warning."""
+        spool = self._spool
+        if spool is None:
+            return
+        try:
+            await asyncio.to_thread(spool.open)
+        except OSError as exc:
+            log.warning(
+                "gate shipper: disk spool %s is not usable (%s); events wait in memory only (max %d)",
+                spool.directory,
+                exc,
+                self.max_queue,
+            )
+            self._spool = None
+            return
+        self.stats.spool_enabled = True
+        self._sync_spool_stats()
+        if self.stats.spooled:
+            log.info(
+                "gate shipper: %d events from an earlier run wait in %s", self.stats.spooled, spool.directory
+            )
+
+    def _sync_spool_stats(self) -> None:
+        if self._spool is not None:
+            self.stats.spooled = self._spool.events
+            self.stats.spool_bytes = self._spool.size
+
+    async def _spill(self, keep: int) -> int:
+        """Move the oldest events above ``keep`` to disk, plain page views first (the eviction order). Returns how many."""
+        spool = self._spool
+        if spool is None:
+            return 0
+        loop = asyncio.get_running_loop()
+        if loop.time() < self._spool_retry_at:
+            return 0
+        n = self._in_memory() - keep
+        if n <= 0:
+            return 0
+        moved: list[tuple[bool, Event]] = []
+        for _ in range(n):
+            if self._plain:
+                moved.append((False, self._plain.popleft()))
+            elif self._notable:
+                moved.append((True, self._notable.popleft()))
+            else:
+                break
+        async with self._spool_lock:
+            try:
+                result = await asyncio.to_thread(spool.append, moved)
+            except OSError as exc:
+                self._put_back([e for _, e in moved])
+                self.stats.spool_errors += 1
+                self.stats.last_error = f"spool write failed: {type(exc).__name__}"
+                self._spool_retry_at = loop.time() + 60.0
+                log.warning(
+                    "gate shipper: cannot write to the disk spool (%s); keeping events in memory, retrying in 60 s",
+                    exc,
+                )
+                self._sync_spool_stats()
+                return 0
+        self.stats.spilled_total += result.written
+        if result.dropped:
+            self.stats.dropped_overflow += result.dropped
+            self.stats.dropped_notable += result.dropped_notable
+        self._sync_spool_stats()
+        return result.written
+
+    async def _spool_peek(self, n: int) -> Peek | None:
+        spool = self._spool
+        assert spool is not None
+        async with self._spool_lock:
+            try:
+                peek = await asyncio.to_thread(spool.peek, n)
+            except OSError as exc:
+                # The oldest segment cannot be read: leave it (an operator may fix it) and send from memory.
+                self.stats.spool_errors += 1
+                self.stats.last_error = f"spool read failed: {type(exc).__name__}"
+                log.warning("gate shipper: cannot read the disk spool (%s)", exc)
+                return Peek([], -1, 0, 0, 0)
+        if peek is None:
+            self.stats.spooled = 0
+            self._sync_spool_stats()
+        return peek
+
+    async def _spool_commit(self, peek: Peek | None) -> None:
+        spool = self._spool
+        if peek is None or spool is None or peek.seq < 0:
+            return
+        async with self._spool_lock:
+            await asyncio.to_thread(spool.commit, peek)
+        if peek.corrupt:
+            # Lost for good: report them like any other drop (not known to be plain page views, so notable).
+            self.stats.spool_corrupt += peek.corrupt
+            self.stats.dropped_overflow += peek.corrupt
+            self.stats.dropped_notable += peek.corrupt
+            log.warning("gate shipper: skipped %d unreadable line(s) in the disk spool", peek.corrupt)
+        self._sync_spool_stats()
 
     async def _post(self, payload: bytes) -> httpx.Response:
         headers = {"Content-Type": "application/json"}
@@ -275,13 +431,20 @@ class EventShipper:
         return "retry"
 
     async def aclose(self, timeout: float = 5.0) -> None:
-        """Best-effort final flush on shutdown."""
+        """Best-effort final flush on shutdown; what is still in memory then goes to the spool (kept for the next run)."""
         if not len(self):
             return
-        try:
+        with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self.flush(), timeout=timeout)
-        except TimeoutError:
-            log.warning("gate shipper: shutdown flush timed out; %d events lost", len(self))
+        if not self._in_memory():
+            return
+        if self._spool is not None:
+            self._spool_retry_at = 0.0
+            await self._spill(0)
+        if self._in_memory():
+            log.warning("gate shipper: shutdown flush incomplete; %d events lost", self._in_memory())
+        elif len(self):
+            log.info("gate shipper: %d events remain in the disk spool for the next start", len(self))
 
     def snapshot(self) -> dict[str, object]:
         self.stats.queued = len(self)

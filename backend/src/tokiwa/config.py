@@ -459,6 +459,12 @@ class GateSettings(BaseModel):
     # rest are counted in /__tokiwa/health; 0 = no cap). The gate.http event still comes when the request ends. 0 s = off.
     inflight_report_seconds: float = Field(default=15.0, ge=0)
     inflight_report_max_per_minute: int = Field(default=30, ge=0)
+    # Audit #193: past half of --max-queue (events in memory) the oldest are moved to append-only files in this directory
+    # (created 0700, files 0600) and sent first once the server answers again. None = <server.data_dir>/gate-spool-<sensor_id>.
+    # Total size cap in MiB; beyond it the oldest segments are deleted and counted in the gate.health drop report.
+    # 0 = no spool (memory only, as before). A directory that cannot be written is a warning, not an error.
+    spool_max_mb: int = Field(default=256, ge=0, le=100_000)
+    spool_dir: Path | None = None
 
 
 class AgentSettings(BaseModel):

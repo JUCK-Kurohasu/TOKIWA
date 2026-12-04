@@ -166,6 +166,8 @@ class Gate:
             flush_interval=settings.flush_interval_seconds,
             max_queue=opts.max_queue,
             sensor_id=settings.sensor_id,
+            spool_dir=_spool_dir(settings),
+            spool_max_bytes=settings.spool_max_mb * 1024 * 1024,
         )
         self.limiter = TokenBucketLimiter(clock=clock)
         self.builder = EventBuilder(
@@ -210,6 +212,7 @@ class Gate:
             log.warning("gate: no ingest token configured; the server will reject events and policy fetches")
         # The saved copy first (audit #32): if the server is unreachable, the restart does not lift blocks.
         await asyncio.to_thread(self.policy.load_cache)
+        await self.shipper.open_spool()  # events an earlier run could not deliver (#193)
         if self.options.initial_policy_fetch:
             await self.policy.refresh()
         self._tasks = [
@@ -870,6 +873,16 @@ def _policy_cache_file(settings: GateSettings) -> Path | None:
         return settings.policy_cache_file
     safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", settings.sensor_id)[:64] or "gate"
     return get_settings().server.data_dir / f"gate-policy-{safe_id}.json"
+
+
+def _spool_dir(settings: GateSettings) -> Path | None:
+    """Where events that did not fit in memory wait for the server (audit #193); None when the spool is off."""
+    if settings.spool_max_mb <= 0:
+        return None
+    if settings.spool_dir is not None:
+        return settings.spool_dir
+    safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", settings.sensor_id)[:64] or "gate"
+    return get_settings().server.data_dir / f"gate-spool-{safe_id}"
 
 
 def _trusted_proxy_table(settings: GateSettings) -> IpTable[bool] | None:
