@@ -216,6 +216,16 @@ class WebDetectionSettings(BaseModel):
         ]
     )  # fmt: skip
     nosql_generic_severity: Literal["low", "medium"] = "low"
+    # web.mass_assignment: field names a client should not set on itself. Admin consoles and signup forms send these
+    # legitimately, so the default is low and it rises to medium only next to another API attack sign. Names are
+    # compared case-insensitively ignoring "_" and "-".
+    mass_assignment_fields: list[str] = Field(
+        default_factory=lambda: [
+            "role", "roles", "isAdmin", "admin", "isSuperuser", "superuser", "isStaff", "permissions",
+            "privileges", "userRole", "accessLevel", "isVerified", "emailVerified", "isOwner", "scopes",
+        ]
+    )  # fmt: skip
+    mass_assignment_severity: Literal["low", "medium"] = "low"
 
 
 def default_sigma_rule_dirs(package_file: Path | None = None, prefix: Path | None = None) -> list[Path]:

@@ -146,6 +146,7 @@ OWASP API Top 10 の上位（BOLA・プロパティ認可・認証）は、イ�
 |---|---|---|---|---|
 | `web.nosql_injection` | MongoDB 風の演算子注入（`{"password":{"$ne":null}}`、`pass[$regex]=.*`） | T1190, T1110 | high / medium / low | `nosql.code_operator`(high: `$where` `$function` `$accumulator`), `nosql.credential_operator`(high: 認証情報らしいフィールド（`nosql_credential_fields`）に演算子。JSON は親が分からないので「ボディに認証情報キーと演算子キーが両方ある」で判定), `nosql.login_operator`(medium: ログイン系パス（`login_path_regex`）の演算子), `nosql.operator`(`nosql_generic_severity`、既定 low)。演算子単体を low にしたのは、Strapi の `filters[x][$in]`・Feathers の `$or` のように REST の通常構文として使う API があるため。`nosql_operators` で認識する演算子を変えられる。値として渡された演算子（`pass=$ne`）や文字列中の dotted path は見ない。Sigma の `$where` ルール（`be88336f`、`web.sqli` に重複扱い）とは別に鳴る |
 | `web.proto_pollution` | JavaScript のプロトタイプ汚染（`{"__proto__":{"isAdmin":true}}`、`?__proto__[x]=1`、`constructor[prototype]`） | T1190 | high / medium | `proto.dunder_proto`(high: `__proto__` が JSON キーまたはパラメータ名の一部), `proto.constructor_prototype`(high: パラメータ名で `constructor` の直後に `prototype`), `proto.constructor_prototype_keys`(medium: 1 つの JSON に `constructor` と `prototype` の両キー。キーは平らな一覧なので隣接は分からない)。値（lodash `set` に渡す `"__proto__.x"` 等）・URL パス・Cookie は見ない。RSC Flight 経由の `$1:__proto__:then` は `web.rsc_action_abuse` |
+| `web.mass_assignment` | 書き込み要求の権限系フィールド（`{"role":"admin","isAdmin":true}` を PATCH。OWASP API3） | T1190, T1068 | **low**（既定）/ medium | `mass_assignment.privileged_field`(low), `mass_assignment.privileged_field_with_other_sign`(medium)。**フィールド名だけ**を見る（値は見ない・保存しない）ので、管理画面やサインアップの hidden `role` と区別できない。そのため既定は low で、(a) 同じ要求に NoSQL 演算子・`__proto__` がある、または (b) 同じ主体（キャンペーン→セッション→IP。`web_api_common.actor_key`）が `api_signal_window_seconds` 以内に別の API 攻撃（`web.nosql_injection` / `web.proto_pollution`）を出していたときだけ medium。(b) は「その検知より後の要求」からで、遡って上がらない。POST / PUT / PATCH のみ（GET の `?role=` は絞り込みとして対象外）。`mass_assignment_fields`（大小・`_` `-` 無視）で自分の API が使う名前を外す・足す、`mass_assignment_severity` を medium にして常時 medium にもできる |
 
 ## 3. レート / 振る舞い検知器（`ctx.window`, 送信元 IP ごと, イベント時刻基準）
 
@@ -177,6 +178,7 @@ OWASP API Top 10 の上位（BOLA・プロパティ認可・認証）は、イ�
 | `allowed_methods` | GET HEAD POST PUT DELETE PATCH OPTIONS | rare_method の許可リスト（WebDAV 環境では PROPFIND 等を追加） |
 | `api_signal_window_seconds` | 600 | 弱い API 検知（`web.mass_assignment`）が「同じ主体が直前に別の API 攻撃の形を出した」と数える時間（イベント時刻） |
 | `nosql_operators` / `nosql_credential_fields` / `nosql_generic_severity` | 演算子 25 種 / パスワード・トークン系 18 種 / low | `web.nosql_injection` の認識する演算子、認証情報とみなすフィールド名（`_` `-` と大小は無視）、演算子単体の重大度（low または medium） |
+| `mass_assignment_fields` / `mass_assignment_severity` | role, roles, isAdmin, admin, isSuperuser ... 15 種 / low | `web.mass_assignment` が見るフィールド名（大小・`_` `-` 無視）と、単独のときの重大度（low または medium） |
 
 個別の検知器の有効/無効は `detection.disabled_detectors` または detectors API（sigma タスク）で切り替える。
 
