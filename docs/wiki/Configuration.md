@@ -116,6 +116,7 @@ deception:
 | `llm_app_paths` | `/api/chat`, `/v1/chat/completions`, `/chat` | プロンプトインジェクションの監視対象とする HTTP パス |
 | `session_idle_timeout_seconds` | 1800 | この時間アクセスがなければ別セッションとみなす |
 | `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | 同じ接頭辞・同じ宛先ホスト・同じ種類のクライアントのアクセスを 1 つのキャンペーンにまとめる（ADR-0008）。Web アラートの重複排除・インシデントの相関・対処提案の集約に使い、AI 判定には使わない |
+| `prefix_rotation_enabled` / `prefix_rotation_window_seconds` / `prefix_rotation_min_addresses` | true / 600 / 16 | 同じ IPv6 /64 の異なるアドレスが窓の中にこの数以上あれば、アドレスを回している（自動化の兆候）として検知 `net.prefix_rotation`（low、4 倍で medium）。多数のホストが入る /64（社内 LAN・共有ホスティング）では誤検知しうるので、しきい値を上げるか許可リストに入れる。イベントの `source.ip_prefix`（IPv4 /24・IPv6 /64）はサーバー側で付け、送信側の値は破棄する |
 | `ai_agent_threshold` | 0.7 | AI エージェントと判定する AI スコアのしきい値 |
 | `max_future_skew_seconds` | 120 | センサーの時計が進んでいても許す秒数。これより未来の時刻のイベントは受信時刻に置き換え、タグ `clock_skew` とラベル `ingest.original_timestamp`（元の時刻）を付ける（監査ログ `ingest.clock_skew` はトークンごとに 10 分に 1 回）。過去の時刻（遅延・再送）はそのまま |
 | `token_monitor_enabled` / `token_monitor_window_seconds` | true / 300 | 取り込みトークンごとの振る舞いの監視（監査 #40）。ウィンドウごとに件数・dataset・センサー ID を数え、いつもと違えばアラート `sensor.token_anomaly`（送信元 IP なし = 対処の提案にはつながらない） |
@@ -181,6 +182,8 @@ deception:
 | `gate.trusted_proxies` | `[]` | `X-Forwarded-For` を読む接続元（前段 LB / CDN の IP・CIDR）。空は従来動作（全接続元を信頼）で警告 |
 | `gate.body_idle_timeout_seconds` / `gate.body_total_timeout_seconds` | 15 / 120 | リクエストボディの無通信 / 全体の上限。超えると 408。0 で無制限 |
 | `gate.max_requests_per_client` | 64 | 同じ送信元 IP の処理中リクエスト数の上限。超えると 429。0 で無制限。LB の背後では `trust_forwarded_for` + `trusted_proxies` が前提（無いと全利用者が 1 アドレスに見える） |
+| `gate.inflight_report_seconds` / `gate.inflight_report_max_per_minute` | 15 / 30 | 応答が終わらない要求を、終わる前に 1 回だけ `gate.health`（タグ `gate:in_progress`）で知らせるまでの秒数と、1 分あたりの上限（0 秒で無効、上限 0 で無制限）。`/__tokiwa/health` の `inflight` に処理中の件数と最古の経過秒数 |
+| `gate.spool_max_mb` / `gate.spool_dir` | 256 / なし（`<server.data_dir>/gate-spool-<sensor_id>`） | サーバー停止中にメモリ（`--max-queue`）の半分を超えた送信待ちを置くディスクの上限（MiB。0 でメモリのみ）と場所。復旧後に古い順に送る |
 | `gate.persist_policy` / `gate.policy_cache_file` / `gate.policy_cache_max_age_hours` | true / なし（`<server.data_dir>/gate-policy-<sensor_id>.json`）/ 168 | 取得したポリシーを保存し、起動時にサーバー不達でも強制する |
 | `agent.server_url` | `http://127.0.0.1:8788` | TOKIWA サーバー |
 | `agent.ingest_token` | なし | API トークン（scope: ingest） |

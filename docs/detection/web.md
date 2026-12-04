@@ -146,6 +146,28 @@ medium は LLM トリアージ（`triage.min_severity_for_llm` 既定 medium）�
 発報後は送信元ごとに 1 窓分沈黙し（クールダウン）、継続中の攻撃はエンジンの fingerprint 重複排除で 1 アラートの
 `count` 増加として表れる。
 
+### 3.1 接頭辞内のアドレス回転（`detect/detectors/net_prefix_rotation.py`、#201）
+
+| id | 意図 | MITRE | 既定重大度 | 条件（既定値） |
+|---|---|---|---|---|
+| `net.prefix_rotation` | /64 を持つ IPv6 の主体が要求ごとにアドレスを替えて、アドレス単位の制限・遮断をすり抜ける（自動化ツールの兆候） | なし（TODO(verify): 対応する技術の選定） | low（しきい値の 4 倍で medium） | 同じ IPv6 /64 の **異なるアドレス** が 600 秒窓に ≥ 16 個 |
+
+- 接頭辞はサーバー側の enricher（`tokiwa.enrich.ip_prefix`）が付ける `source.ip_prefix`（IPv4 は /24、IPv6 は /64。長さは
+  `detection.campaign_prefix_v4/v6`）。**Gate や送信側が付けた値は破棄**する（ingest だけのトークンでも偽造できるため。#40 と同じ系統）。
+  検知器は IPv6 だけを見る（IPv4 の /24 に多数のアドレスがあるのは NAT・共有レンジで普通）。
+- 1 つの端末は普通 1 個から数個のアドレス（固定 + 一時アドレス）しか使わない。それが 10 分に 16 個以上というのは、アドレスを
+  回すソフトウェアである可能性が高い、というだけで、攻撃だと断定するものではない。**数値は出発点であって実測ではない**
+  （TODO(verify): 実トラフィックで調整）。
+- 誤検知: 多数のホストを収容する /64（NAT の無い社内・キャンパス LAN、/64 を共有するホスティング、モバイル網のゲートウェイ）。
+  `detection.prefix_rotation_min_addresses` を上げるか、その範囲を許可リスト（`POST /alert-suppressions` の `source_cidr`。
+  アラートの `source_ip` は最後に見たアドレス）に入れる。調整: `prefix_rotation_enabled` / `prefix_rotation_window_seconds` /
+  `prefix_rotation_min_addresses`。
+- 対処: 検知器自身は何も提案しない。トリアージが遮断等を勧めた場合、証拠に同じキャンペーンのアドレスが `triage.campaign_min_ips` 以上あれば
+  **/64 で 1 件**の提案にまとまり、範囲の提案は **自動承認されない**（ADR-0008 C、`response.auto_approve_enabled` を有効にしても人が決める）。
+  ルール判定のトリアージは high 以上でしか提案しない（この検知器は medium まで）。
+- 状態はプロセス内メモリ（再起動で消える。そのあと 1 窓ぶん気付くのが遅れる）。追跡する /64 は最大 20,000、1 つの /64 あたり最大 2,048 アドレス
+  （超えたら最近見ていない順に捨てる＝単一アドレスの /64 を大量に送られてもメモリは増えないが、捨てられた /64 の数え直しが起きる）。
+
 ## 4. 設定（`detection.web`、env 例 `TOKIWA_DETECTION__WEB__FLOOD_MAX_RPS=50`）
 
 | キー | 既定 | 説明 |

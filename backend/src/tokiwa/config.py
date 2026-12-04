@@ -233,6 +233,13 @@ class DetectionSettings(BaseModel):
     campaigns_enabled: bool = True
     campaign_prefix_v4: int = Field(default=24, ge=8, le=32)
     campaign_prefix_v6: int = Field(default=64, ge=32, le=128)
+    # Audit #201 (detector net.prefix_rotation): an IPv6 /64 (campaign_prefix_v6) from which this many *different* addresses
+    # reach the protected hosts within the window is rotating addresses, a sign of automation (one device normally uses one
+    # or a few). Counts addresses seen in the last window; a shared /64 (a campus or office LAN with many hosts, a hosting
+    # provider's customers) can legitimately reach it: raise the threshold or add an allowlist for that network.
+    prefix_rotation_enabled: bool = True
+    prefix_rotation_window_seconds: float = Field(default=600.0, ge=10.0, le=86_400.0)
+    prefix_rotation_min_addresses: int = Field(default=16, ge=2, le=100_000)
     # Paths of LLM-backed applications protected by TOKIWA (prompt-injection detection applies here).
     llm_app_paths: list[str] = Field(default_factory=lambda: ["/api/chat", "/v1/chat/completions", "/chat"])
     session_idle_timeout_seconds: int = 1800
