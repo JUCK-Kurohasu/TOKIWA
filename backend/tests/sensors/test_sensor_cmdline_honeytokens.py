@@ -114,7 +114,7 @@ SURVIVES: dict[str, tuple[list[str], Slot]] = {
         ["curl", "-u", f"{DBUSER}:{DBPASS}", "https://shop.example/"],
         Slot.DB_USER,
     ),
-    # known gap: a positional password is not recognised as a secret by mask_argv, so it leaks into telemetry.
+    # known gap (#247): a positional password is not recognised as a secret by mask_argv, so it leaks into telemetry.
     # It trips today; flip this row to MASKED when mask_argv learns htpasswd-style positional passwords.
     "known_gap_positional_password": (["htpasswd", "-b", "/etc/pw", "admin", DBPASS], Slot.DB_PASSWORD),
 }
@@ -287,7 +287,7 @@ async def test_known_gap_learn_mode_first_snapshot_is_not_matched(
     ingest_headers: dict[str, str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """known gap: with ports_first_snapshot=learn the first snapshot derives no PORT_CHANGE, so a decoy token in
+    """known gap (#248): with ports_first_snapshot=learn the first snapshot derives no PORT_CHANGE, so a decoy token in
     the argv of a process already listening when the agent starts never trips (until that listener changes).
     A listener that appears later still trips (positive control: the miss is the first snapshot only).
     Flip the first assertion when the matcher also scans port.listeners[].process.cmdline."""
