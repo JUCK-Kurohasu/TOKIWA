@@ -121,15 +121,18 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
     rfc-editor.org・ietf.org に出られず未確認（`TODO(verify)`）。どの CDN がどのヘッダに従うかも未確認。
   - **#215 = B**: `agent.send_cmdline` の既定を false（`HostSensor` の引数の既定も false）。同梱の検知器と Sigma ルール 25 本は cmdline を読まない
     ことをコードで確認済み（読むのは自作の Sigma ルール・デコイ照合・調査画面）。既存環境はアップデートで cmdline が来なくなる（リリースノート要）。
-    **ハニートークン照合のテストを追加（2026-12-05、`tests/sensors/test_sensor_cmdline_honeytokens.py`、35 件）**: 実際の
+    **ハニートークン照合のテストを追加（2026-12-05、`tests/sensors/test_sensor_cmdline_honeytokens.py`、39 件）**: 実際の
     `HostSensor`（伏字込み）→ `match_event`、と ingest → `deception.trip` のアラートまでの両方で確認。結果（既定の伏字設定での例）:
-    照合される = 位置引数・独自ヘッダ・URL のパス／クエリ・`AWS_ACCESS_KEY_ID=`・DB ユーザー名（`mysql -u` / `curl -u` の
-    パスワードが伏字でもユーザー名で発火）。照合されない = 秘密名のオプション・ヘッダ・環境変数の値、`-p` / `-a` / `sshpass -p`、
+    照合される = 位置引数・独自ヘッダ・URL のパス・秘密名でないクエリ（`?ref=` `?key=`）・`AWS_ACCESS_KEY_ID=`・DB ユーザー名
+    （`mysql -u` / `curl -u` のパスワードが伏字でもユーザー名で発火）。照合されない = 秘密名のオプション・ヘッダ・環境変数・
+    クエリ（`?token=` `?api_key=`）の値、`-p` / `-a` / `sshpass -p`、
     URL の `user:pass@`（ユーザー名ごと伏字）。cmdline 中の AI カナリアは `ai_canary_token`（観測）で AI 追従にはならない。
     待ち受けのプロセスは、サーバー派生の `port_change` が `process` を持つので照合される（当初の探索では「照合されない」と
     誤認していた。生のスナップショットにだけ `match_event` を当てていたため。ingest 経由の実測で訂正）。
     既知の穴として固定したもの（直したらテストを反転）: (i) `htpasswd -b … <パスワード>` の位置引数パスワードは伏字にならず
     テレメトリに残る、(ii) `ports_first_snapshot: learn` だと起動時から待ち受けていたプロセスは照合されない。
+    （参考・要判断）`?key=`・`?ref=`・`?id=`・`?sig=`・`?code=` は伏字にならない。ハニートークン検知には有利だが、本物の鍵や
+    署名・認可コードが cmdline の URL で渡ると `send_cmdline=true` のときテレメトリに残る（影響の大きさは未評価）。
     Issue 化はユーザー確認待ち。Wiki Sensors（4 言語）の「引数のハニートークンも伏字で照合されない」は言い過ぎだったので訂正、
     docs/deception.md §3 にコマンドラインの表を追加。
   - HANDOFF の旧記述の訂正: 判断の材料として「`TOKIWA_ENV` を読むコードは無い」と伝えたのは誤り。`Settings.env`（dev / prod / test）として

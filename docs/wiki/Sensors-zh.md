@@ -192,8 +192,9 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   `mysql -pX`・`redis-cli -a X`・`sshpass -p X`・`curl -u user:X`・`smbclient -U user%X` 等常见工具的选项、`*_KEY=X` 等环境变量赋值、
   URL 中的凭据）。程序名、选项名和路径会保留。作为位置参数传入的密码等可能不会被遮盖。
   在 `send_cmdline=false`（默认）期间，命令行中的蜜罐令牌完全不会被匹配。发送命令行时，也只有经过上述遮盖后仍保留的值才会被匹配
-  （以下是默认遮盖设置下的示例，并非完整列表）。位置参数、自定义头（`-H "X-Custom: 值"`）、URL 的路径和查询、DB 用户名、AWS 访问密钥 ID
-  会被匹配。名称表明是机密的选项、头和环境变量（`--token`、`Authorization`、`AWS_SECRET_ACCESS_KEY=` 等）的值，以及 URL 中的凭据
+  （以下是默认遮盖设置下的示例，并非完整列表）。位置参数、自定义头（`-H "X-Custom: 值"`）、URL 的路径、`ref=` 这类中性名称的查询、DB 用户名、
+  AWS 访问密钥 ID 会被匹配。名称表明是机密的选项、头、环境变量和查询（`--token`、`Authorization`、`AWS_SECRET_ACCESS_KEY=`、`?token=`、
+  `?api_key=` 等）的值，以及 URL 中的凭据
   （`user:pass@` 连同用户名一起遮盖）不会被匹配。匹配发生在记录新连接或新监听时（包括主机的首次快照）。但在 `agent.ports_first_snapshot: learn` 时，代理启动时已在监听的进程不会被匹配。命令行中出现 AI 金丝雀的值时，
   只视为"观测到该值"，不会断定为 AI 遵从了指示。
   TOKIWA 自身的进程（`tokiwa gate` / `agent` / `serve`、`python -m tokiwa`）不发送任何参数，只发送子命令，例如

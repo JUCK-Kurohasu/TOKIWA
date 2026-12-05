@@ -203,9 +203,10 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   may not be masked.
   Honeytokens in command lines are never matched while `send_cmdline=false` (the default). When command lines are sent, only
   what survives this masking is matched (examples under the default masking settings, not a complete list). Positional
-  arguments, custom headers (`-H "X-Custom: value"`), URL paths and queries, DB user names and AWS access key IDs are matched.
-  Values of options, headers and environment variables named like a secret (`--token`, `Authorization`,
-  `AWS_SECRET_ACCESS_KEY=` and so on) and credentials in URLs (`user:pass@` is masked including the user name) are not matched.
+  arguments, custom headers (`-H "X-Custom: value"`), URL paths, queries with a neutral name such as `ref=`, DB user names and
+  AWS access key IDs are matched. Values of options, headers, environment variables and queries named like a secret (`--token`,
+  `Authorization`, `AWS_SECRET_ACCESS_KEY=`, `?token=`, `?api_key=` and so on) and credentials in URLs (`user:pass@` is masked
+  including the user name) are not matched.
   Matching happens when a new connection or a new listener is recorded (including the host's first snapshot). With
   `agent.ports_first_snapshot: learn`, however, processes already listening when the agent starts are not matched. An AI canary value in a
   command line counts as "value observed", never as an AI that followed the instruction.

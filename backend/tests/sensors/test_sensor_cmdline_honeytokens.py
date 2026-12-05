@@ -102,8 +102,10 @@ def test_fixture_values_are_usable_tokens() -> None:
 SURVIVES: dict[str, tuple[list[str], Slot]] = {
     "positional": (["python3", "agent.py", API], Slot.API_KEY),
     "custom_header": (["curl", "-H", f"X-Custom: {API}", "https://shop.example/"], Slot.API_KEY),
+    "url_path": (["curl", f"https://shop.example/files/{API}/"], Slot.API_KEY),
+    # queries whose name is not secret-like survive (`key=` included); secret-like names are in MASKED below
     "url_query_key": (["curl", f"https://shop.example/api?key={API}"], Slot.API_KEY),
-    "url_query_other": (["curl", f"https://shop.example/api?ref={API}"], Slot.API_KEY),
+    "url_query_neutral_name": (["curl", f"https://shop.example/api?ref={API}"], Slot.API_KEY),
     "aws_key_id_env": (["env", f"AWS_ACCESS_KEY_ID={AKID}", "aws", "s3", "ls"], Slot.AWS_KEY_ID),
     "aws_configure_key_id": (["aws", "configure", "set", "aws_access_key_id", AKID], Slot.AWS_KEY_ID),
     # the pair's password is masked, but the DB user name alone still trips
@@ -140,6 +142,8 @@ MASKED: dict[str, tuple[list[str], str]] = {
     "api_key_header": (["curl", "-H", f"X-Api-Key: {API}", "https://shop.example/"], API),
     "authorization_bearer": (["curl", "-H", f"Authorization: Bearer {API}", "https://shop.example/"], API),
     "canary_header": (["curl", "-H", f"x-debug-auth: {CANARY}", "https://shop.example/"], CANARY),
+    "url_query_token": (["curl", f"https://shop.example/api?token={API}"], API),
+    "url_query_api_key": (["curl", f"https://shop.example/api?api_key={API}"], API),
     "aws_secret_env": (["env", f"AWS_SECRET_ACCESS_KEY={ASECRET}", "aws", "s3", "ls"], ASECRET),
     "mysql_password_only": (["mysql", "-u", "root", f"-p{DBPASS}", "-h", "db"], DBPASS),
     # URL credentials are masked as a whole, so even the decoy DB user name is lost
@@ -215,19 +219,28 @@ async def _ingest_trip_alerts(
     return [a for a in rows if a.detector == "deception.trip"]
 
 
-def _listener_events(argv: list[str]) -> list[Event]:
-    """A process that only listens (no connection): the agent sends one PORT_SNAPSHOT."""
-    procs = {400: {"name": argv[0], "exe": f"/usr/bin/{argv[0]}", "cmdline": argv}}
-    sensor = HostSensor(
-        "sensor-1",
-        "web-1",
-        ephemeral_range=(32768, 60999),
-        send_cmdline=True,
-        psutil_module=fake_psutil(lambda: [listen("0.0.0.0", 8080, 400)], procs),
-    )
-    events = sensor.collect_events()
-    assert [e.kind for e in events] == [EventKind.PORT_SNAPSHOT]
-    return events
+class _ListenerHost:
+    """Processes that only listen (no connection): every agent cycle sends one PORT_SNAPSHOT."""
+
+    def __init__(self, host: str) -> None:
+        self.listeners: list[Any] = []
+        self.procs: dict[int, dict[str, Any]] = {}
+        self.sensor = HostSensor(
+            "sensor-1",
+            host,
+            ephemeral_range=(32768, 60999),
+            send_cmdline=True,
+            psutil_module=fake_psutil(lambda: list(self.listeners), self.procs),
+        )
+
+    def start(self, pid: int, port: int, argv: list[str]) -> None:
+        self.procs[pid] = {"name": argv[0], "exe": f"/usr/bin/{argv[0]}", "cmdline": argv}
+        self.listeners.append(listen("0.0.0.0", port, pid))
+
+    def cycle(self) -> list[Event]:
+        events = self.sensor.collect_events()
+        assert [e.kind for e in events] == [EventKind.PORT_SNAPSHOT]
+        return events
 
 
 @pytest.mark.usefixtures("_fresh_deception_index")
@@ -258,7 +271,9 @@ async def test_listener_process_trips_through_the_derived_port_change(
     new listener (enrich/ports.py) that carries the owning process, cmdline included, so a listener trips once
     when it appears (with the default ports_first_snapshot=info, also on the host's first snapshot)."""
     env = await _env_decoy(client, admin_headers)
-    events = _listener_events(["python3", "srv.py", env["token"]])
+    host = _ListenerHost("listener-info-1")
+    host.start(400, 8080, ["python3", "srv.py", env["token"]])
+    events = host.cycle()
     assert all(_trips(e) == [] for e in events)  # not the raw snapshot ...
     alerts = await _ingest_trip_alerts(client, ingest_headers, events)
     assert len(alerts) == 1  # ... but the derived event
@@ -274,11 +289,15 @@ async def test_known_gap_learn_mode_first_snapshot_is_not_matched(
 ) -> None:
     """known gap: with ports_first_snapshot=learn the first snapshot derives no PORT_CHANGE, so a decoy token in
     the argv of a process already listening when the agent starts never trips (until that listener changes).
-    Flip when the matcher also scans port.listeners[].process.cmdline."""
+    A listener that appears later still trips (positive control: the miss is the first snapshot only).
+    Flip the first assertion when the matcher also scans port.listeners[].process.cmdline."""
     monkeypatch.setenv("TOKIWA_AGENT__PORTS_FIRST_SNAPSHOT", "learn")
     reset_settings_cache()
     env = await _env_decoy(client, admin_headers)
-    alerts = await _ingest_trip_alerts(
-        client, ingest_headers, _listener_events(["python3", "srv.py", env["token"]])
-    )
-    assert alerts == []
+    host = _ListenerHost("listener-learn-1")
+    host.start(400, 8080, ["python3", "srv.py", env["token"]])
+    assert await _ingest_trip_alerts(client, ingest_headers, host.cycle()) == []  # the gap
+    host.start(401, 9090, ["python3", "worker.py", env["token"]])
+    later = await _ingest_trip_alerts(client, ingest_headers, host.cycle())
+    assert len(later) == 1
+    assert later[0].details["trip_type"] == "honeytoken" and later[0].details["asset_id"] == env["id"]
