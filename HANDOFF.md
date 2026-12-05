@@ -3,9 +3,9 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-04（監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理・PR JUCK-Kurohasu/TOKIWA#241・「簡単な Issue の片付け」PR JUCK-Kurohasu/TOKIWA#242 は
-すべて main にマージ済み（#242 は 2026-12-04 04:11 UTC、main = `e08e19e`）。ブランチ `claude/optimistic-lovelace-v7xlvq`（ドラフト PR JUCK-Kurohasu/TOKIWA#243）で
-監査の残りの P1（Gate）・P2（Web 検知）を実装済み。残りは Wiki 翻訳と CI（下の最初の節））
+最終更新: 2026-12-05（監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理・PR JUCK-Kurohasu/TOKIWA#241・「簡単な Issue の片付け」PR JUCK-Kurohasu/TOKIWA#242・
+監査の残りの P1（Gate）・P2（Web 検知）と「判断だけで閉じられる」6 件の PR JUCK-Kurohasu/TOKIWA#243 は **すべて main にマージ済み**
+（#243 は 2026-12-05 02:43 UTC、main = `7c3bf0c`）。#243 のテストで固定した既知の穴 2 件を #247・#248 に切り出し済み（下の最初の節））
 状態: **第 1 波はすべて main にマージ済み**。GitHub Actions の CI 全ジョブ緑（#242 の head で確認）。
 **第 2 波の仕様**（`docs/tasks/wave2-*.md`）は一部が古い（Alembic は #162 で導入済み、retention は #80、web_spray は #75、scoring-tuning は
 下の P7、live-llm-eval は実 LLM 群と重なる）。第 2 波を別の山として扱わず、**監査の残りを下の作業パッケージで進める**。§0 は経緯として残す。
@@ -130,14 +130,17 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
     待ち受けのプロセスは、サーバー派生の `port_change` が `process` を持つので照合される（当初の探索では「照合されない」と
     誤認していた。生のスナップショットにだけ `match_event` を当てていたため。ingest 経由の実測で訂正）。
     既知の穴として固定したもの（直したらテストを反転）: (i) `htpasswd -b … <パスワード>` の位置引数パスワードは伏字にならず
-    テレメトリに残る、(ii) `ports_first_snapshot: learn` だと起動時から待ち受けていたプロセスは照合されない。
+    テレメトリに残る → **#247**（`ldapsearch -w`・`docker login -p`・`sqlplus u/p@db` など 12 形を実測。`mask_argv` の docstring で
+    「誤検知を抑えるため意図的に対象外」とされていた範囲）、(ii) `ports_first_snapshot: learn` だと起動時から待ち受けていたプロセスは
+    照合されない → **#248**（待ち受けへの inbound 接続の `CONNECTION` でも照合されるので、穴は「接続が観測されない待ち受け」に限られる。
+    同名プロセスが引数を変えて 1 周期以内に再起動した場合も照合されない、はコードから読んだだけで未テスト）。
     （参考・要判断）`?key=`・`?ref=`・`?id=`・`?sig=`・`?code=` は伏字にならない。ハニートークン検知には有利だが、本物の鍵や
     署名・認可コードが cmdline の URL で渡ると `send_cmdline=true` のときテレメトリに残る（影響の大きさは未評価）。
-    Issue 化はユーザー確認待ち。Wiki Sensors（4 言語）の「引数のハニートークンも伏字で照合されない」は言い過ぎだったので訂正、
+    (i)(ii) は 2026-12-05 にユーザーの指示で別 Issue に切り出した（上）。（参考）の扱いは未決。Wiki Sensors（4 言語）の「引数のハニートークンも伏字で照合されない」は言い過ぎだったので訂正、
     docs/deception.md §3 にコマンドラインの表を追加。
   - HANDOFF の旧記述の訂正: 判断の材料として「`TOKIWA_ENV` を読むコードは無い」と伝えたのは誤り。`Settings.env`（dev / prod / test）として
     読まれていた（表示だけで挙動は変えていなかった）。今回の #206・#232 が、この値で挙動を変える最初の箇所。
-- **次の一手**: (a) ~~Wiki の翻訳~~（済み）。(b) ~~PR JUCK-Kurohasu/TOKIWA#243 の CI~~（全緑）→ ユーザーのレビュー・マージ。
+- **次の一手**: (a) ~~Wiki の翻訳~~（済み）。(b) ~~PR JUCK-Kurohasu/TOKIWA#243 の CI・マージ~~（2026-12-05 にマージ済み）。
   (c) P1・P2 の判断 7 件と「判断だけで閉じられる」6 件は決定・実装済み（上）。次は P3・P4・P5 と方針 ADR（P7・P9・P10・P12）を振る。
   任意: Wiki の es で「cabeceras」/「encabezados」が混在（翻訳前からの揺れ）。
 
