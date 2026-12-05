@@ -26,25 +26,55 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 |---|---|---|---|
 | upstream | `--upstream` | http://127.0.0.1:3000 | パス接頭辞可（`http://app/base`） |
 | listen_host / listen_port | `--listen host:port` | 0.0.0.0:8080 | `[::]:8080`, `:8080` 可 |
-| server_url | `--server` | http://127.0.0.1:8788 | |
+| server_url | `--server` | http://127.0.0.1:8788 | TOKIWA サーバー。`https://` なら下の TLS 設定が効く |
+| server_ca_file | `--server-ca-file` | なし | サーバー証明書を発行した CA の PEM。**公開 CA の一覧の代わりに**これだけを信頼する（curl `--cacert` と同じ）。Gate は `trust_env=False` で `SSL_CERT_FILE` を読まないので、社内 CA・自己署名はここで指定する（監査 #139）。ファイルが無い・読めないと起動を拒否する（黙って公開 CA に戻らない） |
+| verify_tls | `--verify-tls/--no-verify-tls` | true | サーバー証明書を検証する（`agent.verify_tls` と同名・同義）。false は誰でもサーバーになりすませるので検証用だけ。起動時に警告 |
+| server_client_cert / server_client_key | `--server-client-cert` / `--server-client-key` | なし | サーバー（または前段のプロキシ）が相互 TLS を要求するときのクライアント証明書。鍵が同じ PEM にあれば `key` は省略可 |
 | token_file | `--token-file` | なし | 変更（mtime/サイズ/inode）時と 401 受信時に読み直す。空・読めないときは直前のトークンを維持 |
 | ingest_token | `--token-file` / env（`--token` は非推奨） | なし | scope `ingest` と `gate` が必要（`token create` の既定は `ingest` のみなので `--scope gate` を明示）。`--token` は引数が `ps`・`docker inspect` に見えるので起動時に警告する（監査 #143、docs/deploy.md §4） |
+| allow_insecure_server | `--allow-insecure-server` | false | `server_url` が **非ループバックへの平文 `http://`**（または `https://` で `verify_tls=false`）のとき、Gate は起動時に警告する（API トークンが平文で流れ、経路上の誰でもサーバーになりすませる。サーバーが返すポリシーが保護対象サイトの応答を決める）。`TOKIWA_STRICT_CONFIG=1` なら起動拒否（`trusted_proxies` と同じ型）。docker 内部ネットワーク・VPN など経路が私的なら true にして警告・拒否を止める。ループバックは `localhost` / `*.localhost` / ループバック IP リテラルだけ（名前解決はしない。`http://tokiwa:8788` は非ループバック）。同梱の deploy / lab compose の Gate は明示的に true |
+| policy_public_key / policy_public_key_file | `--policy-public-key` / `--policy-public-key-file` | なし | サーバーのポリシー署名鍵（公開鍵）のピン留め（§5「ポリシーの署名」）。値は `ed25519:<base64>`、複数ならカンマ / 空白区切り、ファイルは 1 行 1 鍵。**設定すると**署名のない・鍵が違う・改ざんされたポリシー（取得分も保存ファイルも）を拒否して最後の正しいポリシーを使い続ける。未設定は従来どおり無検証で受け入れ（health / stats は `unverified`、起動時に警告）。鍵が書式エラー・ファイルが無い / 空だと起動を拒否（誤記が黙って検証オフにならない） |
 | sensor_id | `--sensor-id` | gate-1 | イベントの `sensor_id` |
-| capture_body_bytes | `--capture-body-bytes` | 4096 | 0 で本文捕捉なし |
+| capture_body_bytes | `--capture-body-bytes` | 4096 | 本文の先頭の捕捉バイト数。0 で本文捕捉なし（末尾も捕捉しない） |
+| capture_field_chars | env / YAML | 8192 | パス・クエリ・各ヘッダ値（UA・Referer・Host も）で、伏字のあとに残す先頭の文字数（#185）。`llm.redaction.max_field_chars`（2048、LLM プロンプトの大きさ）とは別 |
+| capture_tail_chars | env / YAML | 4096 | 上の値と本文について、先頭に加えて残す末尾の文字数（本文はバイト）。0 で先頭だけ。既定の 8192 / 4096 はサーバーの検査範囲（`detection.web.max_inspect_chars` / `inspect_tail_chars`）に揃えてある。サーバーより小さくすると検知の範囲が Gate の側で狭まり、大きくしても保存が増えるだけで検査はされない |
 | batch_size / flush_interval_seconds | `--batch-size` / `--flush-interval` | 100 / 1.0 | |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | ±10% ジッタ |
 | trust_forwarded_for | `--trust-forwarded-for` | false | 信頼できる LB の背後でのみ |
 | max_request_headers | — | 100 | ヘッダ行がこれを超える要求は上流へ転送せず **431**（`gate:too_many_headers`）。0 で無効。Apache の `LimitRequestFields` と同じ既定 |
 | forward_client_headers | — | `[]` | 既定では除去する送信元 IP 系・ルーティング上書きヘッダ（§6）のうち、そのまま上流へ渡すもの。Gate の前段の信頼できるプロキシが付け、上流が読むものだけ（例: Cloudflare 配下で `["cf-connecting-ip"]`） |
+| protected_paths | — | `[]` | 上流に**実在する**が配ってはいけないファイル（Webroot の本物の `/.env`・`/.git/` など）。完全一致のパス、または `*` で終わる接頭辞（`["/.env", "/.git/*"]`。書式はデコイのパスと同じ）。一致する要求と**その表記ゆれすべて**に Gate 自身が **404** を返し、上流へは転送しない（仮想パッチ。§2 の 6）。環境変数は `TOKIWA_GATE__PROTECTED_PATHS`（JSON リスト）。サーバーのポリシーとは**無関係**（Gate のローカル設定）なので、最初のポリシーを取る前も、サーバーに繋がらない間も効く。全体に一致してしまう項目（`/`・`/*`・`/;x` など、キーが `/` になるもの）は警告して無視し、`TOKIWA_STRICT_CONFIG=1` なら起動拒否。無視した項目は `/__tokiwa/health`（運用者向け）の `degraded` に `protected_paths_rejected` として出る |
+| cdn_no_store | — | false | Gate の前に CDN を置き、CDN の設定が `Cache-Control` を上書きする場合用。Gate 自身が `Cache-Control: no-store` を付ける応答に `CDN-Cache-Control: no-store` と `Surrogate-Control: no-store` も付ける（§2 の後の注意）。環境変数は `TOKIWA_GATE__CDN_NO_STORE` |
 | tarpit_max_concurrent | — | 256 | tarpit で同時に保持する要求の上限（全体）。超えた要求は **429**（`gate:tarpit_overflow`）。0 で無制限 |
 | tarpit_max_per_client | — | 8 | 同じ送信元 IP から同時に保持する要求の上限。超えた要求は 429。0 で無制限 |
+| inflight_report_seconds | `--inflight-report-seconds` | 15 | 処理中のまま（tarpit で意図して止めた時間は除く）この秒数を超えた要求を、終了前に **1 回だけ** 「進行中」イベントとして送る（§3）。0 で無効 |
+| inflight_report_max_per_minute | — | 30 | 「進行中」イベントの 1 分あたりの上限（超えた分は送らず `/__tokiwa/health` の `inflight.suppressed` に数える）。0 で上限なし |
+| spool_max_mb | `--spool-max-mb` | 256 | 送信待ちのディスク退避（§4）の上限（MiB）。0 で退避しない（メモリのみ）。超えたら古い順に捨てて `gate.health` で報告 |
+| spool_dir | `--spool-dir` | `<server.data_dir>/gate-spool-<sensor_id>` | 退避先。ディレクトリは 0700、ファイルは 0600。Docker では `/data`（`gate-state` ボリューム） |
 
 `GateSettings` に無い運用ノブ（`GateOptions`、CLI のみ）: `--upstream-timeout`（30s, 接続 5s）、
-`--max-queue`（10000 件）、`--preserve-host/--rewrite-host`（既定は Caddy 同様にクライアントの Host を転送）、
+`--max-queue`（メモリ上の送信待ちの上限。10000 件。その半分を超えるとディスクへ退避、超えたら捨てる。§4）、`--preserve-host/--rewrite-host`（既定は Caddy 同様にクライアントの Host を転送）、
 `--access-log`、`--limit-concurrency`（uvicorn の同時接続・タスク上限。超えると 503。既定は無制限）。HTML 注入上限 2 MiB、デコイ時の本文読み取りタイムアウト 5s はコード定数。
 
 ヘルスチェック: `GET /__tokiwa/health` → `{"status":"ok"}`。ループバック/プライベート IP からは
-ポリシー版・シッパー統計・処理件数も返す（インターネットには内部情報を出さない）。プロキシもイベント化もしない。
+ポリシー版・シッパー統計・処理件数・**処理中の要求**（`inflight`: `count`=いま処理中の件数、`oldest_seconds`=最古の経過秒数（tarpit の
+意図した待ちは除く）、`reported` / `suppressed`=「進行中」イベントを送った / 上限で送らなかった累計）も返す（インターネットには内部情報を出さない）。
+プロキシもイベント化もしない。
+
+**degraded（#190）**: サーバーがポリシーを確認しない状態（不達・応答の拒否）が `server_degraded_after_minutes`（既定 2 分、0 で無効）続くと、
+ループバック/プライベート IP 向けの本文が `"status": "degraded"` と理由（`degraded`）になる。挿入 HTML・デコイの許可リストで一部を拒否している
+ときも同様。**HTTP ステータスは 200 のまま**（Docker の HEALTHCHECK と compose スモークはステータスコードを見る。サーバーが止まっただけで
+Gate を再起動させると悪化するため）。インターネットからは常に `{"status":"ok"}`（「サーバーから切り離せた」と攻撃者に教えない）。
+サーバーが再び応答すると、60 秒以上続いた不達について「ポリシーなし / 保存ファイル / 最後に取得したポリシー」で動いた時間と原因を
+`gate.health` イベント（`health.policy_event=outage`）で送る。
+既定の 2 分は、数十秒の途切れ（サーバーの再起動）では切り替わらず、以前の 5 分より早く気付ける値（ポリシーは 5 秒ごとに取得。不達の報告イベントの 60 秒しきい値 `OUTAGE_REPORT_MIN_SECONDS` はこの設定とは独立）。ロールバック・一括消失の検知は従来どおり「報告のみ」。
+
+**ポリシー経路の報告（#139 (5)・#190）**: Gate は次を `gate.health` イベント（ラベル `health.policy_event`）で送り、サーバーの検知
+`sensor.gate_policy_health` がアラートにする（送信元 IP なし＝対処提案に繋がらない。`gate` スコープの無いトークンから来た報告は無視）。
+`rejected`（署名の検証に失敗、high）、`rollback`（`generated_at` が使用中より古い。署名が有効なまま古い応答を再送された場合やサーバーの時計の
+巻き戻り、high）、`purge`（使用中の遮断 5 件以上のうち 9 割以上、またはデコイ全部が一度に消えた。サーバー側の一括取り消しでも起きる、medium）、
+`content_rejected`（許可リストで一部を拒否、low）、`outage`（上記。ポリシーなしが 1 分以上なら medium、それ以外は low）。`rollback` と `purge` は
+報告だけで、ポリシーはそのまま適用する（時計を直したサーバーで Gate が固まらないように）。同じ種類の報告は 10 分に 1 回まで。
 
 ## 2. リクエスト処理順
 
@@ -57,54 +87,82 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
    クライアントが切断したら、その時点でやめて上流へ転送しない（`gate:client_disconnect`, status 499。監査 #99: 以前は撃ちっ放しの
    要求でも 30 秒ずつ Gate の資源を保持し、攻撃者より防御側の負担になっていた）。切断の監視中に読んだ本文（64 KiB まで）は
    そのまま上流・捕捉に渡す
-6. パスが `DecoyRoute` に一致 → デコイを返す（**アップストリームへは一切転送しない**）。HTTP イベント（`gate:decoy`）+
+6. パスが `gate.protected_paths` に一致 → **404**（全メソッド。アップストリームへは**一切転送しない**・要求ボディも渡さない。HTTP イベントは残る: status 404、タグ `gate:protected_path`、label `gate.action=protected_path` と `gate.protected_path`=一致した設定の項目）。**判定は遮断・レート制限・tarpit の後**（PR #243 レビューの判断 4B）: 遮断中の相手には他のパスと同じ **403**、レート制限の枠切れなら **429**（守るパスへの要求も枠を使う）、tarpit は同じだけ待たせてから 404。先に判定すると、遮断中の相手には守るパスだけ 404・他は 403 になり、守るファイルの一覧を外から数えられた（枠も使わず tarpit も効かない）。遮断・制限された要求はもともと上流へ渡らないので、配らないことは変わらない。判定はデコイ照合と**同じ正規化**（大文字小文字、`\` → `/`、`;` 以降、NTFS `::$DATA`、末尾の `.` / 空白、`%` の二重デコード、overlong UTF-8 `%c0%ae` / `%c0%af`）で、`X-Original-URL` 等の値が一致する場合も同じ。同じパスがデコイにも載っていれば**こちらが勝つ**（デコイは返さない。deceive 中の IP にも同じ 404）。応答は deceive の汎用 404 と同じ（`Server` ヘッダの模倣・`Cache-Control: no-store` 付き）
+7. パスが `DecoyRoute` に一致 → デコイを返す（**アップストリームへは一切転送しない**）。HTTP イベント（`gate:decoy`）+
    `kind=deception` イベント（`dataset=gate.deception`, `deception.asset_id/asset_kind`）を送る。`X-Original-URL` / `X-Rewrite-URL` /
    `X-Override-URL` の値がデコイに一致する場合も同じ（`gate:route_override`。監査 #147: 上流がこのヘッダでルーティングする構成では
    要求行を `/static/app.js` にしたままデコイの実体に届いていた）
-7. `deceive` に一致する IP → 全リクエストをデコイで応答。ルール不一致なら汎用 404 デコイ（`gate:decoy_generic`。
+8. `deceive` に一致する IP → 全リクエストをデコイで応答。ルール不一致なら汎用 404 デコイ（`gate:decoy_generic`。
    DECEPTION イベントは出さない＝ノイズ回避）
-8. ヘッダ行が `max_request_headers` を超える → **431**（イベントに残せるのは 64 名までなので、見えない分を上流へ渡さない）
-9. それ以外 → アップストリームへストリーミング転送。`html_injection` があれば HTML 応答の `html_injection_positions` の位置（既定 `<body>` 直後と最後の `</body>` 直前。位置の無い古いポリシーは `</body>` 直前のみ。docs/deception.md §6）に挿入
+9. ヘッダ行が `max_request_headers` を超える → **431**（イベントに残せるのは 64 名までなので、見えない分を上流へ渡さない）
+10. それ以外 → アップストリームへストリーミング転送。`html_injection` があれば HTML 応答の `html_injection_positions` の位置（既定 `<body>` 直後と最後の `</body>` 直前。位置の無い古いポリシーは `</body>` 直前のみ。docs/deception.md §6）に挿入
 
 ゲート生成の応答（403/429/デコイ）には直近のアップストリームの `Server` ヘッダを付け、デコイが浮かないようにする。
 ゲート生成の応答には **すべて `Cache-Control: no-store`** を付ける（403/429/431/501 に加え、deceive の汎用 404・デコイ・上流障害の
 502/504。監査 #148: CDN・共有キャッシュの背後で、deceive 中の 1 IP への 404 や一時的な 502 が他の利用者に配られ得た）。
 デコイ自身が `Cache-Control` を持つ場合はそちらを使う。CDN 側で「404 も強制的にキャッシュする」設定（Edge TTL の上書き等）が
 あると `no-store` が無視され得るので、Gate の前に CDN を置く場合は確認すること（TODO(verify): 製品ごとの既定）。
+`gate.cdn_no_store=true` なら、Gate が自分で `no-store` を付ける応答に `CDN-Cache-Control: no-store`（RFC 9213）と
+`Surrogate-Control: no-store` も付ける（監査 #211。デコイ自身の `Cache-Control` があるときは付けない）。既定は false: CDN が無いと
+そのまま利用者に届き、Gate の応答の目印になる（#246）。`Vary: *` は付けない（リバースプロキシが自分の応答に生成してよいかを
+未確認のため。TODO(verify)）。どの CDN がどのヘッダに従い、利用者へ渡す前に外すかも未確認（TODO(verify)）。
 deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見比べると差になる（デコイを見破る手掛かりとしては小さい）。
 
 ## 3. 捕捉イベント（`gate.http`）
 
 - `http.method/scheme/host/path/query/headers/header_order/user_agent/referrer/content_type`
 - `headers` は最大 64 名（Web 検知器が見る上限と同じ）。**検知に使うヘッダは位置に関係なく必ず残す**（`gate.capture.PRIORITY_HEADERS`:
-  UA・Referer・Host・Origin・Cookie・Content-*・Accept-*・`Sec-Fetch-*`・Client Hints・`X-Forwarded-*`・`Forwarded`・`X-Real-IP` 等の
+  UA・Referer・Host・Origin・Cookie・`Authorization`・`X-Api-Key`・`X-Auth-Token`（値は伏字。`web.bola` が資格情報の有無を見る）・Content-*・Accept-*・`Sec-Fetch-*`・Client Hints・`X-Forwarded-*`・`Forwarded`・`X-Real-IP` 等の
   送信元 IP 系・`X-Original-URL` 等のルーティング上書き・Web 検知器が名前で見るヘッダ・デセプションのカナリアヘッダ）。残りの枠を
   到着順に使う（監査 #140: ダミーヘッダ 64 個を前に置くと UA 等が消えていた）。同名ヘッダは `, `（Cookie は `; `）で連結し、
   連結は 8192 文字で打ち切る。`header_order` は到着順で、同じ名前は 2 回まで
 - `request_body`: 先頭 `capture_body_bytes` を UTF-8（置換）で。テキスト系 Content-Type のみ。不明・multipart は内容で判定、
-  バイナリはサイズ（`request_body_size`）のみ。多バイト文字の途中で切れた末尾は捨てる
+  バイナリはサイズ（`request_body_size`）のみ。多バイト文字の途中で切れた末尾は捨てる。先頭 + 末尾（`capture_tail_chars`）に収まる
+  本文は全体を残し、超えたら先頭と末尾を `...[truncated N bytes]...` でつなぐ（#185。圧縮された本文・バイナリは先頭だけ。
+  末尾は先頭の切れ目から始まるので、最初の途切れたトークン（と、それが指す値）は捨ててから伏字にする。§3 の redact 参照）
 - `Content-Encoding: gzip` / `x-gzip` / `deflate`（zlib 形式・raw の両方、2 段まで、gzip の複数メンバーも）の要求ボディは、捕捉した
   先頭を **展開してから** `request_body` に入れる（監査 #141: Express の body-parser 等は展開して処理するのに、検知器は圧縮バイト列を
   見ていた）。展開後も `capture_body_bytes` で打ち切る（圧縮爆弾対策。展開するのは捕捉した先頭だけ）。`request_body_size` は
   転送路上の（圧縮された）サイズのまま。上流へは元の圧縮バイト列をそのまま送る
 - `status / response_size / response_content_type / duration_ms`（tarpit 込みのクライアント体感）/ `http_version`
 - `timestamp` = リクエスト到着時刻（AI リズム特徴量用）
+- **処理中イベント（#191）**: `gate.http` はレスポンスが完了してから作るので、完了しない要求（上流が詰まった・クライアントが接続を握り続ける）は
+  終わるまで見えなかった。`inflight_report_seconds`（既定 15 秒）を超えた要求は、完了前に 1 件だけ `gate.health`（CUSTOM）イベントを送る:
+  タグ `gate:health` + `gate:in_progress`（+ その時点の Gate のタグ）、label `health.inflight=1` / `health.inflight_age_seconds` /
+  `health.inflight_count`（そのときの処理中件数）/ `gate.request_id`。`http` は通常のイベントと同じ伏字を通した値（status なし、`duration_ms`=ここまでの経過）。
+  要求が終わったときの `gate.http` イベントにも同じ `gate.request_id` が付くので結び付けられる。**同じ要求は 1 回だけ**、全体は
+  `inflight_report_max_per_minute`（既定 30）まで。`gate.health` を使うのは、dataset を縛ったトークンでも受け付けられ（`ingest.ALWAYS_ALLOWED_DATASETS`）、
+  Web 検知器（HTTP イベントだけを見る）が同じ要求を二重に数えないため。tarpit で意図して止めている要求は対象外（止めた時間を引く）。
+  要求ごとのコストは辞書への追加と削除だけで、監視は 1 秒ごと 1 つのタスク（古い順に走査し、しきい値未満の要求で止まる）。
 - tags: `gate:blocked|rate_limited|tarpit|decoy|decoy_generic|deceive|html_injected|inject_skipped|upstream_error|client_disconnect|websocket_unsupported|body_timeout`、
   `gate:headers_truncated`（64 名を超えた・連結を打ち切った。label `gate.header_count`=受信したヘッダ行数, `gate.headers_dropped`, `gate.headers_clipped`）、
   `gate:duplicate_header`（Host・Content-Length・User-Agent・`Sec-Fetch-*` などリストでないヘッダが 2 回以上。label `gate.duplicate_headers`）、
   `gate:too_many_headers`（431）、
+  `gate:truncated`（パス・クエリ・ヘッダ値・本文のどれかが先頭 + 末尾の窓を超えて間を省いた。label `gate.truncated` = `query:12345,header:x-note:99,body:5000` のように省いた文字数（本文はバイト数）。値の中にも `...[truncated N chars]...` が残る。#185）、
   `gate:req_encoded`（要求ボディを展開した。label `gate.request_encoding`, `gate.request_body_decoded_bytes`）、
   `gate:req_encoding_unknown`（br・zstd・3 段以上など展開できない符号化。本文は記録しない）、`gate:req_decode_failed`（gzip/deflate と
   宣言したが壊れている）、`gate:client_ip_header`（§6 で除去したヘッダがあった。label `gate.stripped_headers`）、
   `gate:route_override`（`X-Original-URL` 等があった）、`gate:path_anomaly`（§5。label `gate.path_anomaly`）、
-  `gate:tarpit_overflow`（tarpit の枠が埋まっていて 429）
-- labels: `gate.action`（proxy/blocked/rate_limited/decoy/deceive/upstream_error/websocket/too_many_headers/tarpit_overflow/client_disconnect）, `gate.rule`, `gate.policy`,
+  `gate:tarpit_overflow`（tarpit の枠が埋まっていて 429）、
+  `gate:protected_path`（`gate.protected_paths` に一致して Gate が 404 を返した。ラベルは下）
+- labels: `gate.action`（proxy/blocked/rate_limited/decoy/deceive/protected_path/upstream_error/websocket/too_many_headers/tarpit_overflow/client_disconnect）, `gate.rule`, `gate.protected_path`（一致した `gate.protected_paths` の項目）, `gate.policy`,
   `gate.tarpit_ms`, `gate.upstream_ms`, `gate.decoy_asset`, `gate.peer_ip`（XFF 採用時の実ピア）, `gate.error`
 
 **送信前に `tokiwa.llm.redact`** を適用: ヘッダ（`sensitive_headers` は値を丸ごとマスク）、パス、クエリ、Referer、UA、本文。
-本文だけは `max_field_chars` ではなく `capture_body_bytes` を上限にする。生の値はキューにも残らない（捕捉時点で redact）。
+切り詰めは `llm.redaction.max_field_chars`（LLM プロンプト用、2048）ではなく `capture_field_chars` / `capture_tail_chars` /
+`capture_body_bytes` の窓で行う（#185。以前は 2048 で切っていたので、署名検知は 2048〜8192 文字目を見られなかった）。
+**値全体を伏字にしてから** 先頭と末尾を残すので、秘密が切れ目で半分だけ残ることはない。本文の末尾は Gate が全体を持っていないため、
+先頭の切れ目で始まる部分から最初の途切れたトークンを捨て（`password=`・`"password":"`・`password: `・`Bearer ` の鍵が切れた形も、
+続く値ごと）、`BEGIN` 行が省いた部分にある秘密鍵は `END` 行まで伏字にしたうえで、先頭と同じ伏字をかける。残るリスク: 鍵のない裸の値
+（カード番号など）が末尾の先頭ちょうどで切れると、最初のトークンの長さ以内の断片が残りうる（先頭の切れ目でも同じ）。
+生の値はキューにも残らない（捕捉時点で redact）。
 
-伏字・切り詰めの前に、変わった値だけを `tokiwa.payload_shapes` で分類し、表示されない攻撃の形の **種類だけ** をラベル `gate.hidden_signals`（タグ `gate:hidden_signals`）で送る（ADR-0007 C）。取り込み範囲（`capture_body_bytes`）より後ろの本文も流れる途中で最大 64 KiB まで分類する（`body_beyond`）。`secret_param`（`token=` 等の後ろの値）は、分類器が攻撃の形と判定した値だけ伏字にしない（ADR-0007 B。ヘッダ名で伏字にする Cookie 等は対象外）。
+1 イベントの保存サイズ（実測: 長い値を持つ要求だけ増える。典型的な要求は同じ）: クエリ 20 KiB で 3.1 KB → 13.4 KB、
+本文 100 KiB で 5.2 KB → 9.3 KB、UA 20 KiB + クエリ 20 KiB + 本文 100 KiB で 11.6 KB → 38.1 KB。1 つの値の上限は
+約 12.3 KB（`capture_field_chars + capture_tail_chars`）で、ヘッダ 60 本が全部その上限なら 127 KB → 482 KB。
+DB の増加量（#80）が気になるなら `capture_tail_chars` / `capture_field_chars` を下げる（下げた分だけ検知の範囲が狭まる）。
+
+伏字・切り詰めの前に、変わった値だけを `tokiwa.payload_shapes` で分類し、表示されない攻撃の形（JWT は **ヘッダ部だけ** を読んだ alg none / kid のパス・注入 / jku・x5u / 埋め込み jwk。#50 c）の **種類だけ** をラベル `gate.hidden_signals`（タグ `gate:hidden_signals`）で送る（ADR-0007 C）。取り込み範囲（`capture_body_bytes`）より後ろの本文も流れる途中で最大 64 KiB まで分類する（`body_beyond`）。`secret_param`（`token=` 等の後ろの値）は、分類器が攻撃の形と判定した値だけ伏字にしない（ADR-0007 B。ヘッダ名で伏字にする Cookie 等は対象外）。
 
 ## 4. 送信（シッパー）と fail-open
 
@@ -115,7 +173,35 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
 - `submit()` は O(1) 同期。ネットワーク I/O はバックグラウンドタスク。応答送信後にイベントを作るのでレイテンシに乗らない。
 - フルバッチ（`batch_size`）は即送信、端数は最長 `flush_interval_seconds` 待つ（小さな POST の乱発 = サーバー DB の
   トランザクション乱発を防ぐ）。
-- キュー上限（既定 10000）を超えたら **古いものから捨て**、`dropped_overflow` に計上（1 回目と 1000 件ごとに WARN）。
+- キュー上限（既定 10000）を超えたら **古いものから捨て**（普通のページ閲覧が先、監査 #55）、`dropped_overflow` に計上
+  （1 回目と 1000 件ごとに WARN）。捨てた件数は次に届く送信で `gate.health` として報告し、検知 `sensor.events_dropped` が出る。
+- **ディスク退避（#193）**: メモリ上の送信待ちが `--max-queue` の **半分** を超えると、バックグラウンドのタスクが **4 分の 1 になるまで**
+  古いもの（普通のページ閲覧が先）を追記ファイルへ移す（`spool-<連番>.jsonl`。1 MiB ごとに切り替え。`submit()` はリクエスト経路なので
+  ディスクには書かない。メモリが `--max-queue` を超えたぶんは従来どおり捨てる＝退避が追いつかない洪水に対する最後の歯止め）。
+  サーバーが戻ったら **ディスクを古い順に先に送り**、その後メモリ。各行は伏字済みのイベント 1 件（`P\t` = 普通のページ閲覧 / `N\t` = それ以外 + JSON）で、
+  新たに書き足す情報はない。
+  - **クラッシュで壊れない**: 行単位の追記（チャンクごとに `fsync`）。クラッシュで最後の行が欠けても、パースできない行は読み飛ばして
+    数え（`spool_corrupt`）、`gate.health` の破棄件数に足す（普通のページ閲覧かどうか分からないので「それ以外」として数える）。再起動後は
+    前回の残りに追記せず新しいファイルを開く。送信は **at-least-once**（読み取り位置はメモリだけなので、クラッシュ後は 1 つのファイルのうち
+    送信済みだった部分がもう一度送られうる。イベント ID は保たれる）。
+  - **サイズ上限**: `spool_max_mb`（既定 256 MiB）を超えたら古いファイルから消し、消した件数を `dropped_overflow` / `dropped_notable` に足す
+    ＝既存の破棄報告（`gate.health` / `sensor.events_dropped`）に乗る。
+  - **書けない環境**: ディレクトリが作れない・書けないときは警告して **メモリのみ** で動く。運用中に書き込みが失敗（ディスクフル等）したときも
+    警告し、イベントはメモリに戻して 60 秒は退避を試みない（`spool_errors`）。
+  - 終了時は最大 5 秒で flush し、送れなかったメモリ上の分もディスクへ退避して次回起動で送る。
+  - 状態: `/__tokiwa/health` の `shipper` に `spool_enabled / spooled / spool_bytes / spilled_total / spool_corrupt / spool_errors`。
+  - **サーバーが止まっていてよい時間の目安**: 溜められる件数 ≈ `max_queue` + `spool_max_mb` × 1 MiB ÷ 平均イベントサイズ。
+    ヘッダ 8 本ほどの GET で 1 イベントあたり約 1.1〜1.2 KB（このリポジトリの `EventBuilder` で実測。ボディ捕捉（既定 4096 バイト）や
+    ヘッダが多いと数 KB）なので、既定の 256 MiB で **約 20 万件**（POST ボディが大きければ 5 万件前後）。1 要求 = 1 イベント
+    （デコイは +1）として、停止してよい時間 ≈ 溜められる件数 ÷ 毎秒の要求数:
+    | 要求 / 秒 | メモリのみ（10000 件） | 既定のディスク退避（約 23 万件） |
+    |---|---|---|
+    | 10 | 約 17 分 | 約 6 時間 |
+    | 50 | 約 3 分 | 約 77 分 |
+    | 650（監査での Gate 単体の実測上限） | 約 15 秒（監査 L06-05 の計測） | 約 6 分 |
+    上限（`--max-queue` と `--spool-max-mb`）を超える停止は、古い順に失われ、復旧後の報告で件数が分かる。サーバー側の保守・再起動
+    （数分）は余裕で吸収できるが、**長時間の停止にはサーバーの冗長化が要る**。ディスクに空きがあることと、退避先の権限
+    （同じホストの他ユーザーに読ませない）を確認すること。数値は計算上の目安で、実測は環境による（TODO(verify): 本番相当の負荷での実測）。
 - 一時障害（接続失敗・5xx・408・429）→ バッチをキュー先頭に戻し指数バックオフ（最大 30 s）。
   恒久エラー（401 以外の 4xx: スコープ不足 403・スキーマ不一致 422）→ バッチ破棄 + ERROR（`dropped_rejected`）。
 - サーバー停止中もプロキシは止まらない。終了時は最大 5 s で残りを flush。
@@ -145,9 +231,91 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   `config.php%3b.css`）、ドットセグメント解決の後に末尾のドット・空白と NTFS の `::$DATA` を除去、**大文字小文字を区別しない**、
   末尾 `/` の有無を区別しない（`/admin/*` は `/admin` にも一致）。上流へ送る要求ターゲットは従来どおり生のまま。
   照合キーがルート（`/`）になる完全一致ルート（`/;x` など）も拒否する。`;`・NUL・`\`・二重エンコード・不正な UTF-8・末尾ドット・
-  `::$` を含むパスはタグ `gate:path_anomaly`（label `gate.path_anomaly` に理由）。overlong UTF-8（`%c0%ae`）は `.` として扱わない
-  （`invalid_utf8` の印だけ）。サーバー側の検証・保存（`normalize_path`、docs/deception.md）は大文字小文字を保つ。
+  `::$` を含むパスはタグ `gate:path_anomaly`（label `gate.path_anomaly` に理由）。サーバー側の検証・保存
+  （`normalize_path`、docs/deception.md）は大文字小文字を保つ。
+  **overlong UTF-8**（ASCII 文字を長い形で綴ったもの。`%c0%af`=`/`、`%c0%ae`=`.`、`%c1%9c`=`\`、`%e0%80%af`、`%f0%80%80%af`、`%c0%80`=NUL。
+  厳密な UTF-8 デコーダは拒否するが、古い一部のサーバーは解釈するとされる）は、**照合キーに反映する**（#213）。uvicorn は
+  `scope['path']` を `urllib.parse.unquote`（不正な UTF-8 は U+FFFD に置換）で作る（uvicorn 0.54 の `protocols/http/h11_impl.py` と `httptools_impl.py`
+  のコードで確認。他の版は未確認 TODO(verify)）ので `%c0%af` は U+FFFD 2 文字になって元のバイトを失い、`scope['raw_path']`（送られたままのターゲット）から
+  再構成して、通常の照合に外れたときだけもう一度照合する（U+FFFD を含まない通常の要求は追加コストなし）。二重エンコード
+  （`%25c0%25af`）は `scope['path']` に `%c0%af` のまま届くので、`match_key` の 2 回目のデコードの前に畳む。畳むのは ASCII（U+0000〜U+007F）の
+  overlong 形だけで、正規の UTF-8（`%e3%81%82` など）・途中で切れた列・ASCII 以外の overlong は変えない。畳んだ結果が `%` になるもの
+  （`%c0%a5`）は `%25` として扱い、もう一度デコードされない。該当すると `gate:path_anomaly` の理由に `overlong_utf8` が付く
+  （従来の `invalid_utf8` も併記）。上流へは生のターゲットを送るのは変わらない。
+  `%c0%9v` のような 16 進でない綴り（IIS 4/5 の古い挙動として知られる形）は対象外（TODO(verify): 現行の版で意味を持つか）。
+
+  **上流タイプ別の正規化プロファイル**（#213）。照合キーは下表の**和集合**を常に適用する（設定にしない）。理由: デコイは実在しない
+  ファイルなので、「どこかの上流が同じ物とみなす変形」を余計にデコイへ当てても失うものがなく、上流タイプを絞ると
+  そのタイプ以外の迂回口を再び開くだけだから。誤設定のリスクも増える。
+  | 正規化 | generic（nginx / Apache / Node 等） | tomcat 系（Tomcat / Jetty / Spring） | iis 系（IIS / Windows） |
+  |---|---|---|---|
+  | 2 回目のパーセントデコード（`%252e`） | 多重デコードするアプリ・プロキシ構成が背後にある場合 | 同左 | 同左 |
+  | `;` 以降のパスパラメータ除去（`..;/`） | — | **適用**（`;jsessionid=`、`..;/`） | — |
+  | `\` を `/` として扱う | — | — | **適用** |
+  | 末尾のドット・空白、`::$DATA` の除去 | — | — | **適用**（Windows のファイル名規則） |
+  | 大文字小文字を区別しない | — | — | **適用**（NTFS 既定） |
+  | NUL 以降の切り捨て | 古い C 系 API 経由の構成 | 古い Java の `File` | — |
+  | overlong UTF-8 のデコード | 通常は拒否（TODO(verify): 版ごと） | 古い版で報告あり（TODO(verify): 版・設定 `URIEncoding`） | 古い版で報告あり（TODO(verify): 版） |
+  上の表の「適用」「報告あり」は設計上の想定であり、各製品・版での挙動は未確認（TODO(verify)）。確認できた版だけを表に書き足すこと。
 - デコイヘッダ: hop-by-hop・Content-Length/Type/Encoding・Date・CR/LF を含むものは除外。
+
+### 挿入 HTML・デコイの許可リスト（監査 #139）
+
+`html_injection` は保護対象サイトの**全 HTML ページ**に挿入され、デコイ本文はサイト自身のオリジンで返る。ポリシーの出どころがどうであれ
+（署名の検証に通った内容でも、サーバーのテンプレート設定でも）、Gate 自身が許可リスト（`gate/htmlcheck.py`）で検査し、外れるものは**返さない**。
+検査は 1 つのポリシーを採用するとき 1 回だけ（リクエストごとではない）。ポリシーの残りはそのまま強制する。
+
+- **方針は「パーサーの解釈違いに頼らない」**: ブラウザと Python の HTML パーサーは変な記法で解釈が割れる（`<scr<script>ipt>`、`<a/onclick=...>`、
+  `--!>` で終わるコメント、引用符なしの属性）。そこで正規の狭い部分集合だけを字句解析し、**解釈できない `<` はエラー**にする。属性値は引用符つきのみで
+  `<` `>` を含まず、空白は HTML の空白のみ（Unicode の空白は不可）。
+- **挿入スニペット**（`snippet`）: タグは `div span p a br hr em strong b i u small code pre blockquote ul ol li section article aside nav header footer main h1-h6
+  table系 dl dt dd`。属性は `hidden aria-hidden aria-label role style title lang dir` と `a` の `href rel tabindex` のみ（**`id` `name` `class` と `on*` は不可**。
+  DOM clobbering を避ける）。`style` は `display:none`（`!important` 可）だけ。URL は **同一サイトのパス**（`/` 始まりで `//` `/\` でない・空白や制御文字なし、`#` も可）だけで、
+  実体参照を展開した後に判定する（`javascript:` `data:` `java&#9;script:` を個別に見分けなくてよい）。コメントは `<` `>` `--` を含まず `[` `!` で始まらない。
+  `script iframe form object embed svg math style link base meta textarea img` などは許可リストに無い。32 KiB まで。末尾の閉じ忘れ・対応しない閉じタグも拒否
+  （`body_start` に挿入すると以降のページを隠してしまうため）。
+- **デコイ**: `Content-Type` は `text/plain` `text/markdown` `text/csv` `text/yaml` `application/json` `application/yaml` `application/octet-stream` `application/sql`
+  と、検査を通る `text/html`（`page`: 上のタグに `html head body title meta form label input button` と `class`、`meta` は `charset` か `name`+`content`
+  で `http-equiv` は不可、`form action` は同一サイトのパス）。`svg` `xml` `xhtml` `javascript` `css` `wasm` などは出さない。ステータスは 200–599（3xx は同一サイトの
+  `Location` つきのみ）。ヘッダは `Set-Cookie` `Refresh` `Link` `Content-Location` `Access-Control-*` `Clear-Site-Data` と外部向けの `Location` を除く（デコイ自体は返す）。
+- **見え方**: ログ ERROR（「デコイとカナリアが黙って欠ける」旨）、`/__tokiwa/health` の `policy.content_rejected` / `content_rejections`（先頭 10 件の理由。例
+  `html_injection:tag:script`、`decoy:/x.svg:content_type:image/svg+xml`）。拒否した `html_injection` は注入されず、拒否したデコイのパスは上流（本物のアプリ）が応答する。
+- **サーバーの既定の出力は全部通る**ことをテストで保証している（既定のカナリア・全言語・全テンプレート・迷路・各種デコイ。`tests/gate/test_gate_htmlcheck_server_content.py`）。
+  通らないとデセプションが黙って止まるため、**サーバーのテンプレートを変えたらこのテストを回す**。運用者が `content_template` に書いた HTML（`<style>` やスクリプトなど）は拒否されうる。
+  調整するには許可リストの定数（`gate/htmlcheck.py` の `_TAGS` / `_GLOBAL_ATTRS` / `_TEXTUAL_TYPES`）を変える（設定項目は用意していない）。
+- **やっていないこと**: Issue が挙げた「デコイは上流に既にあるパスを上書きしない」は未対応（Gate は上流のパスの一覧を持たず、ポリシー採用時に判定できない。
+  デコイのパスはサーバー側で運用者が決める）。
+
+### ポリシーの署名（監査 #139）
+
+ポリシーは「保護対象サイトが何を返すか」（遮断・デコイページ・全ページに入る HTML）を決める。経路が信用できない構成（平文 `http://`、
+TLS を中継するプロキシ、DNS の乗っ取り）で、ポリシー取得に答えられる者がサイトを書き換えられないよう、**内容**に署名する。
+
+- サーバーは Ed25519 鍵（`<server.data_dir>/gate-policy-signing.key`、PKCS#8 PEM、権限 600、初回に `secret.key` と同じ方法で原子的に作成）で、
+  **応答本文のバイト列そのもの**（先頭に固定の文脈 `tokiwa-gate-policy-v1\n` を付けたもの）に署名し、`X-Tokiwa-Policy-Signature`（base64）と
+  `X-Tokiwa-Policy-Key-Id`（公開鍵の SHA-256 先頭 16 桁）で返す。本文はサーバーが 1 回だけ JSON にして送るので、再整形・正規化は関係ない。
+- 鍵を作れない・読めない（読み取り専用の data_dir、壊れたファイル）ときも**ポリシー配信は止めない**: 署名なしで返してエラーを記録する。
+  鍵をピン留めした Gate は署名なしを拒否するので、直るまで最後のポリシーを使い続ける。
+- **公開鍵の取り出し**（管理者だけ）: サーバーのホスト / コンテナで `tokiwa gate policy-key`（`--json` も可。鍵が無ければ作る）、または
+  `GET /api/v1/gate/policy-key`（admin ロール）。出力の `ed25519:...` を各 Gate の `TOKIWA_GATE__POLICY_PUBLIC_KEY`（または
+  `--policy-public-key` / ファイル）に設定する。**鍵は信頼できる経路（サーバーのコンソール・構成管理）で渡すこと**。ポリシーと同じ信用できない経路で
+  取った鍵では意味がない。`gate` スコープのトークンでは取れない（Gate ホストは公開鍵を知っていればよく、API は管理者用）。
+- **ピン留めあり**: 署名なし・書式不正・鍵 ID が未知・署名不一致の応答は拒否し、**最後の正しいポリシーを維持**する（ログ ERROR、`/__tokiwa/health` の
+  `policy.rejected` / `policy.last_rejection`・`policy.last_error`）。保存ファイル（`policy_cache_file`）も同じ検証をして、改ざんされたもの・
+  署名のない旧形式（`policy_cache_file` を古い Gate が保存したもの）は使わない（その場合は最初の取得まで何も強制しない）。
+- **ピン留めなし**（既定・後方互換）: これまでどおり受け入れるが、起動後の最初の取得で警告し、health / stats は `policy.policy_signature: "unverified"`
+  （ピン留めあり・検証済みは `"verified"`、まだ無ければ `"none"`）。サーバーが署名していても、鍵が無ければ検証していないので `unverified`。
+- **保存ファイルの形式**: 署名があるとき、保存ファイルは 1 つのエンベロープ JSON（`format`・`key_id`・`signature`・`policy_b64`＝本文のバイト列を
+  base64）。1 ファイルを原子的に置換するので、署名だけ古いという状態が起きない。署名がなければ従来どおり本文そのまま。
+- **304**: Gate は検証済みのポリシーを持っていて、直近 60 秒以内に完全な応答を検証したときだけ `If-None-Match` を付ける。304 は本文も署名も
+  持たないので、直前に検証した署名をそのまま使い（「変わっていない」の確認）、60 秒ごとに完全な応答で検証し直す（304 を返し続ける中継による
+  凍結を 60 秒に抑える）。要求していない 304、ポリシーを持たないときの 304 は失敗として扱う。
+- **鍵のローテーション**: ピン留めは複数の鍵を受け付ける。先に新しい公開鍵を全 Gate に**追加**し（旧鍵も残す）、サーバーの
+  `gate-policy-signing.key` を削除すると、次の取得から新しい鍵で署名する（再起動不要）。全 Gate が新鍵を持ったあとで旧鍵を外す。
+  先にサーバー側を替えると、ピン留めした Gate は新しい公開鍵を渡すまでサーバーを拒否する（最後のポリシーで動き続ける）。
+  **鍵ファイルを失った場合も同じ**なので、DB と一緒にバックアップする（docs/deploy.md §7）。
+- **署名が保証しないこと**: ① 鮮度（古い応答を録っておいて再生しても、同じ内容なら署名は正しい。巻き戻し検知は別 — 下記）。② 署名したサーバー自身が
+  侵害された場合。③ gate トークンの漏えい（§5 冒頭）。署名は「経路上・保存ファイル上の改ざん」への対策で、サーバー側の入力の検証ではない。
 
 ## 6. プロキシの挙動
 
@@ -222,6 +390,8 @@ uv run python scripts/bench_gate.py [--duration 10 --concurrency 32 --inject --p
   インターネットに直接出すなら前段に nginx / LB を置く。ボディの低速送信は 408、同一 IP の同時要求超過は 429 で切る。
 - `max_requests_per_client`（64）は解決後の送信元 IP ごと。**LB / リバースプロキシの背後で `trust_forwarded_for` を有効にしていないと
   全利用者が LB の 1 アドレスに見え、サイト全体で同時 64 件までになる**。`trust_forwarded_for` + `trusted_proxies` を設定するか、0 で無効にする。
+- **`gate.protected_paths` の 404 は上流自身の 404 ページと見た目が違いうる**（本文・ヘッダの並び・`Server` 以外のヘッダ）。慎重な攻撃者は「同じ名前の存在しないパス」の 404 と見比べて、そのパスが特別（Gate が止めている）と推測できる。上流の 404 ページに合わせる機能は無い（JUCK-Kurohasu/TOKIWA#246）。遮断・レート制限・tarpit 中の相手には、守るパスも他のパスと同じ応答になる（§2 の 6）。実在するファイルは、可能なら上流側でも配らない（Webroot から外す・Web サーバーの拒否設定）のが本筋で、これは配ってはいけないファイルが実際に配られてしまうのを防ぐ仮想パッチ。
+- `gate.protected_paths` はデコイ照合と同じ正規化を使う。上流の種類を問わず全表記ゆれを一度に畳むので、その上流では別のパスになる表記（大文字小文字を区別する上流での `/.ENV` など）も 404 にする（実害はなく、見落としが無い側に倒した設計）。接頭辞の書式はデコイと同じで、`/.env*`（`/` で終わらない）は文字列の前方一致になり `/.envrc` も止める。
 - `/__tokiwa/health` の詳細は RFC1918 等の「プライベート」判定（Python `ipaddress.is_private`）に依存。
   ドキュメント用アドレス帯（TEST-NET）もプライベート扱いになる。
 - ポリシー取得 API（`GET /api/v1/gate/policy`）は respond モジュールの実装に依存。未実装の間は 404 → WARN を 1 回出し、

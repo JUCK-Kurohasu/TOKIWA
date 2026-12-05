@@ -165,6 +165,8 @@ tokiwa.example.internal {
 已登录的会话失效（API 令牌是数据库中的哈希值，因此不受影响）。
 请同时保存欺骗功能的密钥环 `deception.key`（同样位于 `/data`）。丢失后，诱饵中的伪造凭据和金丝雀的值会改变，攻击者已经拿到的值将不再被检测到（[欺骗（Mirage）](Deception-zh)）。
 
+请同时保存 Gate 的策略签名密钥 `gate-policy-signing.key`（同样位于 `/data`，在首次下发策略时创建）。丢失后，已固定公钥的 Gate 会拒绝该服务器，直到你给它新的公钥（[接入传感器](Sensors-zh) 的“策略签名”）。
+
 SQLite 使用 WAL 模式，因此不要在运行中直接复制文件，而应使用在线备份 API。
 
 ```bash
@@ -174,6 +176,7 @@ mkdir -p backups
 $C cp tokiwa:/data/backup.db  "backups/tokiwa-$(date +%F).db"
 $C cp tokiwa:/data/secret.key "backups/secret-$(date +%F).key"
 $C cp tokiwa:/data/deception.key "backups/deception-$(date +%F).key"
+$C cp tokiwa:/data/gate-policy-signing.key "backups/gate-policy-signing-$(date +%F).key"
 $C exec -T tokiwa rm /data/backup.db
 ```
 
@@ -184,11 +187,12 @@ $C stop tokiwa
 $C cp backups/tokiwa-YYYY-MM-DD.db  tokiwa:/data/tokiwa.db
 $C cp backups/secret-YYYY-MM-DD.key tokiwa:/data/secret.key
 $C cp backups/deception-YYYY-MM-DD.key tokiwa:/data/deception.key
+$C cp backups/gate-policy-signing-YYYY-MM-DD.key tokiwa:/data/gate-policy-signing.key
 $C run --rm --entrypoint sh tokiwa -c 'rm -f /data/tokiwa.db-wal /data/tokiwa.db-shm'
 $C start tokiwa
 ```
 
-使用 PostgreSQL 时，请使用 `pg_dump -Fc` / `pg_restore`，并另行保存 `secret.key` 和 `deception.key`。
+使用 PostgreSQL 时，请使用 `pg_dump -Fc` / `pg_restore`，并另行保存 `secret.key`、`deception.key` 和 `gate-policy-signing.key`。
 
 ## 升级
 

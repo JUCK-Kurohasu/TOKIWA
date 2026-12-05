@@ -22,6 +22,7 @@ dependencies = [
     "feedparser>=6.0",
     "sse-starlette>=2.1",
     "alembic>=1.13",
+    "cryptography>=43",
 ]
 
 [project.optional-dependencies]

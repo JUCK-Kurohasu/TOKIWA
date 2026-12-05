@@ -69,10 +69,10 @@ async def test_spa_traversal_still_blocked(client: httpx.AsyncClient) -> None:
         assert r.status_code in (200, 404)
 
 
-async def test_docs_exposed_by_default(client: httpx.AsyncClient) -> None:
+async def test_docs_exposed_by_default_outside_prod(client: httpx.AsyncClient) -> None:
     assert (
-        ServerSettings().expose_docs is True
-    )  # backwards compatible default (AGENTS.md / wiki link /api/docs)
+        ServerSettings().expose_docs is None
+    )  # automatic (audit #232): on outside env=prod (AGENTS.md links it)
     assert (await client.get("/api/docs")).status_code == 200
     assert (await client.get("/api/openapi.json")).status_code == 200
     # ReDoc is gone; /redoc is just a UI route of the SPA now.
@@ -88,6 +88,34 @@ async def test_docs_can_be_disabled(settings: Settings, monkeypatch: pytest.Monk
             assert r.status_code == 404, path
             assert r.json() == {"detail": "Not Found"}
         assert (await c.get("/api/v1/health")).status_code == 200
+
+
+async def test_docs_are_off_by_default_in_prod(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Audit #232: the image runs with env=prod, so a deployment does not map its API for scanners by default."""
+    async for c in _client_for(monkeypatch, TOKIWA_ENV="prod"):
+        for path in ("/api/docs", "/api/openapi.json"):
+            assert (await c.get(path)).status_code == 404, path
+        assert (await c.get("/api/v1/health")).status_code == 200
+
+
+async def test_prod_can_still_opt_in_to_the_docs(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    async for c in _client_for(monkeypatch, TOKIWA_ENV="prod", TOKIWA_SERVER__EXPOSE_DOCS="true"):
+        assert (await c.get("/api/docs")).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("env", "value", "expected"),
+    [
+        ("dev", None, True),
+        ("test", None, True),
+        ("prod", None, False),
+        ("prod", True, True),
+        ("dev", False, False),
+    ],
+)
+def test_api_docs_exposed_resolution(env: str, value: bool | None, expected: bool) -> None:
+    resolved = Settings(env=env, server=ServerSettings(expose_docs=value)).api_docs_exposed()  # type: ignore[arg-type]
+    assert resolved is expected
 
 
 async def test_health_hides_version_from_anonymous_callers(

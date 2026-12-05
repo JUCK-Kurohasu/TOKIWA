@@ -11,6 +11,7 @@ from typing import Any
 import psutil
 import pytest
 
+from tokiwa.config import AgentSettings
 from tokiwa.copilot.tools import event_brief
 from tokiwa.db.models.telemetry import EventRow
 from tokiwa.sensors.cmdline import MASK, mask_argv, tokiwa_command
@@ -116,22 +117,24 @@ def _proc_table(cmdline: list[str]) -> dict[int, dict[str, Any]]:
     }
 
 
-def test_host_sensor_masks_cmdline_and_can_withhold_it() -> None:
+def test_host_sensor_withholds_cmdline_by_default_and_masks_it_when_enabled() -> None:
     procs = _proc_table(["/usr/bin/redis-server", "*:6379", "--requirepass", SECRET])
-    sensor = HostSensor("s", "h", ephemeral_range=(32768, 60999), psutil_module=fake_psutil(procs))
+    sensor = HostSensor(
+        "s",
+        "h",
+        ephemeral_range=(32768, 60999),
+        send_cmdline=True,
+        psutil_module=fake_psutil(procs),
+    )
     proc = sensor.collect_events()[0].port.listeners[0].process  # type: ignore[union-attr]
     assert proc is not None and proc.name == "redis-server" and proc.exe == "/usr/bin/redis-server"
     assert proc.cmdline == f"/usr/bin/redis-server *:6379 --requirepass {MASK}"
 
-    quiet = HostSensor(
-        "s",
-        "h",
-        ephemeral_range=(32768, 60999),
-        send_cmdline=False,
-        psutil_module=fake_psutil(procs),
-    )
-    proc = quiet.collect_events()[0].port.listeners[0].process  # type: ignore[union-attr]
+    # Audit #215: off by default, in the sensor and in the agent settings.
+    default = HostSensor("s", "h", ephemeral_range=(32768, 60999), psutil_module=fake_psutil(procs))
+    proc = default.collect_events()[0].port.listeners[0].process  # type: ignore[union-attr]
     assert proc is not None and proc.cmdline is None and proc.name == "redis-server"
+    assert AgentSettings().send_cmdline is False
 
 
 def test_copilot_event_brief_masks_cmdline_from_older_agents() -> None:
@@ -231,7 +234,9 @@ def test_host_sensor_withholds_tokiwas_own_arguments() -> None:
         "--upstream-token",
         TKW,
     ]
-    sensor = HostSensor("s", "h", ephemeral_range=(32768, 60999), psutil_module=fake_psutil(procs))
+    sensor = HostSensor(
+        "s", "h", ephemeral_range=(32768, 60999), send_cmdline=True, psutil_module=fake_psutil(procs)
+    )
     proc = sensor.collect_events()[0].port.listeners[0].process  # type: ignore[union-attr]
     assert proc is not None and proc.name == "tokiwa" and proc.exe == "/app/.venv/bin/python3.12"
     assert proc.cmdline == "tokiwa gate run [arguments withheld]"

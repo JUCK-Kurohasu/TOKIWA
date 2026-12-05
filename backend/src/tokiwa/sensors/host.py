@@ -124,7 +124,7 @@ class HostSensor:
         max_connections: int = 1000,
         ignore_ephemeral_udp: bool = True,
         ephemeral_range: tuple[int, int] | None = None,
-        send_cmdline: bool = True,
+        send_cmdline: bool = False,
         psutil_module: Any = psutil,
     ) -> None:
         self.hostname = hostname or socket.gethostname()
@@ -135,8 +135,8 @@ class HostSensor:
         # reporting them as listeners would make PORT_CHANGE noisy. Trade-off: a UDP backdoor bound to an
         # ephemeral port is missed — disable via AgentSettings if that matters more.
         self.ignore_ephemeral_udp = ignore_ephemeral_udp
-        # Audit #70: argv often carries passwords; it is masked (cmdline.mask_argv + redact_text) and can be
-        # withheld entirely (name / exe / user are still sent).
+        # Audit #70: argv often carries passwords; it is masked (cmdline.mask_argv + redact_text) when sent, and is
+        # withheld by default (audit #215: name / exe / user are still sent).
         self.send_cmdline = send_cmdline
         self._ps = psutil_module
         self._seen_conns: set[ConnKey] | None = None

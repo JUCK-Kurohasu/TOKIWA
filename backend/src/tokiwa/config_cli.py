@@ -1,7 +1,8 @@
 """``tokiwa config show``: the effective configuration, secrets masked, with the source of every value (audit #161).
 
 Builds :class:`~tokiwa.config.Settings` directly instead of through ``get_settings()`` so it keeps working when
-``TOKIWA_STRICT_CONFIG=1`` would refuse startup - it is the tool for finding out why.
+``TOKIWA_STRICT_CONFIG=1`` (or, with ``env=prod``, a config file problem) would refuse startup - it is the tool for
+finding out why.
 """
 
 from __future__ import annotations
@@ -70,7 +71,7 @@ async def _ui_overrides(settings: Settings) -> tuple[Settings, dict[str, str], s
         return (
             settings,
             {},
-            "not read: TOKIWA_STRICT_CONFIG refuses this configuration (fix the problems below first)",
+            "not read: the configuration is refused at startup (fix the problems below first)",
         )
     except Exception as exc:  # missing table, unreachable server, ...
         return settings, {}, f"could not read UI overrides ({type(exc).__name__})"
@@ -153,7 +154,8 @@ def show(
             typer.echo(f"{e.path} = {_format_value(e.value)}  [{e.source}{origin}]")
         if issues:
             typer.echo(
-                f"# {len(issues)} problem(s) (logged as WARNING at startup; fatal with TOKIWA_STRICT_CONFIG=1):"
+                f"# {len(issues)} problem(s) (logged as WARNING at startup; fatal with TOKIWA_STRICT_CONFIG=1, "
+                "and config-file problems are fatal by default with env=prod unless TOKIWA_STRICT_CONFIG=0):"
             )
             for issue in issues:
                 typer.echo(f"#   {issue}")

@@ -121,6 +121,7 @@ def test_snapshot_and_connections() -> None:
         sensor_id="s1",
         hostname="web-1",
         ephemeral_range=(32768, 60999),
+        send_cmdline=True,  # off by default (audit #215); this test checks what is sent when enabled
         psutil_module=fake_psutil(lambda: sockets, PROCS),
     )
     events = sensor.collect_events()

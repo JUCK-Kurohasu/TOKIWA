@@ -10,7 +10,11 @@ Static configuration is loaded from (highest priority first):
 Mistakes do not fall back to the defaults silently (audit #161): unknown keys in the YAML file, ``TOKIWA_*``
 variables that name no setting and a ``TOKIWA_CONFIG`` file that is missing or a directory are logged as WARNING
 when the settings are first read (:mod:`tokiwa.config_diagnostics`), and refuse startup with
-``TOKIWA_STRICT_CONFIG=1``. ``tokiwa config show`` prints the effective values (secrets masked) and their source.
+``TOKIWA_STRICT_CONFIG=1``. With ``env=prod`` (the image default) problems with the config file itself - a missing or
+directory ``TOKIWA_CONFIG``, unknown keys in it - refuse startup unless ``TOKIWA_STRICT_CONFIG=0`` (audit #206):
+those are almost always the operator's typo or a broken bind mount, while a stray ``TOKIWA_*`` variable may come from
+the platform (CI, Kubernetes service links) and stays a warning. ``tokiwa config show`` prints the effective values
+(secrets masked) and their source.
 
 Runtime-editable settings (changed from the UI) are stored in the ``settings_kv`` table and overlaid by the
 service that owns them (e.g. ``tokiwa.llm.settings``). Each module owns exactly one section class below;
@@ -51,9 +55,11 @@ class ServerSettings(BaseModel):
     # Gate batch (64 headers x 2 KiB each per event) is about 15 MB. Shippers DROP a batch answered with 413.
     max_body_bytes: int = Field(default=1024 * 1024, ge=1024)
     max_ingest_body_bytes: int = Field(default=32 * 1024 * 1024, ge=1024)
-    # Serve the unauthenticated Swagger UI (/api/docs) and OpenAPI document (/api/openapi.json).
-    # True keeps existing setups and docs working; set false in production (they map the API for scanners).
-    expose_docs: bool = True
+    # Serve the unauthenticated Swagger UI (/api/docs) and OpenAPI document (/api/openapi.json). They map every route,
+    # parameter and the version for scanners. Unset (None) = automatic (audit #232): off with env=prod (the image
+    # default), on otherwise so local development keeps /api/docs. Set true / false to override. Read it through
+    # Settings.api_docs_exposed().
+    expose_docs: bool | None = None
     # CSP / X-Frame-Options / nosniff / Referrer-Policy on every response (tokiwa.api.middleware). Turn off only
     # if a reverse proxy sets its own policy or a customised UI needs a different CSP.
     security_headers: bool = True
@@ -116,6 +122,8 @@ class RedactionSettings(BaseModel):
     )
     mask_emails: bool = True
     mask_ips: bool = False  # source IPs are usually needed for analysis; enable for privacy-sensitive labs
+    # Size of one field in an LLM prompt / stored by the log adapters. The Gate has its own, wider capture limits
+    # (gate.capture_field_chars / capture_tail_chars, audit #185).
     max_field_chars: int = 2048
 
 
@@ -154,8 +162,22 @@ class LLMSettings(BaseModel):
 class WebDetectionSettings(BaseModel):
     """detect-web: knobs for ``tokiwa.detect.detectors.web_*`` (catalog: docs/detection/web.md)."""
 
-    # Per-field cap before decoding (ReDoS / CPU guard). Gate captures 4 KiB of body by default.
+    # Per-field inspection window before decoding (ReDoS / CPU guard): the first ``max_inspect_chars`` characters of
+    # every field (path, query, each header, the body, each parameter) plus its last ``inspect_tail_chars``; a field
+    # of up to the sum is inspected whole. The tail stops ordinary text in front of a payload from pushing it out of
+    # view (audit #212); only a payload sandwiched in the middle of a longer field is not inspected (the alert /
+    # the evasion signal records that). 0 = head only (the behaviour before #212). The Gate captures the same
+    # head + tail by default (gate.capture_field_chars / gate.capture_tail_chars, audit #185): keep those two
+    # >= these. Cost is linear in the inspected characters (docs/detection/web.md section 1.2).
     max_inspect_chars: int = 8192
+    inspect_tail_chars: int = Field(default=4096, ge=0, le=65536)
+    # Audit #198: what the default fingerprint of web signature alerts (``rule|source or campaign|route``) also
+    # contains. "none" (default) = nothing, as before: a probe that becomes an exploit on the same route is one
+    # alert that is re-triaged when its severity goes up (``alert.escalated``). "severity" adds the severity of the
+    # worst hit, "signature" the id of the worst signature: a probe and an exploit are then separate alerts (each
+    # triaged and notified once; no ``alert.escalated``), at the price of more alerts per attacker. There is no
+    # probe / exploit / exfil classification of signatures yet (TODO), so these two are the available splits.
+    fingerprint_split: Literal["none", "severity", "signature"] = "none"
     # Structural limits of the request view (audit #51). Items past a limit are not dropped: they are inspected
     # together as one "(overflow)" target and the alert records ``inspection_truncated`` (docs/detection/web.md).
     max_params: int = Field(default=64, ge=2, le=4096)  # query / form parameters and cookies
@@ -196,6 +218,79 @@ class WebDetectionSettings(BaseModel):
     allowed_methods: list[str] = Field(
         default_factory=lambda: ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"]
     )
+    # --- API attack detectors (audit #50; docs/detection/web.md section 9) ---------------------------------------
+    # How long (event time) one API-abuse sign of an actor counts as "another sign" for the weak detectors below.
+    api_signal_window_seconds: float = Field(default=600.0, ge=1.0)
+    # web.nosql_injection: JSON keys / bracketed parameter names that are Mongo-style operators. Comparison operators
+    # are ordinary query syntax in some REST APIs (Strapi ``filters[x][$eq]``, Feathers ``$in``), so alone they only
+    # raise ``nosql_generic_severity``; on a login-like path or next to a credential field they raise medium / high.
+    nosql_operators: list[str] = Field(
+        default_factory=lambda: [
+            "$ne", "$gt", "$gte", "$lt", "$lte", "$in", "$nin", "$regex", "$exists", "$not", "$nor", "$or",
+            "$and", "$type", "$mod", "$text", "$where", "$expr", "$function", "$accumulator", "$jsonschema",
+            "$elemmatch", "$all", "$size", "$options",
+        ]
+    )  # fmt: skip
+    nosql_credential_fields: list[str] = Field(
+        default_factory=lambda: [
+            "password", "passwd", "pass", "pwd", "passphrase", "secret", "token", "otp", "pin", "apikey", "api_key",
+            "api-key", "accesstoken", "access_token", "refreshtoken", "refresh_token", "resettoken", "reset_token",
+        ]
+    )  # fmt: skip
+    nosql_generic_severity: Literal["low", "medium"] = "low"
+    # web.mass_assignment: field names a client should not set on itself. Admin consoles and signup forms send these
+    # legitimately, so the default is low and it rises to medium only next to another API attack sign. Names are
+    # compared case-insensitively ignoring "_" and "-".
+    mass_assignment_fields: list[str] = Field(
+        default_factory=lambda: [
+            "role", "roles", "isAdmin", "admin", "isSuperuser", "superuser", "isStaff", "permissions",
+            "privileges", "userRole", "accessLevel", "isVerified", "emailVerified", "isOwner", "scopes",
+        ]
+    )  # fmt: skip
+    mass_assignment_severity: Literal["low", "medium"] = "low"
+    # web.graphql_abuse: operations in one array request / aliases of one field in one operation. Apollo's batching
+    # link sends at most 10 operations by default. TODO(verify): conservative guesses, not measured on real clients.
+    graphql_max_batch: int = Field(default=20, ge=1, le=100_000)
+    graphql_max_aliases: int = Field(default=15, ge=1, le=100_000)
+    # web.open_redirect: parameter names that carry a redirect target (case-insensitive, "_" / "-" ignored). A bare
+    # "url" / "link" is left out on purpose (share dialogs, link-outs, SSRF-style fetch parameters). Hosts that are
+    # fine as a target besides the request's own Host: exact name or a parent domain ("example.com" covers
+    # "login.example.com").
+    redirect_params: list[str] = Field(
+        default_factory=lambda: [
+            "next", "nexturl", "redirect", "redirect_to", "redirect_url", "redirect_uri", "redir", "rurl", "return",
+            "return_to", "return_url", "returnurl", "returnpath", "continue", "goto", "dest", "destination", "forward",
+            "forward_url", "back", "back_url", "success_url", "failure_url", "post_logout_redirect_uri",
+        ]
+    )  # fmt: skip
+    redirect_trusted_hosts: list[str] = Field(default_factory=list)
+    # web.host_header_poisoning: the host names this application is served under (exact, or a parent domain such as
+    # "example.com" for "login.example.com"; ports ignored). Empty = no allow-list: an X-Forwarded-Host that differs
+    # from Host is then flagged only on Gate events the client sent itself (not via a trusted proxy).
+    host_allowed: list[str] = Field(default_factory=list)
+    # web.dangerous_upload: extensions (without the dot) a web server may execute as code. ".pl" / ".py" / ".cgi" /
+    # ".cer" are left out on purpose: legitimate uploads far more often than attacks.
+    # web.bola: object-ID enumeration (docs/detection/web.md). Distinct IDs one actor (campaign > session > address)
+    # walks through one route within the window. TODO(verify): thresholds are not measured on real traffic.
+    bola_window_seconds: float = Field(default=300.0, ge=1.0)
+    bola_min_ids: int = Field(default=30, ge=3, le=256)  # sequential numeric IDs (UUIDs: twice this)
+    bola_min_ids_mixed: int = Field(default=12, ge=3, le=256)  # IDs when 403/404 and 2xx answers are mixed
+    bola_denied_statuses: list[int] = Field(default_factory=lambda: [403, 404])
+    # Severity of an enumeration by a caller that sent no credential at all (Gate events only; never high). Public
+    # catalogues (crawlers walk /products/1..N): "info" (stored, opens no incident). The default "low" proposes nothing
+    # but still opens an incident (correlate NEW_INCIDENT_MIN_SEVERITY = LOW). APIs that return personal data without a
+    # login (sequential invoice URLs, unauthenticated IDOR): "medium".
+    bola_unauthenticated_severity: Literal["info", "low", "medium"] = "low"
+    bola_exclude_path_regex: str = ""  # routes never counted (public catalogue crawls ...); case-insensitive
+    bola_max_tracked: int = Field(
+        default=4096, ge=16, le=1_000_000
+    )  # (actor, route) pairs kept in memory (LRU)
+    upload_dangerous_extensions: list[str] = Field(
+        default_factory=lambda: [
+            "php", "php2", "php3", "php4", "php5", "php6", "php7", "php8", "pht", "phtm", "phtml", "phar", "phps",
+            "pgif", "shtml", "jsp", "jspx", "jspf", "jsw", "jsv", "asp", "aspx", "ashx", "asmx", "ascx", "asa", "cfm",
+        ]
+    )  # fmt: skip
 
 
 def default_sigma_rule_dirs(package_file: Path | None = None, prefix: Path | None = None) -> list[Path]:
@@ -228,11 +323,32 @@ class DetectionSettings(BaseModel):
     # Absolute path resolved from the package location; see default_sigma_rule_dirs().
     sigma_rule_dirs: list[Path] = Field(default_factory=lambda: default_sigma_rule_dirs())
     dedup_window_seconds: int = 300
+    # Audit #198: the sliding window above keeps one alert growing for as long as hits keep arriving (an attacker
+    # that retries every few minutes is "one alert, count 5000" for weeks, with one triage and one notification). With
+    # a value here a hit more than this many seconds after the alert's ``first_seen`` opens a new alert (linked to the
+    # old one in ``details.continues_alert``), which is triaged and notified again: the cost is one more LLM triage
+    # and one more notification per attacker and period. Default 86400 (a day, decision 7a of the PR #243 review):
+    # a fingerprint that keeps hitting opens a new alert after a day and is notified again (daily thinning of those
+    # notifications is the notify module's job, not dedup's). 0 = no limit (the behaviour before); docs/detection/web.md
+    # section 5.
+    dedup_max_merge_seconds: int = Field(default=86_400, ge=0)
     # ADR-0008 C: an actor rotating addresses inside one prefix (IPv4 /24, IPv6 /64 by default) toward the same host
     # with the same kind of client is one campaign: web alerts dedupe per campaign instead of per address (#73).
     campaigns_enabled: bool = True
     campaign_prefix_v4: int = Field(default=24, ge=8, le=32)
     campaign_prefix_v6: int = Field(default=64, ge=32, le=128)
+    # Audit #201 (detector net.prefix_rotation): an IPv6 /64 (campaign_prefix_v6) from which this many *different* addresses
+    # reach the protected hosts within the window is rotating addresses, a sign of automation (one device normally uses one
+    # or a few). Counts addresses seen in the last window; a shared /64 (a campus or office LAN with many hosts, a hosting
+    # provider's customers) can legitimately reach it: raise the threshold or add an allowlist for that network.
+    prefix_rotation_enabled: bool = True
+    prefix_rotation_window_seconds: float = Field(default=600.0, ge=10.0, le=86_400.0)
+    prefix_rotation_min_addresses: int = Field(default=16, ge=2, le=100_000)
+    # Decision 3B (PR #243 review): the thresholds above are not measured on real traffic, so the detector starts in
+    # observation mode: every alert is INFO (never opens an incident, never reaches triage proposals) and
+    # ``details.severity_if_enforced`` says what it would have been (low / medium). Set false once the data shows the
+    # thresholds fit your network: LOW at the threshold, MEDIUM at 4x.
+    prefix_rotation_observe_only: bool = True
     # Paths of LLM-backed applications protected by TOKIWA (prompt-injection detection applies here).
     llm_app_paths: list[str] = Field(default_factory=lambda: ["/api/chat", "/v1/chat/completions", "/chat"])
     session_idle_timeout_seconds: int = 1800
@@ -411,12 +527,39 @@ class GateSettings(BaseModel):
     listen_port: int = 8080
     upstream: str = "http://127.0.0.1:3000"
     server_url: str = "http://127.0.0.1:8788"
+    # TLS towards the TOKIWA server (audit #139). The Gate's client does not read SSL_CERT_FILE / HTTPS_PROXY (it is
+    # built with trust_env=False on purpose), so a private CA has to be named here. server_ca_file: PEM bundle that
+    # is trusted *instead of* the public CA list (like curl --cacert): a certificate from any other CA is refused.
+    # verify_tls=false switches certificate checking off altogether (same name and meaning as agent.verify_tls);
+    # the Gate then talks to whoever answers - lab use only. server_client_cert / server_client_key: client
+    # certificate (+ key; may be one PEM file) for a server or reverse proxy that requires mutual TLS.
+    verify_tls: bool = True
+    server_ca_file: Path | None = None
+    server_client_cert: Path | None = None
+    server_client_key: Path | None = None
+    # A plain http:// server_url to a non-loopback host (or https with verify_tls off) sends the API token and the
+    # policy in the clear / to whoever answers, and the policy decides what the protected site serves (audit #139).
+    # Warned about at startup; TOKIWA_STRICT_CONFIG=1 refuses to start. true = "this path is private" (e.g. the
+    # compose network, a VPN): no warning, no refusal.
+    allow_insecure_server: bool = False
     ingest_token: SecretStr | None = None
     # File holding the token (preferred). Re-read when it changes and after a 401, so a rotated token is
     # picked up without restarting the gate. Takes precedence over ingest_token when readable.
     token_file: Path | None = None
     sensor_id: str = "gate-1"
     capture_body_bytes: int = 4096
+    # Audit #185 (#21). What an event keeps of a long value, after masking: the first ``capture_field_chars`` characters
+    # of the path, the query and every header value (the cut used to be llm.redaction.max_field_chars = 2048, a limit
+    # chosen for the size of an LLM prompt, so a signature never saw characters 2048-8192 that the server inspects);
+    # and the last ``capture_tail_chars`` of those values and of the body (``capture_body_bytes`` is the body's head;
+    # the tail is in bytes), so padding in front of a payload does not push it out of the event. A cut leaves an
+    # inline marker "...[truncated N chars]...", the tag ``gate:truncated`` and the label ``gate.truncated``. The
+    # defaults equal the server's inspection window (detection.web.max_inspect_chars / inspect_tail_chars); a smaller
+    # value here shrinks what the detectors can see, a larger one is stored but not inspected. Larger values cost
+    # storage only for requests that exceed them (typical requests are unchanged). Does not change what the LLM
+    # sees: llm.redaction.max_field_chars still sizes the prompts. 0 for the tail = head only.
+    capture_field_chars: int = Field(default=8192, ge=64)
+    capture_tail_chars: int = Field(default=4096, ge=0)
     batch_size: int = 100
     flush_interval_seconds: float = 1.0
     policy_refresh_seconds: float = 5.0
@@ -424,6 +567,22 @@ class GateSettings(BaseModel):
     # restarted during a server outage keeps blocking. None = <server.data_dir>/gate-policy-<sensor_id>.json.
     persist_policy: bool = True
     policy_cache_file: Path | None = None
+    # Audit #139: the server signs each policy with an Ed25519 key. Pin its public key here (``ed25519:<base64>`` from
+    # `tokiwa gate policy-key`; several keys separated by commas / spaces while the server key is rotated) and the Gate
+    # refuses an unsigned / wrongly signed policy - fetched or read from policy_cache_file - and keeps the last good
+    # one. Unset: policies are accepted without verification (health / stats say `unverified`; startup warns).
+    # policy_public_key_file: one key per line. A named file that is missing or holds no key refuses startup
+    # (a typo must not quietly turn verification off).
+    policy_public_key: str | None = None
+    policy_public_key_file: Path | None = None
+    # Audit #190: when no policy has been confirmed by the server (200 / 304 that passed the checks) for this many
+    # minutes - server down, unreachable, or its answers refused - /__tokiwa/health reports status "degraded" to
+    # operators (HTTP status stays 200, see docs/gate.md) and, once the server answers again, the Gate sends a
+    # gate.health event saying how long it ran without a policy / on the saved one. 2 = a blip of tens of seconds
+    # (a server restart) does not flip it, yet the operator is told earlier than with the previous 5; the policy is
+    # fetched every policy_refresh_seconds (5 s), and the outage report needs 60 s regardless (OUTAGE_REPORT_MIN_SECONDS).
+    # 0 = never degraded.
+    server_degraded_after_minutes: float = Field(default=2.0, ge=0)
     # A saved policy older than this (by its generated_at) is not enforced at startup. 0 = no limit.
     policy_cache_max_age_hours: float = Field(default=168.0, ge=0)
     trust_forwarded_for: bool = False
@@ -441,6 +600,25 @@ class GateSettings(BaseModel):
     # trusted proxy in front of the Gate sets and the upstream reads (e.g. ["cf-connecting-ip"] behind Cloudflare)
     # to pass them through unchanged. Case-insensitive.
     forward_client_headers: list[str] = Field(default_factory=list)
+    # Real files on the upstream that must never be served (a virtual patch, #213): a real /.env or /.git/ in the
+    # webroot. The Gate answers 404 itself for these paths and every spelling variant of them (the decoy matching's
+    # normalisation: case, backslash as slash, ;params, NTFS ::$DATA, trailing dot / space, percent / double /
+    # overlong UTF-8 encodings) and never forwards the request, for every method. Checked after blocked /
+    # rate_limited / tarpit (those clients get the same 403 / 429 / delay as on any other path, so the answer does
+    # not list the protected files) and before decoys and the upstream. Syntax as decoy paths: an exact path, or a
+    # prefix ending in * (["/.env", "/.git/*"]). Gate-local on purpose (not part of the server policy): it works
+    # before the first policy and while the server is unreachable. A catch-all ("/", "/*") is refused: warned about
+    # and ignored, and TOKIWA_STRICT_CONFIG=1 refuses to start. The Gate's 404 page can differ from the upstream's
+    # own (docs/gate.md §8, #246).
+    protected_paths: list[str] = Field(default_factory=list)
+    # Behind a CDN (audit #211): wherever the Gate sets Cache-Control: no-store on its own answers (403 / 429 /
+    # decoys / the deceive 404 / 502 ...), also send CDN-Cache-Control: no-store (RFC 9213) and
+    # Surrogate-Control: no-store, for CDN settings that override the origin's Cache-Control. A decoy's own
+    # Cache-Control still wins (then none of these is added). Off by default: without a CDN in front the headers
+    # reach the client and mark the Gate's answers as different from the upstream's (#246).
+    # TODO(verify): which CDN honours (and strips) which header; whether to add Vary: * as well (unverified whether
+    # the HTTP semantics allow a reverse proxy to generate it for its own answers).
+    cdn_no_store: bool = False
     # Tarpit holds each matching request for up to 30 s. Requests beyond these many held at once (in total / per
     # client IP) get 429 instead of a slot, so a flood of fire-and-forget requests cannot pile up in the Gate. 0 = no cap.
     tarpit_max_concurrent: int = Field(default=256, ge=0)
@@ -454,6 +632,17 @@ class GateSettings(BaseModel):
     # event. Header-phase slowloris happens before the Gate sees a request: put nginx / a load balancer with a
     # header timeout in front (docs/wiki Sensors). 0 = no limit.
     max_requests_per_client: int = Field(default=64, ge=0)
+    # Audit #191: a request still running after this many seconds (tarpit delay excluded) is announced once, before it
+    # finishes, as a ``gate.health`` event (tag ``gate:in_progress``); at most this many announcements a minute (the
+    # rest are counted in /__tokiwa/health; 0 = no cap). The gate.http event still comes when the request ends. 0 s = off.
+    inflight_report_seconds: float = Field(default=15.0, ge=0)
+    inflight_report_max_per_minute: int = Field(default=30, ge=0)
+    # Audit #193: past half of --max-queue (events in memory) the oldest are moved to append-only files in this directory
+    # (created 0700, files 0600) and sent first once the server answers again. None = <server.data_dir>/gate-spool-<sensor_id>.
+    # Total size cap in MiB; beyond it the oldest segments are deleted and counted in the gate.health drop report.
+    # 0 = no spool (memory only, as before). A directory that cannot be written is a warning, not an error.
+    spool_max_mb: int = Field(default=256, ge=0, le=100_000)
+    spool_dir: Path | None = None
 
 
 class AgentSettings(BaseModel):
@@ -474,8 +663,11 @@ class AgentSettings(BaseModel):
     # Skip unconnected UDP sockets on ephemeral ports (client sockets; would make PORT_CHANGE noisy).
     udp_ignore_ephemeral: bool = True
     # Send the command line of socket-owning processes (audit #70). Secrets in argv (--password X, -pX,
-    # curl -u user:pass, NAME_KEY=X ...) are masked on the host first; false sends only name / exe / user.
-    send_cmdline: bool = True
+    # curl -u user:pass, NAME_KEY=X ...) are masked on the host first, but the masking is a heuristic. Off by default
+    # (audit #215, decision B of the PR #243 review): no built-in detector or bundled Sigma rule reads it; it feeds
+    # your own Sigma rules on process.cmdline, decoy-token matching in command lines and the investigation view.
+    # false sends only name / exe / user.
+    send_cmdline: bool = False
     # Where log tailing starts on first open: "end" (only new lines) or "beginning" (replay the file).
     log_start_at: Literal["end", "beginning"] = "end"
     # Audit #122: where each log was read up to, saved after events were delivered and used after a restart, so
@@ -596,6 +788,12 @@ class Settings(BaseSettings):
     notify: NotifySettings = Field(default_factory=NotifySettings)
     copilot: CopilotSettings = Field(default_factory=CopilotSettings)
 
+    def api_docs_exposed(self) -> bool:
+        """``server.expose_docs`` when set, otherwise off in production and on elsewhere (audit #232)."""
+        if self.server.expose_docs is not None:
+            return self.server.expose_docs
+        return self.env != "prod"
+
     @classmethod
     def settings_customise_sources(
         cls,
@@ -620,12 +818,13 @@ CONFIG_ENV = "TOKIWA_CONFIG"
 DEFAULT_CONFIG_FILE = "tokiwa.yaml"
 STRICT_CONFIG_ENV = "TOKIWA_STRICT_CONFIG"
 _TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
 
 log = logging.getLogger(__name__)
 
 
 class ConfigError(ValueError):
-    """Raised by :func:`get_settings` under ``TOKIWA_STRICT_CONFIG=1`` when the configuration has problems.
+    """Raised by :func:`get_settings` when the configuration has problems it refuses (:func:`strict_config_mode`).
 
     The message names keys and paths only, never values (a misspelt API-key variable must not reach a log).
     """
@@ -657,7 +856,24 @@ def load_config_file() -> dict[str, Any]:
 
 
 def strict_config_enabled() -> bool:
+    """``TOKIWA_STRICT_CONFIG=1``: refuse every reported problem (the other strict checks follow this one only)."""
     return os.environ.get(STRICT_CONFIG_ENV, "").strip().lower() in _TRUE
+
+
+def strict_config_mode(settings: Settings) -> Literal["all", "file", "off"]:
+    """Which reported configuration problems refuse startup (audit #206).
+
+    ``all``: ``TOKIWA_STRICT_CONFIG=1``. ``off``: ``TOKIWA_STRICT_CONFIG=0`` (only warn). Unset: ``file`` with
+    ``env=prod`` - problems with the config file itself, never the ``TOKIWA_*`` variables, which the platform may add
+    (a CI-only variable did exactly that; Kubernetes service links name variables after the Service) - and ``off``
+    elsewhere.
+    """
+    raw = os.environ.get(STRICT_CONFIG_ENV, "").strip().lower()
+    if raw in _TRUE:
+        return "all"
+    if raw in _FALSE:
+        return "off"
+    return "file" if settings.env == "prod" else "off"
 
 
 class _YamlSource(PydanticBaseSettingsSource):
@@ -722,11 +938,19 @@ def get_settings() -> Settings:
     issues = config_issues(settings)
     for issue in issues:
         log.warning("config: %s", issue)
-    if issues and strict_config_enabled():
+    mode = strict_config_mode(settings)
+    if mode == "all" and issues:
         raise ConfigError(
             f"{len(issues)} configuration problem(s) and {STRICT_CONFIG_ENV} is set: "
             + "; ".join(str(i) for i in issues)
             + " (inspect with `tokiwa config show`)"
+        )
+    file_problems = [i for i in issues if i.source == "file"]
+    if mode == "file" and file_problems:
+        raise ConfigError(
+            f"{len(file_problems)} config file problem(s) and env=prod refuses them by default: "
+            + "; ".join(str(i) for i in file_problems)
+            + f" (inspect with `tokiwa config show`; {STRICT_CONFIG_ENV}=0 only warns)"
         )
     return settings
 

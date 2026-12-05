@@ -8,6 +8,7 @@ from gate_helpers import FakeServer, GateFactory, Upstream, asgi_call, events_of
 
 from tokiwa.config import Settings
 from tokiwa.deception.provenance import decisive_canary_hit, induced_by
+from tokiwa.detect.detectors.web_bola import CREDENTIAL_HEADERS, has_credential
 from tokiwa.detect.web_common import INJECTABLE_HEADERS, MAX_HEADERS, build_view
 from tokiwa.gate.capture import (
     MAX_CAPTURED_HEADERS,
@@ -55,6 +56,19 @@ def test_priority_set_covers_detector_headers_and_leaves_room() -> None:
     assert INJECTABLE_HEADERS <= PRIORITY_HEADERS
     assert len(PRIORITY_HEADERS) + 1 < MAX_CAPTURED_HEADERS  # + the canary header
     assert MAX_CAPTURED_HEADERS <= MAX_HEADERS  # web_common inspects the first MAX_HEADERS entries
+
+
+def test_credential_headers_survive_padding(settings: Settings) -> None:
+    """web.bola reads "no credential header on a Gate event" as an anonymous caller (low): padding in front of an API
+    key must not turn a logged-in walk into an anonymous one."""
+    assert set(CREDENTIAL_HEADERS) <= PRIORITY_HEADERS
+    for name in CREDENTIAL_HEADERS:
+        event, _ = _event(settings, [*PADDING, (name.title().encode(), b"k-PLANTED-0123456789")])
+        http = event.http
+        assert http is not None and "gate:headers_truncated" in event.tags
+        assert http.headers[name] == f"[REDACTED:{name}]", name  # kept by name, value masked
+        view = build_view(event)
+        assert view is not None and has_credential(view), name
 
 
 def test_padding_in_front_does_not_hide_priority_headers(settings: Settings) -> None:

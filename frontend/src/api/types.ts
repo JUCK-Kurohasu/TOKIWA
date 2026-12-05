@@ -37,6 +37,8 @@ export interface Endpoint {
   geo_country?: string | null;
   asn?: number | null;
   asn_org?: string | null;
+  /** Server-assigned on `source`: IPv4 /24 or IPv6 /64 (campaign prefix length), e.g. "2001:db8:1:2::/64" (#201). */
+  ip_prefix?: string | null;
 }
 
 export interface HttpInfo {

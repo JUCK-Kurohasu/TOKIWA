@@ -1,6 +1,8 @@
 # gitleaks: findings checked by hand and accepted (CI job `secrets`, audit #207). One fingerprint per finding
 # (commit:file:rule:line), so the same value committed again anywhere else is still reported.
-# Checked on 2026-12-03 — every entry is test data or a lab-only throwaway value, none is a real secret:
+# Checked on 2026-12-03 (2026-12-04 for the two backend/tests/gate entries: a dummy "api_key" in an
+#   HTML-allowlist test and the type annotation of a test key attribute) — every entry is test data or a lab-only
+#   throwaway value, none is a real secret:
 #   tests: masking / redaction / canary inputs (a documentation-style AWS key id, JWTs with dummy payloads, a curl
 #   basic-auth example, a truncated Stripe-like key); scripts/compose-smoke.sh: passwords of the throwaway CI
 #   postgres; docs/audit/2026-11/repro: the audit's lab reproduction scripts (dummy passwords, an alg=none JWT probe).
@@ -21,6 +23,7 @@
 68345ce47e60b4b8773b868f481c359f07f9398e:scripts/compose-smoke.sh:generic-api-key:121
 68345ce47e60b4b8773b868f481c359f07f9398e:scripts/compose-smoke.sh:generic-api-key:122
 759a7215c2dd3bc491f0aa703e36fe2d8d85d2d0:backend/tests/gate/test_gate_hidden_signals.py:generic-api-key:156
+79f7632e1103986e549b64bba64ddce9ed25f590:backend/tests/gate/test_gate_htmlcheck_server_content.py:generic-api-key:127
 7df3dbc8d01b12b5040e3ff98938cf5b687d99ed:backend/tests/eval/test_sim.py:generic-api-key:70
 9e76359fb84bd788fa211f185812e3cf2b2318f0:backend/tests/sensors/test_sensor_cmdline.py:curl-auth-user:29
 9e76359fb84bd788fa211f185812e3cf2b2318f0:backend/tests/sensors/test_sensor_cmdline.py:curl-auth-user:30
@@ -30,3 +33,4 @@ b9320c9267f48bac1298c5d66a027680ecbe30af:backend/tests/fixtures/logs/caddy_acces
 b9320c9267f48bac1298c5d66a027680ecbe30af:backend/tests/sensors/test_sensor_parsers.py:aws-access-token:86
 b9320c9267f48bac1298c5d66a027680ecbe30af:backend/tests/sensors/test_sensor_parsers.py:generic-api-key:60
 b9320c9267f48bac1298c5d66a027680ecbe30af:backend/tests/sensors/test_sensor_parsers.py:generic-api-key:86
+fced09c8828c03407981238ca780e453b0b1b4be:backend/tests/gate/gate_helpers.py:generic-api-key:48

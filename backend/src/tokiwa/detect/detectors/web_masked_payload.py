@@ -32,8 +32,8 @@ class MaskedPayloadDetector(Detector):
     id = "web.masked_payload"
     name = "Attack-shaped value hidden by masking or size limits"
     description = (
-        "TOKIWA Gate masked or cut a request value that looked like an attack (SQLi, XSS, command injection, ...); "
-        "the signature detectors could not see it (ADR-0007)."
+        "TOKIWA Gate masked or cut a request value that looked like an attack (SQLi, XSS, command injection, ...) or "
+        "a JWT with a hostile header (alg none, kid path, jku); the signature detectors could not see it (ADR-0007)."
     )
     category = AlertCategory.EXPLOIT_ATTEMPT
     mitre = (
@@ -51,6 +51,7 @@ class MaskedPayloadDetector(Detector):
             return []  # sent with a token that lacks the gate scope: the label could be forged
         classes = sorted({c for c, _ in signals})
         places = sorted({w for _, w in signals})
+        jwt = [c for c in classes if c.startswith("jwt_")]
         path = event.http.path if event.http and event.http.path else "/"
         return [
             self.draft(
@@ -61,10 +62,16 @@ class MaskedPayloadDetector(Detector):
                     f"the shape of: {', '.join(classes)} (in {', '.join(places)}). The value itself is not stored. "
                     "A payload placed behind a secret-looking key (token:, password=), in a Cookie / API-key header, "
                     "or padded past the capture limit evades the signature detectors this way."
+                    + (
+                        " jwt_* classes: the Gate decoded only the JWT *header* before masking the token (alg none, "
+                        "kid path / injection, jku / x5u URL, embedded jwk); the payload and signature were never read."
+                        if jwt
+                        else ""
+                    )
                 ),
                 confidence=0.5,
                 entities={"path": path[:200], "hidden_in": ",".join(places)[:200]},
-                tags=["evasion", "masked", *classes],
+                tags=["evasion", "masked", *(["jwt"] if jwt else []), *classes],
                 fingerprint=f"{self.id}|{event.source_ip or '-'}|{short_hash(path, 16)}",
                 details={"hidden_signals": [f"{c}@{w}" for c, w in signals]},
             )

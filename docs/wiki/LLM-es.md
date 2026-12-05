@@ -118,6 +118,6 @@ Los logs que se pasan al LLM son datos cuyo contenido puede escribir libremente 
 | `sensitive_headers` | `authorization`, `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`, `x-csrf-token` | Encabezados cuyo valor se oculta por completo |
 | `mask_emails` | true | Direcciones de correo electrónico |
 | `mask_ips` | false | Direcciones IP (por defecto no se ocultan, porque son necesarias para el análisis) |
-| `max_field_chars` | 2048 | Número máximo de caracteres por campo |
+| `max_field_chars` | 2048 | Número máximo de caracteres por campo (determina el tamaño, y por tanto el coste, del prompt que se pasa al LLM). La longitud de las rutas, consultas y encabezados que guarda Gate se decide aparte con `gate.capture_field_chars` / `gate.capture_tail_chars` |
 
 Estos ajustes también se aplican al enmascaramiento que Gate y Agent realizan antes del envío.

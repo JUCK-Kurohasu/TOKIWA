@@ -3,10 +3,14 @@
 Request flow (first match wins)::
 
     /__tokiwa/health            -> gate health (never proxied, never captured)
-    websocket / Upgrade         -> 501 (v1 does not tunnel WebSockets)
     client IP in blocked        -> 403
     client IP in rate_limited   -> token bucket per client IP, 429 + Retry-After when empty
+    websocket / Upgrade         -> 501 (v1 does not tunnel WebSockets)
     client IP in tarpit         -> sleep(ms, capped at 30 s), then continue
+    path in gate.protected_paths -> 404 for every method (NEVER forwarded; a real file that must not be served,
+                                   #213). After the checks above so a blocked / limited / tarpitted client gets
+                                   the same answer here as on any other path (no oracle for the list); before
+                                   decoys and the upstream
     path matches a DecoyRoute   -> decoy response (NEVER forwarded upstream) + DECEPTION event
     client IP in deceive        -> decoy for every request (generic 404 decoy when no route matches)
     otherwise                   -> stream to upstream; HTML canary injected when the policy carries one
@@ -39,8 +43,18 @@ from starlette.routing import Mount, Route
 
 from tokiwa.config import ConfigError, GateSettings, RedactionSettings, get_settings, strict_config_enabled
 from tokiwa.gate.capture import BodyCapture, EventBuilder, Exchange, mime_type
+from tokiwa.gate.inflight import InflightTracker, progress_event
 from tokiwa.gate.netmatch import IpTable, client_bucket_key, parse_ip, resolve_forwarded_client
-from tokiwa.gate.policy import TARPIT_MAX_MS, CompiledPolicy, PolicyManager, path_anomalies
+from tokiwa.gate.policy import (
+    TARPIT_MAX_MS,
+    CompiledPolicy,
+    PolicyEvent,
+    PolicyManager,
+    ProtectedPaths,
+    fold_overlong,
+    path_anomalies,
+    pinned_keys_from,
+)
 from tokiwa.gate.proxy import (
     HOP_BY_HOP,
     HTTPX_FRAMING,
@@ -57,8 +71,10 @@ from tokiwa.gate.proxy import (
     stripped_client_headers,
 )
 from tokiwa.gate.ratelimit import TokenBucketLimiter
-from tokiwa.gate.shipper import EventShipper
+from tokiwa.gate.servertls import check_server_path, server_tls
+from tokiwa.gate.shipper import HEALTH_DATASET, EventShipper
 from tokiwa.gate.tokens import TokenSource
+from tokiwa.schemas.events import Event, EventKind
 from tokiwa.schemas.response import DecoyRoute
 
 log = logging.getLogger(__name__)
@@ -79,6 +95,11 @@ GATEWAY_TIMEOUT_BODY = b"Gateway Timeout\n"
 GENERIC_404 = (
     b"<!DOCTYPE html>\n<html><head><title>404 Not Found</title></head>\n"
     b"<body><h1>Not Found</h1><p>The requested URL was not found on this server.</p></body></html>\n"
+)
+# gate.cdn_no_store (audit #211): next to the Gate's own Cache-Control: no-store, for CDNs that override it.
+CDN_NO_STORE_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"cdn-cache-control", b"no-store"),
+    (b"surrogate-control", b"no-store"),
 )
 _NO_INJECT_STATUS = frozenset({204, 206, 304})
 # Request body held in memory while a tarpitted request waits (watching for a disconnect reads the body too).
@@ -146,8 +167,17 @@ class Gate:
             trust_env=False,
             cookies=_no_cookie_jar(),
         )
+        check_server_path(
+            settings
+        )  # plain http:// to a non-loopback server: warn / refuse under strict (#139)
+        # CA / client certificate come from gate.server_ca_file / server_client_cert (audit #139): trust_env=False
+        # also means SSL_CERT_FILE is not read, so a private CA has to be named in the settings.
         self.server_client = httpx.AsyncClient(
-            transport=server_transport, timeout=10.0, trust_env=False, cookies=_no_cookie_jar()
+            transport=server_transport,
+            timeout=10.0,
+            trust_env=False,
+            cookies=_no_cookie_jar(),
+            verify=server_tls(settings),
         )
         self.policy = PolicyManager(
             self.server_client,
@@ -156,6 +186,9 @@ class Gate:
             refresh_seconds=settings.policy_refresh_seconds,
             cache_file=_policy_cache_file(settings),
             cache_max_age_hours=settings.policy_cache_max_age_hours,
+            pinned_keys=pinned_keys_from(settings),
+            clock=clock,
+            on_event=self._policy_event,
         )
         self.shipper = EventShipper(
             self.server_client,
@@ -165,11 +198,15 @@ class Gate:
             flush_interval=settings.flush_interval_seconds,
             max_queue=opts.max_queue,
             sensor_id=settings.sensor_id,
+            spool_dir=_spool_dir(settings),
+            spool_max_bytes=settings.spool_max_mb * 1024 * 1024,
         )
         self.limiter = TokenBucketLimiter(clock=clock)
         self.builder = EventBuilder(
             sensor_id=settings.sensor_id,
             capture_body_bytes=settings.capture_body_bytes,
+            capture_field_chars=settings.capture_field_chars,
+            capture_tail_chars=settings.capture_tail_chars,
             redaction=redaction or get_settings().llm.redaction,
             # The server's deception settings, when this process shares its config (else the default name).
             priority_headers=(get_settings().deception.canary_header,),
@@ -178,6 +215,7 @@ class Gate:
             h.strip().lower().encode("latin-1") for h in settings.forward_client_headers if h.strip()
         )
         self._trusted_proxies = _trusted_proxy_table(settings)
+        self.protected, self.protected_rejected = _protected_paths(settings)
         # forward_client_headers (e.g. CF-Connecting-IP) are only honoured from listed proxies when a list is set.
         self._proxy_peers: IpTable[bool] | None = (
             IpTable.build((p, True) for p in settings.trusted_proxies)[0]
@@ -188,6 +226,12 @@ class Gate:
         self._tarpit_active = 0  # requests currently held by the tarpit (#99)
         self._tarpit_per_client: Counter[str] = Counter()
         self._inflight: Counter[str] = Counter()  # requests being handled per client IP (#39)
+        # Every request being handled, for /__tokiwa/health and the one-time "still running" event (#191).
+        self.active = InflightTracker(
+            clock,
+            report_after_seconds=settings.inflight_report_seconds,
+            max_reports_per_minute=settings.inflight_report_max_per_minute,
+        )
         self.counters: Counter[str] = Counter()
         self._tasks: list[asyncio.Task[None]] = []
         self._upstream_server: bytes | None = None  # mimicked on gate-generated responses
@@ -203,12 +247,19 @@ class Gate:
             log.warning("gate: no ingest token configured; the server will reject events and policy fetches")
         # The saved copy first (audit #32): if the server is unreachable, the restart does not lift blocks.
         await asyncio.to_thread(self.policy.load_cache)
+        await self.shipper.open_spool()  # events an earlier run could not deliver (#193)
         if self.options.initial_policy_fetch:
             await self.policy.refresh()
         self._tasks = [
             asyncio.create_task(self._supervise("policy", self.policy.run), name="tokiwa-gate-policy"),
             asyncio.create_task(self._supervise("shipper", self.shipper.run), name="tokiwa-gate-shipper"),
         ]
+        if self.settings.inflight_report_seconds > 0:
+            self._tasks.append(
+                asyncio.create_task(
+                    self._supervise("inflight", self._watch_inflight), name="tokiwa-gate-inflight"
+                )
+            )
         log.info(
             "gate %s: upstream=%s server=%s policy=%s",
             self.settings.sensor_id,
@@ -248,19 +299,93 @@ class Gate:
                 await asyncio.sleep(1.0)
 
     # -------------------------------------------------------------------------------------------- health
+    def _policy_event(self, ev: PolicyEvent) -> None:
+        """Ship what the policy path wants the server to know (outage, refused policy ...) as a ``gate.health`` event.
+
+        Same dataset as the shipper's drop report: it is the one a bound token may always send (ingest
+        ALWAYS_ALLOWED_DATASETS), so the report cannot get a whole batch refused.
+        """
+        self.shipper.submit(
+            Event(
+                kind=EventKind.CUSTOM,
+                dataset=HEALTH_DATASET,
+                sensor_id=self.settings.sensor_id,
+                message=ev.message[:1000],
+                tags=["gate:health", f"gate:policy_{ev.kind}"],
+                labels=ev.labels,
+            )
+        )
+
+    def degraded_reasons(self) -> list[str]:
+        """Why the Gate is not fully doing its job right now (#190); empty = fine.
+
+        The status code of ``/__tokiwa/health`` stays 200 either way (Docker's HEALTHCHECK and the compose smoke test
+        read the status code, not the body, and a Gate that restarts because the *server* is down would make things
+        worse); this list is for whoever reads the body.
+        """
+        reasons: list[str] = []
+        minutes = self.settings.server_degraded_after_minutes
+        age = self.policy.unconfirmed_seconds()
+        if minutes > 0 and age >= minutes * 60:
+            what = self.policy.last_rejection or self.policy.last_error or "no answer"
+            enforcing = (
+                "no policy"
+                if self.policy.current.version is None
+                else f"policy {self.policy.source or 'held'}"
+            )
+            reasons.append(
+                f"policy_unconfirmed: {int(age // 60)} min since the server confirmed a policy ({what}); "
+                f"enforcing {enforcing}"
+            )
+        if self.protected_rejected:
+            reasons.append(
+                f"protected_paths_rejected: {len(self.protected_rejected)} entr(y/ies) would match the whole site "
+                f"and are ignored ({self.protected_rejected[0]!r})"
+            )
+        if self.policy.content_rejections:
+            reasons.append(
+                f"policy_content_rejected: {len(self.policy.content_rejections)} item(s) refused by the HTML / "
+                f"decoy allowlist ({self.policy.content_rejections[0]})"
+            )
+        return reasons
+
     async def health(self, request: Request) -> JSONResponse:
         body: dict[str, Any] = {"status": "ok"}
         peer = parse_ip(request.client.host if request.client else None)
-        # Details only for operators (loopback / private networks); the internet just sees "ok".
+        # Details only for operators (loopback / private networks); the internet just sees "ok" - an endpoint that
+        # told anyone "degraded" would also tell an attacker that cutting the Gate off from the server worked.
         if peer is not None and (peer.is_loopback or peer.is_private):
+            reasons = self.degraded_reasons()
+            if reasons:
+                body["status"] = "degraded"
+                body["degraded"] = reasons
             body.update(
                 sensor_id=self.settings.sensor_id,
                 upstream=self.settings.upstream,
                 policy=self.policy.stats(),
                 shipper=self.shipper.snapshot(),
+                inflight=self.active.snapshot(),
                 requests=dict(self.counters),
             )
         return JSONResponse(body, headers={"cache-control": "no-store"})
+
+    def sweep_inflight(self) -> int:
+        """One pass: queue the "still running" event of every request that just crossed the threshold (#191)."""
+        sent = 0
+        for t in self.active.due():
+            try:
+                age = self.active.age_now(t)
+                self.shipper.submit(progress_event(self.builder, t.ex, age, len(self.active)))
+                sent += 1
+            except Exception:  # one odd request must not stop the others
+                log.exception("gate: failed to build the in-progress event")
+        return sent
+
+    async def _watch_inflight(self) -> None:
+        interval = max(0.25, min(1.0, self.settings.inflight_report_seconds / 4))
+        while True:
+            await asyncio.sleep(interval)  # not self._sleep: tests replace it with a no-op that never yields
+            self.sweep_inflight()
 
     # ------------------------------------------------------------------------------------------- handler
     async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -283,10 +408,12 @@ class Gate:
                 )
                 return
             self._inflight[key] += 1
+            tracked = self.active.start(ex)
             try:
                 await self._dispatch(scope, receive, send, ex, self.policy.current)
             finally:
                 # Also on cancellation / disconnect: a leaked count would lock the client out for good.
+                self.active.finish(tracked)
                 self._inflight[key] -= 1
                 if self._inflight[key] <= 0:
                     del self._inflight[key]
@@ -316,7 +443,7 @@ class Gate:
             server_ip=server[0],
             server_port=server[1],
             http_version=scope.get("http_version"),
-            body=BodyCapture(self.settings.capture_body_bytes),
+            body=BodyCapture(self.settings.capture_body_bytes, self.settings.capture_tail_chars),
         )
         if self.settings.trust_forwarded_for:
             xff = ", ".join(v.decode("latin-1") for k, v in headers if k.lower() == b"x-forwarded-for")
@@ -338,7 +465,7 @@ class Gate:
         ip = parse_ip(ex.client_ip)
         if policy.version is not None:
             ex.labels["gate.policy"] = policy.version
-        anomalies = path_anomalies(ex.path)
+        anomalies = path_anomalies(ex.path, _raw_target(scope))
         if (
             anomalies
         ):  # ;params, NUL, backslash, double encoding ...: only a lenient upstream resolves these (#54)
@@ -409,7 +536,17 @@ class Gate:
                 return
             receive = waited
 
-        decoy = policy.decoys.match(ex.path)
+        # A real file that must never be served: 404 from here, before decoys and the upstream. Deliberately AFTER
+        # blocked / rate_limited / tarpit (PR #243 review, decision 4B): checked first, a blocked client got 404 on
+        # these paths and 403 everywhere else, a limited one 404 without spending its budget, a tarpitted one an
+        # instant 404 -- each an oracle that lists exactly the protected files. Blocked and limited requests are
+        # never forwarded either, so the file stays unserved. Local config: needs neither a policy nor the server.
+        protected = self._protected_match(scope, ex)
+        if protected is not None:
+            await self._serve_protected(receive, send, ex, protected)
+            return
+
+        decoy = policy.decoys.match(ex.path, _raw_target(scope))
         override = _route_override_path(ex)
         if override is not None:
             # X-Original-URL & co. never reach the upstream (gate.proxy strips them), but asking for a decoy
@@ -432,6 +569,30 @@ class Gate:
 
         ex.labels["gate.action"] = "proxy"
         await self._proxy(scope, receive, send, ex, policy)
+
+    # ---------------------------------------------------------------------------------------- protected paths
+    def _protected_match(self, scope: Scope, ex: Exchange) -> str | None:
+        """The ``gate.protected_paths`` entry this request asks for, or None (also through X-Original-URL & co.)."""
+        if not self.protected:
+            return None
+        hit = self.protected.match(ex.path, _raw_target(scope))
+        if hit is None:
+            override = _route_override_path(ex)
+            if override is not None:
+                hit = self.protected.match(override)
+                if hit is not None:
+                    ex.tag(
+                        "gate:route_override"
+                    )  # never reaches the upstream either, but it is the same probe
+        return hit
+
+    async def _serve_protected(self, receive: Receive, send: Send, ex: Exchange, entry: str) -> None:
+        """Answer 404 locally. The request (and its body) never reaches the upstream application (#213)."""
+        await self._read_local_body(receive, ex)
+        ex.tag("gate:protected_path")
+        ex.labels["gate.action"] = "protected_path"
+        ex.labels["gate.protected_path"] = entry
+        await self._respond(send, ex, 404, GENERIC_404, b"text/html; charset=utf-8")
 
     # -------------------------------------------------------------------------------------------- tarpit
     def _tarpit_acquire(self, key: str) -> bool:
@@ -785,6 +946,8 @@ class Gate:
         # upstream hiccup) and serve it to everyone else (#148). A decoy's own Cache-Control wins.
         if not any(k == b"cache-control" for k, _ in extra_headers or ()):
             headers.append((b"cache-control", b"no-store"))
+            if self.settings.cdn_no_store:
+                headers.extend(CDN_NO_STORE_HEADERS)
         if extra_headers:
             headers.extend(extra_headers)
         send_body = b"" if ex.method == "HEAD" else body
@@ -838,6 +1001,16 @@ def _policy_cache_file(settings: GateSettings) -> Path | None:
     return get_settings().server.data_dir / f"gate-policy-{safe_id}.json"
 
 
+def _spool_dir(settings: GateSettings) -> Path | None:
+    """Where events that did not fit in memory wait for the server (audit #193); None when the spool is off."""
+    if settings.spool_max_mb <= 0:
+        return None
+    if settings.spool_dir is not None:
+        return settings.spool_dir
+    safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", settings.sensor_id)[:64] or "gate"
+    return get_settings().server.data_dir / f"gate-spool-{safe_id}"
+
+
 def _trusted_proxy_table(settings: GateSettings) -> IpTable[bool] | None:
     """``gate.trusted_proxies`` as a lookup table; None = legacy "trust any peer" mode (audit #22).
 
@@ -864,6 +1037,24 @@ def _trusted_proxy_table(settings: GateSettings) -> IpTable[bool] | None:
     return table if settings.trusted_proxies else None
 
 
+def _protected_paths(settings: GateSettings) -> tuple[ProtectedPaths, list[str]]:
+    """``gate.protected_paths`` compiled; a catch-all entry is warned about and ignored (refused under strict mode).
+
+    Ignoring is the safe side: a catch-all would answer 404 for the entire site. TOKIWA_STRICT_CONFIG=1 refuses to
+    start instead, like the other settings that cannot do what they say (the operator wanted something protected).
+    """
+    protected, rejected = ProtectedPaths.build(settings.protected_paths)
+    if rejected:
+        problem = (
+            "gate.protected_paths has entries that would match the whole site (a catch-all such as '/', '/*' or "
+            f"'/;x'), ignored: {', '.join(repr(r) for r in rejected)}"
+        )
+        log.warning("gate config: %s", problem)
+        if strict_config_enabled():
+            raise ConfigError(problem + " (TOKIWA_STRICT_CONFIG is set)")
+    return protected, rejected
+
+
 def _no_cookie_jar() -> CookieJar:
     """A cookie jar that never stores nor sends anything (the Gate is a shared, transparent proxy).
 
@@ -883,6 +1074,12 @@ async def _raw_chunks(response: httpx.Response) -> AsyncIterator[bytes]:
         yield chunk
 
 
+def _raw_target(scope: Scope) -> bytes | None:
+    """The request target as sent (``scope['raw_path']``) when the ASGI server provides it (overlong UTF-8, #213)."""
+    raw = scope.get("raw_path")
+    return raw if isinstance(raw, bytes) else None
+
+
 def _is_websocket_upgrade(ex: Exchange) -> bool:
     upgrade = (ex.header("upgrade") or "").lower()
     return "websocket" in upgrade
@@ -900,7 +1097,7 @@ def _route_override_path(ex: Exchange) -> str | None:
                 value = urlsplit(value).path
             except ValueError:
                 value = ""
-        return unquote(value.split("?", 1)[0].split("#", 1)[0]) or "/"
+        return unquote(fold_overlong(value.split("?", 1)[0].split("#", 1)[0])) or "/"
     return None
 
 

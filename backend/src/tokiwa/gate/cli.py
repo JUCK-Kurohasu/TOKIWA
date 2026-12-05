@@ -13,7 +13,7 @@ from pathlib import Path
 import typer
 from pydantic import SecretStr
 
-from tokiwa.config import GateSettings, get_settings
+from tokiwa.config import ConfigError, GateSettings, get_settings
 
 app = typer.Typer(help="TOKIWA Gate: reverse-proxy sensor / enforcer", no_args_is_help=True)
 
@@ -45,12 +45,22 @@ def resolve_settings(
     server: str | None = None,
     token: str | None = None,
     token_file: Path | None = None,
+    verify_tls: bool | None = None,
+    server_ca_file: Path | None = None,
+    server_client_cert: Path | None = None,
+    server_client_key: Path | None = None,
+    allow_insecure_server: bool | None = None,
+    policy_public_key: str | None = None,
+    policy_public_key_file: Path | None = None,
     sensor_id: str | None = None,
     capture_body_bytes: int | None = None,
     trust_forwarded_for: bool | None = None,
     policy_refresh: float | None = None,
     batch_size: int | None = None,
     flush_interval: float | None = None,
+    inflight_report_seconds: float | None = None,
+    spool_max_mb: int | None = None,
+    spool_dir: Path | None = None,
 ) -> GateSettings:
     update: dict[str, object] = {}
     if upstream:
@@ -66,6 +76,20 @@ def resolve_settings(
     if token:
         update["ingest_token"] = SecretStr(token)
         update["token_file"] = None  # an explicit --token wins and is not reloaded
+    if verify_tls is not None:
+        update["verify_tls"] = verify_tls
+    if server_ca_file is not None:
+        update["server_ca_file"] = server_ca_file
+    if server_client_cert is not None:
+        update["server_client_cert"] = server_client_cert
+    if server_client_key is not None:
+        update["server_client_key"] = server_client_key
+    if allow_insecure_server is not None:
+        update["allow_insecure_server"] = allow_insecure_server
+    if policy_public_key:
+        update["policy_public_key"] = policy_public_key
+    if policy_public_key_file is not None:
+        update["policy_public_key_file"] = policy_public_key_file
     if sensor_id:
         update["sensor_id"] = sensor_id
     if capture_body_bytes is not None:
@@ -78,7 +102,59 @@ def resolve_settings(
         update["batch_size"] = batch_size
     if flush_interval is not None:
         update["flush_interval_seconds"] = flush_interval
+    if inflight_report_seconds is not None:
+        update["inflight_report_seconds"] = max(0.0, inflight_report_seconds)
+    if spool_max_mb is not None:
+        update["spool_max_mb"] = max(0, spool_max_mb)
+    if spool_dir is not None:
+        update["spool_dir"] = spool_dir
     return base.model_copy(update=update)
+
+
+@app.command("policy-key")
+def policy_key(
+    json_out: bool = typer.Option(False, "--json", help="Print JSON instead of text"),
+) -> None:
+    """Print the server's policy signing PUBLIC key, to pin on each Gate (run on the server host / in its container).
+
+    Reads ``<server.data_dir>/gate-policy-signing.key`` and creates it (mode 600) when the server has not yet. Only the
+    public half is printed. Pin it: ``tokiwa gate run --policy-public-key ed25519:...`` (or
+    ``TOKIWA_GATE__POLICY_PUBLIC_KEY``). Deleting the key file rotates the key: pinned Gates then refuse the
+    server until they get the new one.
+    """
+    import json
+
+    from tokiwa.policy_signing import (
+        ALGORITHM,
+        key_file,
+        key_id_of,
+        load_signing_key,
+        public_key_text,
+    )
+
+    data_dir = get_settings().server.data_dir
+    try:
+        key = load_signing_key(data_dir)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"error: policy signing key unavailable ({key_file(data_dir)}): {exc}", err=True)
+        raise typer.Exit(1) from exc
+    assert key is not None
+    public = key.public_key()
+    info = {
+        "algorithm": ALGORITHM,
+        "key_id": key_id_of(public),
+        "public_key": public_key_text(public),
+        "key_file": str(key_file(data_dir)),
+    }
+    if json_out:
+        typer.echo(json.dumps(info))
+        return
+    typer.echo(f"key id:     {info['key_id']}")
+    typer.echo(f"key file:   {info['key_file']}  (private; back it up with the database)")
+    typer.echo(f"public key: {info['public_key']}")
+    typer.echo(
+        "pin it:     TOKIWA_GATE__POLICY_PUBLIC_KEY=<public key>  (or --policy-public-key / --policy-public-key-file)"
+    )
 
 
 @app.command("run")
@@ -90,6 +166,33 @@ def run(
     token_file: Path | None = typer.Option(
         None, help="File containing the API token; re-read when it changes (rotation without restart)"
     ),
+    verify_tls: bool | None = typer.Option(
+        None,
+        "--verify-tls/--no-verify-tls",
+        help="Check the TOKIWA server's TLS certificate (default on; --no-verify-tls is for the lab only)",
+    ),
+    server_ca_file: Path | None = typer.Option(
+        None, help="PEM CA bundle that signs the server's certificate (trusted instead of the public CA list)"
+    ),
+    server_client_cert: Path | None = typer.Option(
+        None, help="Client certificate (PEM) when the server / its proxy requires mutual TLS"
+    ),
+    server_client_key: Path | None = typer.Option(
+        None, help="Private key for --server-client-cert (omit when the key is in the same PEM file)"
+    ),
+    allow_insecure_server: bool | None = typer.Option(
+        None,
+        "--allow-insecure-server/--no-allow-insecure-server",
+        help="The path to the server is private (compose network, VPN): do not warn about plain http:// / --no-verify-tls",
+    ),
+    policy_public_key: str | None = typer.Option(
+        None,
+        help="Server's policy signing key (ed25519:<base64>, from `tokiwa gate policy-key`); with it the Gate "
+        "refuses a policy that is not signed by it. Several keys: comma-separated",
+    ),
+    policy_public_key_file: Path | None = typer.Option(
+        None, help="File with the server's policy public key(s), one per line (see --policy-public-key)"
+    ),
     sensor_id: str | None = typer.Option(None, help="Sensor id recorded on events (default gate-1)"),
     capture_body_bytes: int | None = typer.Option(None, help="Request body prefix to capture (bytes)"),
     trust_forwarded_for: bool | None = typer.Option(
@@ -100,8 +203,22 @@ def run(
     policy_refresh: float | None = typer.Option(None, help="Policy refresh interval (seconds)"),
     batch_size: int | None = typer.Option(None, help="Events per ingest batch"),
     flush_interval: float | None = typer.Option(None, help="Max seconds between ingest flushes"),
+    inflight_report_seconds: float | None = typer.Option(
+        None,
+        help="Announce a request still running after N seconds as a gate.health event (default 15, 0 = off)",
+    ),
     upstream_timeout: float = typer.Option(30.0, help="Upstream read/write timeout (seconds)"),
-    max_queue: int = typer.Option(10_000, help="Max buffered events before dropping the oldest"),
+    max_queue: int = typer.Option(
+        10_000,
+        help="Max events buffered in memory; past half of it the oldest go to the disk spool, past it they are dropped",
+    ),
+    spool_max_mb: int | None = typer.Option(
+        None,
+        help="Disk spool size cap in MiB for events waiting for the server (default 256, 0 = memory only)",
+    ),
+    spool_dir: Path | None = typer.Option(
+        None, help="Spool directory (default <server.data_dir>/gate-spool-<sensor-id>)"
+    ),
     preserve_host: bool = typer.Option(
         True,
         "--preserve-host/--rewrite-host",
@@ -136,15 +253,30 @@ def run(
         server=server,
         token=token,
         token_file=token_file,
+        verify_tls=verify_tls,
+        server_ca_file=server_ca_file,
+        server_client_cert=server_client_cert,
+        server_client_key=server_client_key,
+        allow_insecure_server=allow_insecure_server,
+        policy_public_key=policy_public_key,
+        policy_public_key_file=policy_public_key_file,
         sensor_id=sensor_id,
         capture_body_bytes=capture_body_bytes,
         trust_forwarded_for=trust_forwarded_for,
         policy_refresh=policy_refresh,
         batch_size=batch_size,
         flush_interval=flush_interval,
+        inflight_report_seconds=inflight_report_seconds,
+        spool_max_mb=spool_max_mb,
+        spool_dir=spool_dir,
     )
     options = GateOptions(upstream_timeout=upstream_timeout, max_queue=max_queue, preserve_host=preserve_host)
-    asgi_app = create_gate_app(gate_settings, options=options, redaction=s.llm.redaction)
+    try:
+        asgi_app = create_gate_app(gate_settings, options=options, redaction=s.llm.redaction)
+    except ConfigError as exc:
+        # A refused configuration (unusable TLS files, TOKIWA_STRICT_CONFIG=1 findings): the reason, not a traceback.
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from exc
     typer.echo(
         f"TOKIWA Gate {gate_settings.sensor_id}: http://{gate_settings.listen_host}:{gate_settings.listen_port}"
         f" -> {gate_settings.upstream} (server {gate_settings.server_url})"

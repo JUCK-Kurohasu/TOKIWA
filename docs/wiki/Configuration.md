@@ -41,7 +41,7 @@ Docker Compose（`deploy/compose.yaml`）では、`.env` のうち **サーバ�
 - 設定項目に当たらない `TOKIWA_*` 環境変数（`TOKIWA_LLM__PROVIDR`、`__` を `_` 1 つにした `TOKIWA_LLM_PROVIDER` など）
 - `TOKIWA_CONFIG` で指定したファイルが存在しない・ディレクトリ（Docker の bind mount は元のファイルが無いとディレクトリを作ります）
 
-`TOKIWA_STRICT_CONFIG=1` にすると、これらがあるとき起動を拒否します（既定は警告のみ）。Compose・ヘルスチェック・ラボのスクリプトが使う
+`TOKIWA_STRICT_CONFIG=1` にすると、これらがあるとき起動を拒否します。`TOKIWA_ENV=prod`（Docker イメージの既定）では、設定ファイル自体の問題（YAML の未知のキー、`TOKIWA_CONFIG` のファイルが無い・ディレクトリ）だけは既定で起動を拒否します（`TOKIWA_STRICT_CONFIG=0` で警告だけに戻せます）。`TOKIWA_*` 環境変数の問題は、CI や Kubernetes の Service が自動で足す変数もあるため警告のままです。`dev` / `test` では既定は警告のみです。Compose・ヘルスチェック・ラボのスクリプトが使う
 設定以外の変数（`TOKIWA_BIND`・`TOKIWA_HEALTHCHECK_URL` など）とメール通知のパスワード変数は対象外です。`tokiwa serve` の起動ログには、
 読み込んだ設定ファイル・`data_dir`・DB（パスワードは伏字）・LLM プロバイダも INFO で 1 行出ます。
 
@@ -80,7 +80,7 @@ deception:
 
 | キー | 既定 | 説明 |
 |---|---|---|
-| `env` | `dev` | `dev` / `prod` / `test` |
+| `env` | `dev` | `dev` / `prod` / `test`（環境変数 `TOKIWA_ENV`。Docker イメージは `prod`）。`prod` では API ドキュメントが既定で非公開になり、設定ファイルの問題で起動を拒否します |
 | `log_level` | `INFO` | ログレベル |
 | `server.host` / `server.port` | `0.0.0.0` / `8788` | 待ち受け |
 | `server.base_url` | `http://localhost:8788` | 利用者が開く URL（通知のリンクなど） |
@@ -92,7 +92,7 @@ deception:
 | `auth.setup_code_required` | `true` | 初回セットアップ（最初の管理者作成）に、起動ログと `data_dir/setup-code` に出る 1 回限りのコードを要求する |
 | `server.max_body_bytes` | 1048576（1 MiB） | リクエストボディの上限。超えると 413。インジェスト以外の全 API に適用 |
 | `server.security_headers` | `true` | 全応答に CSP・`X-Frame-Options: DENY`・`nosniff`・`Referrer-Policy: no-referrer` を付ける。プロキシで独自ポリシーを付ける場合やカスタム UI で CSP が合わない場合のみ `false` |
-| `server.expose_docs` | `true` | API ドキュメント（`/api/docs`・`/api/openapi.json`）を認証なしで公開する。本番では `false` を推奨 |
+| `server.expose_docs` | 自動 | API ドキュメント（`/api/docs`・`/api/openapi.json`）を認証なしで公開するか。未設定なら `env=prod` では公開せず、それ以外では公開する。`true` / `false` を書けばそれが優先 |
 | `server.max_ingest_body_bytes` | 33554432（32 MiB） | `/api/v1/ingest/` のボディ上限。超えたバッチは 413 になり、Gate / エージェントはそのバッチを**破棄**する。`batch_size` を大きくする場合は合わせて上げる |
 | `auth.login_max_failures` | 5 | 同じユーザー名 × 送信元 IP のログイン失敗がこの回数に達すると、一時的に拒否（429）。0 で無効 |
 | `auth.login_max_failures_per_ip` | 30 | 1 つの送信元 IP からの失敗（ユーザー名を問わない。パスワードスプレー対策）の上限。0 で無効 |
@@ -112,10 +112,14 @@ deception:
 |---|---|---|
 | `disabled_detectors` | `[]` | 無効にする検知器の ID |
 | `sigma_rule_dirs` | パッケージ位置から解決（ソースでは `<リポジトリ>/rules/sigma`、Docker イメージでは `/app/rules/sigma`） | Sigma ルールの置き場所。起動時の作業ディレクトリには依存しない。見つからないディレクトリは起動時に ERROR ログ。相対パスを指定した場合は作業ディレクトリ → `backend/` の順に探す |
-| `dedup_window_seconds` | 300 | 同じアラートをまとめる時間幅 |
+| `dedup_window_seconds` | 300 | 同じアラートをまとめる時間幅（最後のヒットからのスライディング窓） |
+| `dedup_max_merge_seconds` | 86400 | 最初に見た時刻からこの秒数（既定 1 日）を超えたら、同じ指紋でも新しいアラートにする（0 = 上限なし）。新しいアラートは再トリアージ（medium 以上は LLM 1 回）・再通知される。続く攻撃の毎日の再通知を間引くのは通知側の仕事（既知の影響） |
+| `web.fingerprint_split` | none | `severity` / `signature` にすると、Web 署名アラートを最も重いヒットの重大度 / 署名ごとに分ける（偵察と攻撃が別アラートになる。アラートが増える） |
 | `llm_app_paths` | `/api/chat`, `/v1/chat/completions`, `/chat` | プロンプトインジェクションの監視対象とする HTTP パス |
 | `session_idle_timeout_seconds` | 1800 | この時間アクセスがなければ別セッションとみなす |
 | `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | 同じ接頭辞・同じ宛先ホスト・同じ種類のクライアントのアクセスを 1 つのキャンペーンにまとめる（ADR-0008）。Web アラートの重複排除・インシデントの相関・対処提案の集約に使い、AI 判定には使わない |
+| `prefix_rotation_enabled` / `prefix_rotation_window_seconds` / `prefix_rotation_min_addresses` | true / 600 / 16 | 同じ IPv6 /64 の異なるアドレスが窓の中にこの数以上あれば、アドレスを回している（自動化の兆候）として検知 `net.prefix_rotation`（有効にした場合は low、4 倍で medium。既定は観察モードで info、次の行）。多数のホストが入る /64（社内 LAN・共有ホスティング）では誤検知しうるので、しきい値を上げるか許可リストに入れる。イベントの `source.ip_prefix`（IPv4 /24・IPv6 /64）はサーバー側で付け、送信側の値は破棄する |
+| `prefix_rotation_observe_only` | true | 観察モード。しきい値は実測ではないので、既定では `net.prefix_rotation` のアラートはすべて info（インシデントを作らず、提案も LLM トリアージも走らない。アラート自体は残る）。`details.severity_if_enforced` に「有効なら low / medium」を残し、タグ `observe_only` が付く。数値が合うと分かったら `false`（low / medium）にする |
 | `ai_agent_threshold` | 0.7 | AI エージェントと判定する AI スコアのしきい値 |
 | `max_future_skew_seconds` | 120 | センサーの時計が進んでいても許す秒数。これより未来の時刻のイベントは受信時刻に置き換え、タグ `clock_skew` とラベル `ingest.original_timestamp`（元の時刻）を付ける（監査ログ `ingest.clock_skew` はトークンごとに 10 分に 1 回）。過去の時刻（遅延・再送）はそのまま |
 | `token_monitor_enabled` / `token_monitor_window_seconds` | true / 300 | 取り込みトークンごとの振る舞いの監視（監査 #40）。ウィンドウごとに件数・dataset・センサー ID を数え、いつもと違えばアラート `sensor.token_anomaly`（送信元 IP なし = 対処の提案にはつながらない） |
@@ -125,10 +129,20 @@ deception:
 | `fp_suppress_hours` | 168 | アラートを「誤検知」にしたとき、同じ指摘（同じルール・一致内容・パス・送信元 IP）の再発を抑制する時間。再発は元のアラートの件数に加算され、新しいアラート・LLM トリアージ・通知は起きない。新しい署名や重大度の上昇は通常どおり発報。0 で自動の抑制なし。抑制の一覧と解除は API `GET/POST /api/v1/alert-suppressions` |
 | `allowlist_max_hours` | 720 | 許可済みの脆弱性診断・負荷試験の送信元 CIDR を宣言する許可リスト（admin が API で作成。期間必須）の最長期間。許可リスト中のアラートは info で記録だけされ、トリアージ・通知・インシデント・対処提案には乗らない |
 | `web.*` | — | Web 系のレート検知のしきい値（エラーの連発、ログイン失敗、フラッドなど） |
-| `web.max_inspect_chars` / `web.max_params` / `web.max_headers` / `web.max_json_leaves` / `web.max_json_depth` / `web.max_multipart_parts` | 8192 / 64 / 64 / 128 / 16 / 32 | Web 署名検知の検査上限。個数の上限を超えたパラメータ・ヘッダ・JSON の値・multipart のパートは捨てずにまとめて検査する。文字数の上限を超えた部分は検査しない。上限に達するとアラートの `details.inspection_truncated` とタグ `inspection-truncated` に残り、上限の手前が詰め物（同じ文字の繰り返し・空のダミー要素）なら `web.inspection_evasion`（low）が出る |
+| `web.max_inspect_chars` / `web.inspect_tail_chars` / `web.max_params` / `web.max_headers` / `web.max_json_leaves` / `web.max_json_depth` / `web.max_multipart_parts` | 8192 / 4096 / 64 / 64 / 128 / 16 / 32 | Web 署名検知の検査上限。個数の上限を超えたパラメータ・ヘッダ・JSON の値・multipart のパートは捨てずにまとめて検査する。1 つの値は先頭 `max_inspect_chars` 文字 + 末尾 `inspect_tail_chars` 文字（合計までなら全体）を検査し、その間は検査しない（普通の文章を前置きして押し出す回避を防ぐ。`inspect_tail_chars=0` で先頭だけ）。上限に達するとアラートの `details.inspection_truncated` とタグ `inspection-truncated` に残り、間が詰め物（同じ文字の繰り返し・空のダミー要素）なら `web.inspection_evasion`（low）が出る。検査の長さに比例して CPU を使う（約 1 ms / KiB）。Gate の `gate.capture_field_chars` / `gate.capture_tail_chars` はこれ以上にしておく |
 | `web.inspect_custom_headers` / `web.extra_framing_headers` | true / `[]` | アプリ固有のヘッダ（X-Tenant-Id など）も SQLi・XSS・トラバーサル・コマンド注入の検査対象にする。Accept・Sec-*・If-*・トレース系などのフレーミング系ヘッダは対象外で、`extra_framing_headers` に名前（末尾 `*` で前方一致）を足すと除外を増やせる。false で以前の挙動（User-Agent・Referer・X-Forwarded-* などだけ） |
 | `web.max_decode_rounds` | 8 | 1 つの値に対する URL / HTML / JS のデコードを繰り返す最大回数（多重エンコード対策。値が変わらなくなった時点で止まる） |
 | `web.header_count_low` / `web.header_count_medium` | 40 / 64 | 1 リクエストのヘッダ行数がこれを超えたら `web.header_anomaly` を low / medium で出す（ヘッダを大量に足して検知に要るヘッダを捕捉から押し出す手口の検出）。ブラウザは 10〜25 行程度で、CDN やロードバランサが 1 段ごとに数行足す。正規のリクエストで鳴るなら上げる。0 でその段を無効 |
+| `web.api_signal_window_seconds` | 600 | API 型攻撃の弱い検知（権限系フィールド名）が「同じ接続元が直前に別の API 攻撃の形を出した」と数える時間（秒） |
+| `web.nosql_operators` / `web.nosql_credential_fields` / `web.nosql_generic_severity` | 演算子 25 種 / パスワード・トークン系 18 種 / low | NoSQL 演算子注入（`$ne` `$regex` `$where` など）の検知。認識する演算子、認証情報とみなすフィールド名、演算子単体のときの重大度（low / medium）。演算子は REST の通常構文でも使われるので単体は low、認証情報フィールドやログイン系パスと組み合わさると high / medium |
+| `web.mass_assignment_fields` / `web.mass_assignment_severity` | role, isAdmin, permissions など 15 種 / low | POST / PUT / PATCH の本文・パラメータに「自分の権限を書き換えるフィールド」がある（mass assignment）ときの検知。フィールド名だけを見るので管理画面の正規の操作でも鳴りうるため既定は low で、NoSQL 演算子やプロトタイプ汚染など別の API 攻撃の兆候と同じ要求、または直前に同じ接続元が出していたときだけ medium に上がる。自分の API が使う名前は一覧から外す |
+| `web.graphql_max_batch` / `web.graphql_max_aliases` | 20 / 15 | GraphQL の配列バッチ（1 要求に詰めた操作数）と、1 操作内で同じフィールドに付けた別名の数のしきい値。超えると `web.graphql_abuse`（ログイン等の操作を含めば high、それ以外は medium）。ログイン試行を 1 要求に詰めてレート制限を避ける手口の検知。既定値は実測ではなく推定なので、自社クライアントの実際のバッチ数を見て調整する |
+| `web.redirect_params` / `web.redirect_trusted_hosts` | next, redirect_to, returnUrl, continue など 24 種 / `[]` | オープンリダイレクト（`?next=//evil.example/` など）の検知で見るパラメータ名と、リダイレクト先として許すホスト。要求の Host と同じホストは常に許す。リバースプロキシで Host が書き換わる構成や、SSO で別ドメインへ戻す設計のときは、そのドメインを `redirect_trusted_hosts` に入れる。素の `url=` は既定の対象外（共有ダイアログなどで外部 URL が普通に来るため） |
+| `web.host_allowed` | `[]` | このアプリが受けるホスト名（完全一致または親ドメイン。例 `example.com` は `login.example.com` も含む）。設定すると、`Host` や `X-Forwarded-Host` がこの外の値のとき `web.host_header_poisoning`（パスワードリセット汚染など）が鳴る。空のままでも、Gate に直接届いた要求（信頼プロキシ経由でない）が `X-Forwarded-Host` で Host と違う名前を名乗ったときは鳴る。前段のプロキシを `gate.trusted_proxies` に入れていない構成では、そのプロキシ経由の全要求が該当してしまうので、信頼プロキシに設定するか、この一覧に自社のホスト名を入れる |
+| `web.bola_window_seconds` / `web.bola_min_ids` / `web.bola_min_ids_mixed` / `web.bola_denied_statuses` | 300 / 30 / 12 / [403, 404] | ID の連番列挙（`/api/orders/1000`〜`1059` を順に叩く、他人のオブジェクトへのアクセス確認 = BOLA / IDOR）の検知。同じ接続元（キャンペーン → セッション → IP の順）が同じ URL の型で、窓（秒）の間に違う ID を `min_ids` 個以上連番で、または 403/404 と成功が混ざって `min_ids_mixed` 個以上試すと `web.bola`（medium、403 が多ければ high。ただし high はログイン済み = Cookie や Authorization ヘッダ付きのときだけで、Gate が見て Cookie も Authorization も無いアクセスは `web.bola_unauthenticated_severity`（既定 low）。アクセスログ由来は最大 medium）。同じ NAT の利用者は 1 つの接続元として数えられる。既定値は実測ではなく推定 |
+| `web.bola_unauthenticated_severity` | `low` | 資格情報ヘッダが 1 つも無い呼び出し元（Gate のイベントのみ。high にはならない）の ID 列挙の重大度。`info` = 公開カタログが中心の組織（インシデントを作らない）、`low` = 既定、`medium` = ログイン無しで個人情報を返す API（連番の請求書 URL など認証なしの IDOR）がある組織 |
+| `web.bola_exclude_path_regex` / `web.bola_max_tracked` | `""` / 4096 | `web.bola` が数えない URL（正規表現、大小無視。公開カタログのクロールなど連番で正常に叩かれる場所を除く）と、メモリに持つ（接続元, URL の型）の最大数 |
+| `web.upload_dangerous_extensions` | php 系・phtml・phar・jsp 系・asp/aspx 系・cfm・shtml など 27 種 | ファイルアップロード（multipart のファイル名）で「サーバーが実行しうる」とみなす拡張子（ドットなし・小文字）。`shell.php`・`a.jpg.phtml`・`a.php.jpg`・`.htaccess` などで `web.dangerous_upload`（high）が鳴る。開発者向けのファイル管理画面で `Default.aspx` などを置く運用なら、その拡張子を外す |
 
 ### トリアージ・相関（`triage.*`）
 
@@ -171,23 +185,33 @@ deception:
 | `gate.upstream` | `http://127.0.0.1:3000` | 転送先 |
 | `gate.listen_host` / `gate.listen_port` | `0.0.0.0` / 8080 | 待ち受け |
 | `gate.server_url` | `http://127.0.0.1:8788` | TOKIWA サーバー |
+| `gate.server_ca_file` / `gate.verify_tls` | なし / true | サーバー証明書を発行した CA の PEM（公開 CA の代わりにこれだけを信頼。Gate は `SSL_CERT_FILE` を読まない）/ 証明書検証の有無（false は検証用だけ） |
+| `gate.server_client_cert` / `gate.server_client_key` | なし | 相互 TLS 用のクライアント証明書と鍵（同じ PEM なら鍵は省略可） |
+| `gate.policy_public_key` / `gate.policy_public_key_file` | なし | サーバーのポリシー署名鍵（`ed25519:...`。複数はカンマ区切り、ファイルは 1 行 1 鍵）のピン留め。あると署名のない・違う鍵のポリシーを拒否する。`tokiwa gate policy-key` で取り出す |
+| `gate.allow_insecure_server` | false | 非ループバックへの平文 `http://`（または `verify_tls=false`）の起動時警告を止める（`TOKIWA_STRICT_CONFIG=1` なら通常は起動拒否）。経路が私的（compose ネットワーク・VPN）なときだけ |
 | `gate.ingest_token` | なし | API トークン（scope: ingest + gate） |
 | `gate.token_file` | なし | API トークンのファイル。変更時と 401 受信時に読み直す（ローテーション時に再起動不要）。読めれば `ingest_token` より優先 |
 | `gate.capture_body_bytes` | 4096 | 捕捉するボディの先頭バイト数 |
+| `gate.capture_field_chars` / `gate.capture_tail_chars` | 8192 / 4096 | パス・クエリ・ヘッダ値（とボディ）で残す先頭 / 末尾の文字数。超えた間は省き、`gate:truncated` とラベル `gate.truncated` に省いた量を残す。サーバーの検査範囲（`detection.web.max_inspect_chars` / `inspect_tail_chars`）と同じ値にしておく。`llm.redaction.max_field_chars` とは別 |
 | `gate.trust_forwarded_for` | false | `X-Forwarded-For` を信頼する |
 | `gate.max_request_headers` | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431 を返す（0 で無効） |
 | `gate.forward_client_headers` | `[]` | 既定では除去する `X-Real-IP`・`Forwarded`・`CF-Connecting-IP`・`X-Original-URL` 等のうち、そのまま上流へ渡すもの（前段の信頼できるプロキシが付けるものだけ） |
+| `gate.protected_paths` | `[]` | 上流に実在するが配ってはいけないファイル（本物の `/.env`・`/.git/` など）。完全一致のパスか `*` で終わる接頭辞（`["/.env", "/.git/*"]`）。一致する要求とその表記ゆれに Gate 自身が 404 を返し（遮断・レート制限中の相手には他のパスと同じ 403 / 429）、上流へは転送しない。サーバーのポリシーとは無関係。全体に一致する `/`・`/*` は警告して無視（`TOKIWA_STRICT_CONFIG=1` なら起動拒否） |
+| `gate.cdn_no_store` | false | Gate の前に CDN を置くとき用。Gate 自身が `Cache-Control: no-store` を付ける応答（遮断の 403、deceive の 404、デコイ、上流障害の 502 など）に `CDN-Cache-Control: no-store` と `Surrogate-Control: no-store` も付ける（CDN の設定が `Cache-Control` を上書きする場合向け）。デコイ自身が `Cache-Control` を持つときは付けない。CDN が無いとこれらのヘッダが利用者に届き、Gate の応答だと見分ける手掛かりになるので既定は false |
 | `gate.tarpit_max_concurrent` / `gate.tarpit_max_per_client` | 256 / 8 | tarpit で同時に保持する要求の上限（全体 / 同じ IP）。超えた要求は 429。0 で無制限 |
 | `gate.trusted_proxies` | `[]` | `X-Forwarded-For` を読む接続元（前段 LB / CDN の IP・CIDR）。空は従来動作（全接続元を信頼）で警告 |
 | `gate.body_idle_timeout_seconds` / `gate.body_total_timeout_seconds` | 15 / 120 | リクエストボディの無通信 / 全体の上限。超えると 408。0 で無制限 |
 | `gate.max_requests_per_client` | 64 | 同じ送信元 IP の処理中リクエスト数の上限。超えると 429。0 で無制限。LB の背後では `trust_forwarded_for` + `trusted_proxies` が前提（無いと全利用者が 1 アドレスに見える） |
+| `gate.inflight_report_seconds` / `gate.inflight_report_max_per_minute` | 15 / 30 | 応答が終わらない要求を、終わる前に 1 回だけ `gate.health`（タグ `gate:in_progress`）で知らせるまでの秒数と、1 分あたりの上限（0 秒で無効、上限 0 で無制限）。`/__tokiwa/health` の `inflight` に処理中の件数と最古の経過秒数 |
+| `gate.spool_max_mb` / `gate.spool_dir` | 256 / なし（`<server.data_dir>/gate-spool-<sensor_id>`） | サーバー停止中にメモリ（`--max-queue`）の半分を超えた送信待ちを置くディスクの上限（MiB。0 でメモリのみ）と場所。復旧後に古い順に送る |
 | `gate.persist_policy` / `gate.policy_cache_file` / `gate.policy_cache_max_age_hours` | true / なし（`<server.data_dir>/gate-policy-<sensor_id>.json`）/ 168 | 取得したポリシーを保存し、起動時にサーバー不達でも強制する |
+| `gate.server_degraded_after_minutes` | 2 | サーバーがポリシーを確認しない状態がこの分数続くと、Gate のヘルス（運用者向けの本文）が `degraded` になる（HTTP は 200 のまま）。0 で無効 |
 | `agent.server_url` | `http://127.0.0.1:8788` | TOKIWA サーバー |
 | `agent.ingest_token` | なし | API トークン（scope: ingest） |
 | `agent.interval_seconds` | 10 | ホストセンサーの収集間隔 |
 | `agent.nginx_json_logs` / `caddy_json_logs` / `suricata_eve_logs` / `zeek_log_dirs` | `[]` | 取り込むログ |
 | `agent.verify_tls` | true | サーバーの TLS 証明書を検証する |
-| `agent.send_cmdline` | true | プロセスのコマンドラインを送る（秘密は送信前に伏字）。false なら名前・実行ファイル・ユーザーだけ |
+| `agent.send_cmdline` | false | プロセスのコマンドラインを送る（秘密は送信前に伏字にするが、推測による）。既定では名前・実行ファイル・ユーザーだけ。同梱の検知器と Sigma ルールはコマンドラインを使わない。自作の Sigma ルール（`process.cmdline`）・コマンドライン中のハニートークンの照合・調査画面で使うなら true |
 | `agent.max_connections_per_cycle` | 1000 | 1 周期に送る新しい接続の上限（超過分は次の周期へ） |
 | `agent.log_timezone` | なし | オフセットの無いログ時刻のタイムゾーン（`Asia/Tokyo`・`+09:00`・`UTC`）。未設定は UTC とみなして警告 |
 | `agent.health_report_seconds` | 300 | 読めなかった行・時刻を報告する最短間隔（`agent.health` イベント） |

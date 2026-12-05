@@ -35,8 +35,9 @@ tokiwa serve [--host HOST] [--port 8788] [--reload] [--no-jobs]
 | `--no-jobs` | 定期ジョブ（インテル同期・期限切れ処理など）を起動しない |
 
 API のドキュメントは `http://<server>:8788/api/docs`、ヘルスチェックは `/api/v1/health` です。
-API ドキュメント（`/api/docs`・`/api/openapi.json`）は認証なしで公開されるため、本番では `server.expose_docs: false`
-（環境変数 `TOKIWA_SERVER__EXPOSE_DOCS=false`）で無効にすることを推奨します。ヘルスチェックは認証不要ですが、
+API ドキュメント（`/api/docs`・`/api/openapi.json`）は認証なしで公開されます。`TOKIWA_ENV=prod`（Docker イメージの既定）では
+既定で無効、それ以外（`uv run tokiwa serve` の既定 `dev` など）では有効です。`server.expose_docs`（環境変数
+`TOKIWA_SERVER__EXPOSE_DOCS`）に `true` / `false` を書くとそれが優先されます。ヘルスチェックは認証不要ですが、
 バージョンはログイン済みのときだけ返します。
 
 ## tokiwa user create
@@ -145,7 +146,9 @@ tokiwa gate run --upstream http://127.0.0.1:3000 [--listen 0.0.0.0:8080] [--serv
 | `--policy-refresh` | 5 | ポリシー取得間隔（秒） |
 | `--batch-size` / `--flush-interval` | 100 / 1.0 | 送信のバッチ |
 | `--upstream-timeout` | 30 | 上流の読み書きタイムアウト（秒） |
-| `--max-queue` | 10000 | 送信待ちの上限（超えたら古いものから捨てる） |
+| `--max-queue` | 10000 | メモリ上の送信待ちの上限。半分を超えるとディスクへ退避し、上限を超えたら古いものから捨てる |
+| `--spool-max-mb` / `--spool-dir` | 256 / `<data_dir>/gate-spool-<sensor-id>` | 送信待ちのディスク退避の上限（MiB。0 でメモリのみ）と置き場所 |
+| `--inflight-report-seconds` | 15 | 応答が終わらない要求を、終わる前に 1 回だけ知らせるまでの秒数（0 で無効） |
 | `--preserve-host` / `--rewrite-host` | preserve | Host ヘッダをそのまま送るか、上流のものに書き換えるか |
 | `--access-log` | off | uvicorn のアクセスログ |
 | `--log-level` | 設定値 | ログレベル |

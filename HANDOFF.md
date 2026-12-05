@@ -3,13 +3,145 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-03（監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理・開けたままだった 7 件（PR JUCK-Kurohasu/TOKIWA#241）は main にマージ済み。続く「簡単な Issue の片付け」はブランチ `claude/nifty-hypatia-w9l629`・ドラフト PR JUCK-Kurohasu/TOKIWA#242（下の節））
-状態: **第 1 波はすべて main にマージ済み**（PR #1〜#5、main = `db9f012` 以降）。GitHub Actions の CI 全ジョブ緑。
-**第 2 波は未着手**（仕様は `docs/tasks/wave2-*.md` に作成済み）。次のセッションは §0 から始める。
+最終更新: 2026-12-04（監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理・PR JUCK-Kurohasu/TOKIWA#241・「簡単な Issue の片付け」PR JUCK-Kurohasu/TOKIWA#242 は
+すべて main にマージ済み（#242 は 2026-12-04 04:11 UTC、main = `e08e19e`）。ブランチ `claude/optimistic-lovelace-v7xlvq`（ドラフト PR JUCK-Kurohasu/TOKIWA#243）で
+監査の残りの P1（Gate）・P2（Web 検知）を実装済み。残りは Wiki 翻訳と CI（下の最初の節））
+状態: **第 1 波はすべて main にマージ済み**。GitHub Actions の CI 全ジョブ緑（#242 の head で確認）。
+**第 2 波の仕様**（`docs/tasks/wave2-*.md`）は一部が古い（Alembic は #162 で導入済み、retention は #80、web_spray は #75、scoring-tuning は
+下の P7、live-llm-eval は実 LLM 群と重なる）。第 2 波を別の山として扱わず、**監査の残りを下の作業パッケージで進める**。§0 は経緯として残す。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
 
-## 簡単な Issue の片付け（2026-12-03、ブランチ `claude/nifty-hypatia-w9l629`、ドラフト PR JUCK-Kurohasu/TOKIWA#242）— #111 #82 #207 #113 #214 #229 #232 #206
+## 監査の残り 97 件の整理と P1・P2 の着手（2026-12-04、ブランチ `claude/optimistic-lovelace-v7xlvq`）
+
+- **残り**: #16 の系統図（2026-12-04 04:11 UTC）と API の open 一覧が一致。97 件 = high 2 / medium 41 / low 53 / info 1
+  （元 Issue 43 + 切り出し 54。親の #16・#152 は数えない）。元 Issue の工数は監査 JSONL の値（L: #38 #46 #50 #77 #81 #116、S: #58 #106 #112、
+  他は M）。切り出しには工数の記載が無い（本文の「残作業の見積もり」は重大度）。
+- **判断だけで閉じられる 6 件 → 2026-12-04 にユーザーが決定**（このブランチで実装。詳細は下の「判断だけで閉じられる 6 件の決定」）:
+  #207 = A（上限は opt-in のまま閉じる）、#206 = D（`env=prod` では設定ファイルの問題だけ起動拒否）、#232 = C（`env=prod` で API ドキュメント非公開）、
+  #208 = A（41〜64 行は low のまま閉じる）、#211 = C（`gate.cdn_no_store` で opt-in）、#215 = B（`agent.send_cmdline` 既定 false）。
+  判断 + 実装: #186（XFF の既定 + 提案への「XFF 由来」表示）、#223（リンクプレビューのトリップ + 検証済みクローラへの注入停止）、
+  #236（監査ログの平文 IP + 削除対象の拡大）。
+- **ブロッカー・方針**: #139（Gate→サーバーの TLS 検証・ポリシー署名）→ #185 (1)・#190 の署名。実 LLM の予算 → #38 #60 #61 #136 #154 #194 #239。
+  アクター単位（ADR-0008 の続き）→ P7。デセプションの方向性（#136・#45）→ P9。秘匿化・個人データの方針 → P10。誤検知の抑制の粒度 → P12。
+- **作業パッケージ**（束ね方は解釈。触るファイルが重ならないように組んだ。97 件が漏れ・重複なく入ることを確認済み）:
+
+  | パッケージ | Issue | 着手 |
+  |---|---|---|
+  | P1 Gate の信頼経路と可用性（`gate/**`、注入を除く） | #139 → #190、#193、#191、#213、#201 | **実装中** |
+  | P2 Web 検知の攻撃面と検査範囲（`detect/detectors/web_*`） | #50、#212 → #185、#198 | **実装中** |
+  | P3 対処・通知（`respond/**`、`notify/**`） | #187、#188 + #199（同じ担当）、#129、#202、#103 + #230、#186 の表示 | すぐ振れる |
+  | P4 センサー（`sensors/**`） | #189 (4)、#200、#196、#216、#217、#218 | すぐ振れる |
+  | P5 運用・データ保持 | #80、#79、#78、#171、#204、#231 | すぐ振れる |
+  | P13 評価（`eval/**`） | #238、#222、#239（実 LLM） | すぐ振れる（P7 と順番を合わせる） |
+  | ラボ / インテル | #106、#112 / #120 | すぐ振れる |
+  | P7 AI 判定・アクター単位 | #38 #46 #47 #183 #192 #197 #114 #75 #42 #43 #27 #219 #87 | 方針先行（1 担当推奨） |
+  | P8 UA 表・クローラ（一次情報が要る） | #48 #220 #221 #126 | ネットワークに出られる担当 |
+  | P9 デセプション | #136（方針）→ #44 #45 #135 #137 #29 #134 #86 #223 #225。今振れる: #224 #226 #233 | 方針先行 |
+  | P10 秘匿化・個人データ | #36 #159 #156 #236。今振れる: #184 #235 | 方針先行 |
+  | P11 LLM 予算・トリアージ | #61 + #195 + #234（予算通知の共通化）、#194、#60。今振れる: #58 #227 #228 #237 | 一部すぐ |
+  | P12 誤検知と抑制 | #153 #154 #90 #203 #209 #210 | 方針先行 |
+  | P6 スケール / 新機能 | #77 #81 / #116 #28 | ADR から |
+
+- **P1・P2 の進め方（このセッション）**: 統合担当（メイン）が worktree のサブエージェント（Sonnet、effort high。ユーザー指定で token 節約）
+  にレーン分けして実装させ、統合・全チェック・push・ドラフト PR（JUCK-Kurohasu/TOKIWA#243）まで行う。
+- **レーンと状態（2026-12-04 06:10 UTC）**: **P1・P2 の実装はすべてブランチにマージ済み**。4 レーン中 3 レーンが Sonnet の 5 時間上限で途中停止したため、
+  コミット済みの分をマージし、worktree に残った未コミットの作業はメインが仕上げてコミットした（37f82cd = #190・#139 (5)、8905ef6 = #198）。
+  P2-A は最終報告が届かなかったので、良性コーパス（`docs/audit/2026-11/repro/L16/pass2`）の再生をメインで行い、見つかった `web.bola` の誤検知を直した（下）。
+
+  | レーン | マージ済み | 残り |
+  |---|---|---|
+  | P1-A #139 #190 | #139 (1) CA・verify・クライアント証明書、(2) 平文 http の警告（strict で拒否）、(3) Ed25519 のポリシー署名、(4) 挿入 HTML・デコイの許可リスト、(5) 巻き戻し・全消去の報告。#190 health の `degraded` と停止時間の報告 | なし |
+  | P1-B #213 #191 #193 #201 | 全部 | #201 の相関・トリアージが `source.ip_prefix` を使う部分（担当外。P7 で扱う） |
+  | P2-A #50 | 検知器 10 個（nosql_injection・proto_pollution・mass_assignment・graphql_abuse・open_redirect・crlf_injection・host_header_poisoning・dangerous_upload・bola・jwt_header）+ `web.bola` の資格情報による上限 | しきい値の実測（全検知器 `TODO(verify)`。評価データに API 攻撃の場面が無い） |
+  | P2-B #212 #185 #198 | 全部 | なし |
+
+- **良性コーパス L16/pass2 の再生（6,855 イベント、mock LLM）**: 修正前は googlebot のクロール（Cookie なしで `/products/1..59`、41 以上は 404）が
+  `web.bola` **high** → インシデント → **rate_limit 提案**になっていた。BOLA は「ログインした利用者が他人のオブジェクトを読む」認可の欠陥なので、
+  資格情報ヘッダ（`Authorization` / `Proxy-Authorization` / `Cookie` / `X-Api-Key` / `X-Auth-Token`。値は伏字でも名前は残る）で上限を決めた:
+  ありなら従来どおり、**Gate で無しなら low（`bola.unauthenticated`、high にならない）**、ヘッダを記録しないアクセスログ由来は最大 medium。
+  資格情報は（主体, ルート）の窓内のどれか 1 件にあれば「あり」（閾値を越える 1 件だけ Cookie を外す回避を塞ぐ）。`X-Api-Key` / `X-Auth-Token` を
+  Gate の `PRIORITY_HEADERS` に追加（それまではダミーヘッダ 64 個の後ろに置くとイベントから落ち、「資格情報なし = low」に誤って下がり得た。57 / 64 枠）。
+  修正後は googlebot が low 2 件・提案なし（提案 5 → 4。残る 4 件は `text_user` と `internal_authorised_scan` で、監査時から既知の形）。
+  low でも新しいインシデントは開く（`correlate.service.NEW_INCIDENT_MIN_SEVERITY = LOW`、共有モジュールなので触っていない）。
+  `text_user` の `web.nosql_injection` low 1 件は正規の Mongo フィルタ API（`$in` / `$gt`）で、設計どおりの low（演算子だけでは low）。
+- **統合後のチェック（このブランチの head）**: 判断 7 件の統合後（15e44b0）に backend 全テスト **2853 passed / 0 failed**（SQLite）、CI 評価 **tolerances: ok**（指標は下と同じ）、gitleaks 全履歴 0 件。判断の前は 2761 passed、ruff・format 緑、mypy は既知の 4 件のみ、
+  server-env の生成ブロックは同期済み、`scripts/check_wiki.py` OK。CI 評価（`sim generate --profile ci --seed 7` → `eval run` → `check-tolerances`）は
+  BOLA 修正の前後とも **tolerances: ok**、主要指標も同じ（攻撃セッション medium 以上 203/203、良性 FPR 0/50）。
+  **CI の赤 2 件を修正**（d9fa50b の push で判明）: gitleaks（全履歴）がテストの 2 件（ダミーの `api_key` 値・テスト用鍵属性の型注釈）を検出 →
+  `.gitleaksignore` に指紋を追加（CI と同じ v8.30.1 をローカルに入れて全履歴 0 件を確認）。PostgreSQL ジョブは strict 設定のテストが CI 専用の
+  `TOKIWA_TEST_DATABASE_URL` を未知キーとして拒否 → テスト内で外した。**PR の CI は全ジョブ緑**（4ce6f88: PostgreSQL・gitleaks 全履歴・eval tolerances・docker を含む）。マージ可能（衝突なし）。
+  **Wiki は 4 言語とも更新済み**（`-en` / `-zh` / `-es` は Sonnet High のサブエージェント 1 体が日本語版の差分を同じ位置に反映。97df07b。
+  `check_wiki.py` OK。訳語は各ページの既存の訳に合わせた: es は Configuration が「cabeceras」、Sensors / Data-Handling が「encabezados」のまま）。
+- **既定動作の変更**:
+  - Gate: overlong UTF-8（`%c0%af` 等）でもデコイに当たる。処理中リクエストを health に出し、15 秒（`gate.inflight_report_seconds`）を超えたものは完了前に
+    `gate.health` で 1 回だけ知らせる（毎分 30 件まで）。**送信待ちのディスク退避が既定で有効**（`<data_dir>/gate-spool-<sensor_id>`、600、上限 256 MiB）。
+    `server_url` が非 loopback の `http://` なら起動時に警告（`TOKIWA_STRICT_CONFIG=1` で拒否）。ポリシーは常に署名され（鍵 `data_dir/gate-policy-signing.key`）、
+    Gate が公開鍵をピン留めしていなければ従来どおり受け入れて health に `unverified`。挿入 HTML・デコイは Gate が許可リストで検査し、自作の
+    `content_template` の HTML（`<style>`・`id`/`class` 等）は拒否されることがある。
+  - Gate（#190・#139 (5)）: サーバーが確認したポリシーが `gate.server_degraded_after_minutes`（既定 2 = 判断 6 で 5 から変更、0 で無効）の間無いと health が `degraded`
+    （HTTP 200 のまま。理由を見せるのは loopback / private の相手だけ）。サーバーが戻ると停止時間を `gate.health` で報告（60 秒未満は報告しない）。
+    古いポリシー（巻き戻し）・ブロック 5 件以上が 1 割以下に減る・デコイ全消去を報告する（**拒否はしない**: サーバーの時計の修正で Gate が固まらないように）。
+    サーバー側の検知器 `sensor.gate_policy_health` がアラートにする（送信元 IP なし = 提案は出ない。gate スコープの無いトークンからの報告は無視）。
+  - 検知: `net.prefix_rotation`（IPv6 の同じ /64 内でアドレス急増。600 秒に 16 アドレスで LOW、4 倍で MEDIUM。未調整のため**既定は観測モード = 全部 info**、判断 3）と #50 の検知器 10 個が既定で有効。
+    Web 検知は長い値の末尾も検査する。`Endpoint.ip_prefix`（任意フィールド）をサーバーの enrich が付ける。
+    `detection.dedup_max_merge_seconds`（既定 86400 = 1 日、判断 7。0 で従来どおり無期限にまとめる）と `detection.web.fingerprint_split`（既定 `none`）を追加（#198）。
+  - 依存の追加: `cryptography`（ポリシー署名。要判断）。
+- **P1・P2 由来の判断（2026-12-04 にユーザーが決定）**:
+  1. `cryptography` の追加 → **採用**（Ed25519 のまま）。耐量子署名（ML-DSA-65 とのハイブリッド）と TLS のハイブリッド鍵交換の確認は
+     別 Issue JUCK-Kurohasu/TOKIWA#244 に切り出し（lock の `cryptography` 51.0.1 に ML-DSA があることは確認済み）。
+  2. ディスク退避 → **既定で有効・256 MiB のまま**。置き場所・権限・平文保存・残骸は別 Issue JUCK-Kurohasu/TOKIWA#245。
+  3. `net.prefix_rotation` → **観測モードを既定に**（`detection.prefix_rotation_observe_only` = true: 全部 info、`details.severity_if_enforced` に
+     本来の重さ、タグ `observe_only`）。済み。観測中は 4 倍のアラートを別の指紋（末尾 `|4x`）にした（同じ指紋だと info 同士のまとめで最初の行の
+     details しか残らず、medium 側のデータが DB に残らないため。レーンの判断。1 行にしたければ `|4x` の 3 行を消す）。
+  4. #213 の和集合での照合 → **維持**。加えて **守る実在パス `gate.protected_paths`**（Gate のローカル設定。`TOKIWA_GATE__PROTECTED_PATHS` に JSON の
+     リスト。CLI フラグは無し = 他のリスト設定と同じ）。済み。デコイと同じ正規化・書式（`*` で前方一致）で、変形を含め Gate が常に 404 を返し上流へ
+     渡さない。判定は**遮断・レート制限・tarpit の後、デコイ・上流転送の前**（最初はレーンが遮断より前に置いたが、それだと遮断中の相手には守るパスだけ 404・他は 403 になり、守るファイルの一覧を外から数えられた。レート制限の枠も使わず、tarpit も効かなかった。**ユーザーが 4B に決定**して移した。遮断・制限された要求はもともと上流へ渡らないので、配らないことは変わらない。デコイより優先で、deceive 中の IP には汎用 404 と同じ応答）。旧順序では落ちる回帰テストが 3 件ある（遮断・レート制限・tarpit）。`X-Original-URL` 等で頼んでも 404。全体を覆う
+     項目（`/`・`/*` 等）は警告して無視、strict では起動拒否、health の `degraded` に `protected_paths_rejected`。イベントはタグ `gate:protected_path`・
+     ラベル `gate.protected_path`。**既知の限界**: 通常の相手には、Gate の 404 ページが上流の 404 と違いうる（上流の 404 を真似る仕組みは未実装。別 Issue JUCK-Kurohasu/TOKIWA#246 に切り出し: 候補 A〜D とそれぞれの危うさ・完了条件の案を書いた）。
+     前方一致はデコイと同じ文字列の前方一致なので `/.env*` は `/.envrc` も含む（`/.env` と書けば完全一致）。
+  5. `web.bola` の資格情報なし → **設定 `web.bola_unauthenticated_severity`（info / low / medium、既定 low）**。済み（high にはならない。
+     low は提案しないがインシデントは開く。info は開かない）。
+  6. degraded までの時間 → **2 分**（既定を 5 から変更）。済み。巻き戻し・全消去は**報告のみのまま**。
+  7. `detection.dedup_max_merge_seconds` → **既定 86400（1 日）**。済み（続くアラートは `details.continues_alert` で前のアラートを指す。
+     1 日ごとの再通知の間引きは notify = P3 の範囲）。`web.fingerprint_split` は `none` のまま。
+  実装は Sonnet High のサブエージェント 2 体（検知側 3・5・7 = ed09744、Gate 側 4・6 = f138172・1b72481）。統合後のチェックは下の「統合後のチェック」。
+- **判断だけで閉じられる 6 件の決定**（2026-12-04。#207・#208 は Issue を閉じた。残り 4 件はこのブランチで実装し `Refs`）:
+  - **#206 = D**: `env=prod`（Docker イメージの既定 `TOKIWA_ENV=prod`）では、設定ファイル自体の問題（YAML の未知キー、`TOKIWA_CONFIG` の
+    ファイルが無い・ディレクトリ・通常ファイルでない）だけ既定で起動拒否（`config.strict_config_mode` = `file`）。`TOKIWA_STRICT_CONFIG=0` で警告のみ、
+    `=1` は従来どおり全部拒否。`TOKIWA_*` 環境変数の問題は警告のまま（この PR の CI で CI 専用変数が引っかかった実例があり、Kubernetes の
+    Service リンクも `TOKIWA_SERVICE_HOST` 等を足すため。k8s は未検証）。Gate の平文 http・`protected_paths` の全体一致などの他の strict 判定は
+    従来どおり `=1` のときだけ。イメージは空の `/etc/tokiwa/tokiwa.yaml` を同梱するので、既定の起動は止まらない。
+  - **#232 = C**: `server.expose_docs` の既定を `None`（自動）にし、`Settings.api_docs_exposed()` で解決（`env=prod` なら false、それ以外 true、
+    明示値が優先）。ローカル開発（既定 `env=dev`）の `/api/docs` はそのまま。**注意**: ラボも同じイメージ（`env=prod`）なので、ラボでも
+    `/api/docs` は既定で非公開（必要なら `TOKIWA_SERVER__EXPOSE_DOCS=true`）。
+  - **#211 = C**: `gate.cdn_no_store`（既定 false）。Gate が自分で `Cache-Control: no-store` を付ける応答に `CDN-Cache-Control: no-store` と
+    `Surrogate-Control: no-store` も付ける（デコイ自身の `Cache-Control` があるときは付けない。上流の応答には付けない）。**判断時の候補に
+    あった `Vary: *` は入れていない**: リバースプロキシが自分の応答に `*` を生成してよいかを RFC で確かめようとしたが、この環境から
+    rfc-editor.org・ietf.org に出られず未確認（`TODO(verify)`）。どの CDN がどのヘッダに従うかも未確認。
+  - **#215 = B**: `agent.send_cmdline` の既定を false（`HostSensor` の引数の既定も false）。同梱の検知器と Sigma ルール 25 本は cmdline を読まない
+    ことをコードで確認済み（読むのは自作の Sigma ルール・デコイ照合・調査画面）。既存環境はアップデートで cmdline が来なくなる（リリースノート要）。
+    **ハニートークン照合のテストを追加（2026-12-05、`tests/sensors/test_sensor_cmdline_honeytokens.py`、39 件）**: 実際の
+    `HostSensor`（伏字込み）→ `match_event`、と ingest → `deception.trip` のアラートまでの両方で確認。結果（既定の伏字設定での例）:
+    照合される = 位置引数・独自ヘッダ・URL のパス・秘密名でないクエリ（`?ref=` `?key=`）・`AWS_ACCESS_KEY_ID=`・DB ユーザー名
+    （`mysql -u` / `curl -u` のパスワードが伏字でもユーザー名で発火）。照合されない = 秘密名のオプション・ヘッダ・環境変数・
+    クエリ（`?token=` `?api_key=`）の値、`-p` / `-a` / `sshpass -p`、
+    URL の `user:pass@`（ユーザー名ごと伏字）。cmdline 中の AI カナリアは `ai_canary_token`（観測）で AI 追従にはならない。
+    待ち受けのプロセスは、サーバー派生の `port_change` が `process` を持つので照合される（当初の探索では「照合されない」と
+    誤認していた。生のスナップショットにだけ `match_event` を当てていたため。ingest 経由の実測で訂正）。
+    既知の穴として固定したもの（直したらテストを反転）: (i) `htpasswd -b … <パスワード>` の位置引数パスワードは伏字にならず
+    テレメトリに残る、(ii) `ports_first_snapshot: learn` だと起動時から待ち受けていたプロセスは照合されない。
+    （参考・要判断）`?key=`・`?ref=`・`?id=`・`?sig=`・`?code=` は伏字にならない。ハニートークン検知には有利だが、本物の鍵や
+    署名・認可コードが cmdline の URL で渡ると `send_cmdline=true` のときテレメトリに残る（影響の大きさは未評価）。
+    Issue 化はユーザー確認待ち。Wiki Sensors（4 言語）の「引数のハニートークンも伏字で照合されない」は言い過ぎだったので訂正、
+    docs/deception.md §3 にコマンドラインの表を追加。
+  - HANDOFF の旧記述の訂正: 判断の材料として「`TOKIWA_ENV` を読むコードは無い」と伝えたのは誤り。`Settings.env`（dev / prod / test）として
+    読まれていた（表示だけで挙動は変えていなかった）。今回の #206・#232 が、この値で挙動を変える最初の箇所。
+- **次の一手**: (a) ~~Wiki の翻訳~~（済み）。(b) ~~PR JUCK-Kurohasu/TOKIWA#243 の CI~~（全緑）→ ユーザーのレビュー・マージ。
+  (c) P1・P2 の判断 7 件と「判断だけで閉じられる」6 件は決定・実装済み（上）。次は P3・P4・P5 と方針 ADR（P7・P9・P10・P12）を振る。
+  任意: Wiki の es で「cabeceras」/「encabezados」が混在（翻訳前からの揺れ）。
+
+## 簡単な Issue の片付け（2026-12-03、ブランチ `claude/nifty-hypatia-w9l629`、PR JUCK-Kurohasu/TOKIWA#242 は 2026-12-04 に main へマージ済み）— #111 #82 #207 #113 #214 #229 #232 #206
 
 - **重要: #110（PR #241）の退行を見つけて直した**。deploy compose のサーバーの許可リストは値なしのキー（`NAME:`）で、`.env` に無い変数は
   `null` になり、Compose は**イメージの ENV を消す**。`TOKIWA_ENV` / `TOKIWA_CONFIG` 以外のイメージ既定値が消え、`deploy/compose.yaml` で起動すると
@@ -44,13 +176,14 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
 - **やらなかった（理由）**: #202（Gate を通らない経路の注記。API・UI・イベント集計にまたがる）、#227、#103 / #230、#186 / #190、
   判断待ちの #208 / #211 / #215。
 - **要判断事項**: (1) #207 の上限を既定で付けるか（今は opt-in）。(2) #232 `server.expose_docs` の既定値。(3) #206 の strict 既定化。
+  → 2026-12-04 に決定（先頭の節の「判断だけで閉じられる 6 件の決定」）。
   (4) tests/core の CLI テストを PostgreSQL でも回すか（`db` フィクスチャ化が必要。8 件が DB を消さない前提）。
 - **Issue の扱い**: PR で閉じるのは #111 #82 #113 #214 #229。#207・#206・#232 は実装済みだが要判断が残るので開けたまま（コメント済み）、
   #189 は (5) だけ実装（(4) のエージェント側の二分割が残る）。
 - **現在の状態**: CI 全 7 ジョブ緑（新しい `backend (pytest on PostgreSQL)` を含む。最新 head の結果は PR を参照）、mergeable。
   PG ジョブで `test_parallel_guesses_do_not_exceed_the_limit` が約 1/6 で落ちた（不安定なテスト。12 件の失敗行がどれかの集計より先に
   全部コミットされると全員 429 になる＝安全側で、設計が保証するのは上限だけ）。テストの下限（401 が 1 件以上）を外した。
-- **次の一手**: ユーザーのレビュー → マージ → 要判断 (1)〜(3) を決めて #207・#206・#232 を閉じる。
+- **次の一手**: （マージ済み）要判断 (1)〜(3) を決めて #207・#206・#232 を閉じる（上の節の「判断だけで閉じられる」に集約）。
 
 ## 開けたままだった 7 件の実装（2026-12-03、PR JUCK-Kurohasu/TOKIWA#241）— #162 #40 #110 #105 #109 #127 #174
 

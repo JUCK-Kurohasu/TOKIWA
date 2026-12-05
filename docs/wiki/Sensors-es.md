@@ -71,19 +71,28 @@ El orden de prioridad de los ajustes es "flag de la CLI > variables de entorno `
 | upstream | `--upstream` | `http://127.0.0.1:3000` | Destino del reenvío. También admite un prefijo de ruta (`http://app/base`) |
 | listen | `--listen host:port` | `0.0.0.0:8080` | Dirección de escucha |
 | server_url | `--server` | `http://127.0.0.1:8788` | Servidor de TOKIWA |
+| server_ca_file | `--server-ca-file` | Ninguno | PEM de la CA que emitió el certificado del servidor. Se confía solo en ella **en lugar de** en la lista de CA públicas. Gate no lee la variable de entorno `SSL_CERT_FILE`, así que indíquelo al conectar por `https://` con un servidor que usa una CA interna o un certificado autofirmado. Si el archivo no se puede leer, se niega a iniciar |
+| verify_tls | `--verify-tls/--no-verify-tls` | true | Verifica el certificado del servidor (igual que `agent.verify_tls`). false solo para pruebas |
+| server_client_cert / server_client_key | `--server-client-cert` / `--server-client-key` | Ninguno | Certificado de cliente para un servidor / proxy que exige TLS mutuo (`key` puede omitirse si la clave está en el mismo PEM) |
+| policy_public_key / policy_public_key_file | `--policy-public-key` / `--policy-public-key-file` | Ninguno | Fija la clave de firma de políticas del servidor (clave pública). Si se define, se rechazan las políticas sin firma, con otra clave o manipuladas (tanto las obtenidas como el archivo guardado) y se sigue usando la última política correcta. Si no se define, no se verifica nada y se aceptan (el estado muestra `unverified` y se avisa al iniciar). Cómo obtenerla: "Firma de la política" más abajo |
+| allow_insecure_server | `--allow-insecure-server` | false | Si `server_url` es `http://` en texto plano hacia una dirección que no es loopback (o `verify_tls=false`), se avisa al iniciar (el token viaja en texto plano y cualquiera en el trayecto puede suplantar al servidor). Con `TOKIWA_STRICT_CONFIG=1` se niega a iniciar. Si el trayecto es privado, como una red interna de docker o una VPN, póngalo en true para silenciarlo (los compose de deploy / lab incluidos lo ponen en true) |
 | ingest_token | `--token-file` (evite `--token`: se ve en `ps`) | Ninguno | Requiere los ámbitos `ingest` y `gate`. También sirve la variable de entorno `TOKIWA_GATE__INGEST_TOKEN` |
 | capture_body_bytes | `--capture-body-bytes` | 4096 | Número de bytes iniciales del cuerpo de la solicitud que se capturan (0 = no capturar) |
+| capture_field_chars | (variable de entorno / YAML) | 8192 | Número de caracteres iniciales que se conservan, tras el enmascarado, en rutas, consultas y valores de encabezados. Es independiente de `llm.redaction.max_field_chars` |
+| capture_tail_chars | (variable de entorno / YAML) | 4096 | Número de caracteres finales que se conservan además del principio, para lo anterior y para el cuerpo (bytes en el cuerpo). 0 conserva solo el principio. Manténgalo igual que `detection.web.max_inspect_chars` / `inspect_tail_chars` del servidor. El almacenamiento solo aumenta con solicitudes de valores largos |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | Intervalo de obtención de la política |
 | trust_forwarded_for | `--trust-forwarded-for` | false | Obtiene la IP de origen de `X-Forwarded-For` (solo de pares en `trusted_proxies`; se lee de derecha a izquierda saltando los proxies de confianza) |
 | max_request_headers | — (`TOKIWA_GATE__MAX_REQUEST_HEADERS`) | 100 | Las solicitudes con más líneas de encabezado reciben 431 en lugar de reenviarse (0 = sin límite) |
 | forward_client_headers | — (`TOKIWA_GATE__FORWARD_CLIENT_HEADERS`) | `[]` | Encabezados que normalmente se eliminan (ver abajo) y que se pasan sin cambios al upstream |
+| protected_paths | — (`TOKIWA_GATE__PROTECTED_PATHS`) | `[]` | Archivos reales del upstream que nunca deben servirse (un `/.env` o `/.git/` real, etc.). Una ruta exacta o un prefijo que termina en `*` (`["/.env", "/.git/*"]`). Gate responde **404** por sí mismo a la solicitud coincidente y a sus variantes de escritura, y nunca la reenvía al upstream. Es independiente de la política del servidor (funciona aunque el servidor no sea accesible). Una entrada que coincida con todo el sitio, como `/` o `/*`, se avisa y se ignora (con `TOKIWA_STRICT_CONFIG=1` se rechaza el arranque) |
+| cdn_no_store | — (`TOKIWA_GATE__CDN_NO_STORE`) | false | Añade también `CDN-Cache-Control: no-store` y `Surrogate-Control: no-store`, dirigidos a las CDN, a las respuestas del propio Gate (cuando hay una CDN delante de Gate y su configuración sobrescribe `Cache-Control`; véase la nota de abajo) |
 | tarpit_max_concurrent / tarpit_max_per_client | — | 256 / 8 | Máximo de solicitudes retenidas a la vez por el tarpit (en total / por IP); las que excedan reciben 429 (0 = sin límite) |
 | trusted_proxies | — (`TOKIWA_GATE__TRUSTED_PROXIES`) | `[]` | Con `trust_forwarded_for`, `X-Forwarded-For` solo se lee si el par TCP está en esta lista (IP / CIDR, p. ej. `["10.0.0.0/8"]`). Vacía mantiene el comportamiento anterior (se confía en cualquier par) con una advertencia al iniciar; con `TOKIWA_STRICT_CONFIG=1` no arranca |
 | body_idle_timeout_seconds / body_total_timeout_seconds | — | 15 / 120 | Pausa máxima dentro del cuerpo de la solicitud / tiempo máximo del cuerpo completo. Al superarlo responde 408 y libera la conexión al upstream (etiqueta `gate:slow_body`; 0 = sin límite) |
 | max_requests_per_client | — | 64 | Solicitudes en curso por IP de origen. Por encima: 429 de inmediato (etiqueta `gate:conn_limit`; 0 = sin límite). **Detrás de un LB sin `trust_forwarded_for`, todos los visitantes tienen la dirección del LB: 64 para todo el sitio** |
 | persist_policy / policy_cache_file / policy_cache_max_age_hours | — | true / `<server.data_dir>/gate-policy-<sensor_id>.json` / 168 | Guarda la política obtenida y la aplica al iniciar aunque el servidor no responda (no se usa una copia más antigua que el límite; 0 = sin límite) |
 
-Opciones operativas disponibles solo en la CLI: `--upstream-timeout` (30 s), `--max-queue` (límite de eventos pendientes de envío: 10 000),
+Opciones operativas disponibles solo en la CLI: `--upstream-timeout` (30 s), `--max-queue` (límite de eventos pendientes de envío en memoria: 10 000), `--spool-max-mb` (límite del volcado a disco; 256 MiB por defecto),
 `--preserve-host / --rewrite-host`, `--access-log`, `--limit-concurrency` (límite de conexiones simultáneas; por encima, 503; sin límite por defecto).
 
 ### Comportamientos que conviene conocer
@@ -94,10 +103,14 @@ Opciones operativas disponibles solo en la CLI: `--upstream-timeout` (30 s), `--
   `X-Rewrite-URL` **no se pasan al upstream**. En su lugar, Gate pone en `X-Real-IP` y `Forwarded` la IP de cliente que ha determinado.
   Si el upstream lee un encabezado que añade un proxy delante (por ejemplo, Cloudflare), inclúyalo en `forward_client_headers` (p. ej. `["cf-connecting-ip"]`).
   Gate tampoco añade un `User-Agent` ni otros encabezados que el cliente no haya enviado.
-- Al comparar con los señuelos, las diferencias de mayúsculas, una `/` o un `.` final, lo que sigue a `;`, `%5c` (`\`) y la doble codificación cuentan como la misma ruta
+- Al comparar con los señuelos, las diferencias de mayúsculas, una `/` o un `.` final, lo que sigue a `;`, `%5c` (`\`), la doble codificación y UTF-8 overlong (`%c0%af` escrito en lugar de `/`) cuentan como la misma ruta
   (`/.ENV` y `/.env;x` también activan un señuelo `/.env`). Las rutas con estas variaciones llevan la etiqueta `gate:path_anomaly`.
+- Los **archivos reales que nunca deben servirse** (un `/.env` o `/.git/` real) se indican en `protected_paths`: Gate responde 404 y nunca los reenvía al upstream. La coincidencia usa la misma normalización que la de señuelos (todas las variaciones anteriores) y alcanza a todos los métodos. Se comprueba después de los bloqueos, la limitación de tasa y el tarpit, de modo que un cliente bloqueado recibe el mismo 403 que en cualquier otra ruta y uno limitado sin presupuesto recibe 429 (si se comprobara antes, solo las rutas protegidas responderían 404 a un cliente bloqueado, y desde fuera se podría enumerar exactamente qué archivos protege). En ambos casos la solicitud nunca se reenvía al upstream. Si la misma ruta es también un señuelo, gana `protected_paths` y no se sirve el señuelo. El evento se registra igualmente, con estado 404, la etiqueta `gate:protected_path` y el label `gate.protected_path` (la entrada que coincidió). **Límite**: la página 404 de Gate puede verse distinta de la 404 propia del upstream, y un atacante cuidadoso puede deducir que esa ruta es especial. Si es posible, haga que el upstream tampoco sirva el archivo (`protected_paths` es un parche virtual contra que se sirva).
 - Las respuestas que genera el propio Gate (403 de bloqueo, señuelos, 502/504 por fallos del upstream, ...) llevan `Cache-Control: no-store`. Si hay una CDN delante de Gate,
-  compruebe que no esté configurada para forzar la caché de los 404 y respuestas similares.
+  compruebe que no esté configurada para forzar la caché de los 404 y respuestas similares. Si la configuración de la CDN
+  sobrescribe `Cache-Control`, `gate.cdn_no_store=true` (`TOKIWA_GATE__CDN_NO_STORE=true`) añade también
+  `CDN-Cache-Control: no-store` y `Surrogate-Control: no-store` (desactivado por defecto: sin CDN, estos encabezados llegan al
+  usuario y dan una pista de que la respuesta viene de Gate).
 - Los cuerpos de solicitud con `Content-Encoding: gzip` / `deflate` se registran descomprimidos (etiqueta `gate:req_encoded`; el upstream sigue recibiendo los bytes comprimidos).
   br y zstd no se pueden descomprimir; solo queda la etiqueta `gate:req_encoding_unknown`.
 - Los datos capturados **se enmascaran en Gate antes de enviarlos** (valores de encabezados como `Authorization` o `Cookie`,
@@ -113,12 +126,33 @@ Opciones operativas disponibles solo en la CLI: `--upstream-timeout` (30 s), `--
   detenerlo.** Si se expone directamente a internet, ponga delante nginx o un balanceador con tiempo de espera de lectura de encabezados.
 - **Política tras reinicios**: la última política obtenida (bloqueos, señuelos, canarios) se guarda en un archivo y se aplica justo al iniciar
   aunque el servidor no responda; las entradas vencidas se descartan. En Docker, `/data` necesita un volumen (`gate-state` en `deploy/compose.yaml`).
-- **Eventos descartados**: cuando la cola de envío se desborda durante una caída del servidor, se descartan primero las visitas simples
-  (GET/HEAD, 2xx/3xx, sin cadena de consulta, sin etiqueta). El número descartado se informa con el siguiente lote que llega al servidor como
-  evento `gate.health`, que genera la detección `sensor.events_dropped`.
+- **Eventos mientras el servidor está caído**: cuando la cola de envío supera la mitad de `--max-queue` en memoria (10 000 eventos), los más antiguos pasan a un
+  **archivo en disco de solo anexado** (por defecto `<data_dir>/gate-spool-<sensor-id>`, permisos 600; límite `--spool-max-mb` = 256 MiB) y, cuando el servidor vuelve,
+  se envían **del más antiguo al más reciente** (lo que quede se envía aunque se reinicie Gate). Si no puede escribir, registra un aviso y funciona solo con la memoria.
+- **Eventos descartados**: si también se desborda el límite del disco (o el de la memoria), se descartan primero las visitas simples
+  (GET/HEAD, 2xx/3xx, sin cadena de consulta, sin etiqueta) y después los más antiguos. El número descartado se informa con el siguiente lote que llega al servidor como
+  evento `gate.health`, que genera la detección `sensor.events_dropped`. Las líneas que no se pudieron leer (por ejemplo, las cortadas por una caída) se incluyen en el mismo informe.
+- **Cuánto puede estar caído el servidor (orientativo)**: el número de eventos que se pueden acumular es "10 000 en memoria + 256 MiB de disco ÷ unos 1,2 KB por evento (unos 200 000)".
+  Con 10 solicitudes por segundo son unas 6 horas, con 50 unos 77 minutos y, incluso con el máximo de un solo Gate medido en la auditoría (650 por segundo), unos 6 minutos. Solo con memoria
+  (`--spool-max-mb 0`) son 10 000 eventos (unos 3 minutos con 50 por segundo). Absorbe el mantenimiento y los reinicios del servidor, pero una caída larga requiere redundancia.
+  Compruebe que hay espacio libre en disco y que otros usuarios no pueden leer la ubicación del volcado (las cifras son estimaciones calculadas).
+- **Firma de la política**: el servidor firma la política que devuelve con una clave Ed25519 (la clave es `data_dir/gate-policy-signing.key`, permisos 600, se crea automáticamente la primera vez;
+  inclúyala en las copias de seguridad). Si fija la clave pública en Gate, se rechazan las políticas sin firma, con otra clave o manipuladas (incluido el archivo guardado) y se sigue usando la última política correcta.
+  La clave pública se obtiene en el servidor con `tokiwa gate policy-key` (con Docker: `docker compose exec tokiwa tokiwa gate policy-key`) o con el
+  `GET /api/v1/gate/policy-key` de administrador, y se define en `TOKIWA_GATE__POLICY_PUBLIC_KEY` de Gate **por una vía de confianza, como la consola del servidor**.
+  Un Gate sin ella acepta las políticas como antes, pero `policy.policy_signature` en su estado muestra `unverified`. Para cambiar la clave, añada primero la nueva
+  a las claves fijadas en los Gate (conservando la antigua), borre el archivo de clave del servidor y quite la antigua cuando todos los Gate tengan la nueva.
+- **Cuando no hay conexión con el servidor y anomalías de la política**: si el servidor pasa 2 minutos (`gate.server_degraded_after_minutes`) sin confirmar la política,
+  el cuerpo de `/__tokiwa/health` pasa a `degraded` (solo el cuerpo dirigido a operadores; HTTP sigue en 200). Cuando el servidor vuelve, Gate informa de cuánto tiempo funcionó sin política, con el archivo guardado y
+  con la última política. También informa de fallos de verificación de la firma, retrocesos a una política anterior y la desaparición repentina de bloqueos o señuelos, que en el servidor
+  pasan a ser alertas `sensor.gate_policy_health` (sin IP de origen; los informes de un token sin el ámbito `gate` se ignoran).
+- **HTML inyectado y lista de permitidos de los señuelos**: el HTML que la política inyecta en todas las páginas (canario de IA) y los señuelos los revisa el propio Gate con una lista de permitidos. No se sirven `<script>`, `<iframe>`, `<form>`,
+  `<object>`, `<embed>`, atributos `on*`, ni `javascript:` o URL externas; el resto de la política se aplica tal cual. El contenido rechazado aparece en el log ERROR y en
+  `policy.content_rejected` / `content_rejections` de `/__tokiwa/health`. Los canarios y señuelos que el servidor crea por defecto pasan todos. El HTML de un `content_template`
+  escrito por usted puede ser rechazado (`<style>`, scripts, atributos `id` / `class`, etc.).
 - **Formas de ataque ocultas**: si un valor que Gate enmascaró o recortó (el contenido de una Cookie / `X-Api-Key`, la parte que supera un límite,
-  el cuerpo tras el prefijo capturado) tenía forma de SQLi, XSS, inyección de comandos, etc., Gate envía solo la clase, nunca el valor, en la etiqueta
-  `gate.hidden_signals` (p. ej. `sqli@header:cookie`) con la etiqueta `gate:hidden_signals`, y se genera la detección `web.masked_payload` (medium).
+  el cuerpo tras el prefijo capturado) tenía forma de SQLi, XSS, inyección de comandos, etc. (en un encabezado Authorization o un JWT en `token=`, formas leídas solo de la parte de cabecera: alg none, una ruta en `kid`, `jku`, etc.), Gate envía solo la clase, nunca el valor, en la etiqueta
+  `gate.hidden_signals` (p. ej. `sqli@header:cookie`, `jwt_alg_none@header:authorization`) con la etiqueta `gate:hidden_signals`, y se genera la detección `web.masked_payload` (medium).
   La etiqueta se ignora en eventos enviados con un token sin el ámbito `gate`.
 - Un valor tras `token=`, `password:`, etc. solo queda sin enmascarar si tiene forma de ataque, para que los detectores lo inspeccionen (los
   encabezados enmascarados por nombre, como Cookie y Authorization, no cambian).
@@ -126,6 +160,12 @@ Opciones operativas disponibles solo en la CLI: `--upstream-timeout` (30 s), `--
   Los límites de una sola dirección, `max_requests_per_client` y los cupos del tarpit cuentan los clientes IPv6 por /64.
 - **fail-static**: si no puede obtener la política, mantiene la última (para no abrir la vía de "tumbar el servidor para que se levanten los bloqueos"). Aun así, el Gate respeta el vencimiento (TTL) de cada bloqueo: las entradas vencidas se levantan.
 - Comprobación de estado: `GET /__tokiwa/health` → `{"status":"ok"}`. Desde IP locales/privadas devuelve también estadísticas de envío, entre otros datos.
+  El campo `inflight` indica **el número de solicitudes que se están procesando ahora (`count`) y los segundos de la más antigua (`oldest_seconds`)**. Si `oldest_seconds`
+  se mantiene alto y no baja, el upstream está atascado o se están reteniendo conexiones lentas.
+- Una solicitud cuya respuesta no termina se notifica sin esperar a que acabe. Una solicitud que supera `inflight_report_seconds` (15 s por defecto; 0 lo desactiva) se envía
+  **una sola vez por solicitud** como evento `gate.health` (etiqueta `gate:in_progress`) (como máximo `inflight_report_max_per_minute` = 30 por minuto;
+  el exceso queda solo como un número en health). Cuando la solicitud termina, llega también el evento `gate.http` habitual, enlazado por el mismo `gate.request_id`.
+  Los valores como Cookie se enmascaran igual que en los eventos normales. El tiempo que el tarpit retiene a propósito no se cuenta.
 - No soportado: WebSocket (devuelve 501), upstream HTTP/2, gRPC. Gate está pensado para funcionar como un único proceso.
 
 ## TOKIWA Agent (sensor de host y reenvío de logs)
@@ -151,13 +191,24 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
 - Para leer la información de procesos de otros usuarios pueden necesitarse privilegios equivalentes a root.
 - Los puertos en escucha encontrados en la primera instantánea se registran, por defecto (`agent.ports_first_snapshot: info`), con severidad "informativa"
   (con `learn` no se registran: solo se memorizan como línea base). A partir de ahí, se detecta cualquier nuevo puerto en escucha que aparezca.
-- **Líneas de comandos**: el agente enmascara los secretos de la línea de comandos de los procesos en escucha / conectados antes
-  de enviarla (argumentos cuyo nombre indica un secreto como `--password X` / `--api-key X`, opciones de herramientas comunes como
+- **Líneas de comandos**: por defecto no se envían (`agent.send_cmdline=false`; auditoría #215: los detectores y las reglas Sigma
+  incluidos no usan la línea de comandos). Solo se envían el nombre, el ejecutable y el usuario del proceso. Póngalo en
+  `TOKIWA_AGENT__SEND_CMDLINE=true` si usa reglas Sigma propias (`process.cmdline` / `CommandLine`), la coincidencia de honeytokens
+  en la línea de comandos o la pantalla de investigación. Cuando se envían, el agente enmascara los secretos de la línea de comandos
+  de los procesos en escucha / conectados antes de enviarla (argumentos cuyo nombre indica un secreto como `--password X` / `--api-key X`, opciones de herramientas comunes como
   `mysql -pX`, `redis-cli -a X`, `sshpass -p X`, `curl -u user:X`, `smbclient -U user%X`, asignaciones de entorno como `*_KEY=X`,
   credenciales en URL). Se conservan los nombres de programa, de opción y las rutas. Las contraseñas pasadas como argumentos
-  posicionales y similares pueden no enmascararse, por lo que en hosts que ponen secretos en argv recomendamos
-  `TOKIWA_AGENT__SEND_CMDLINE=false` (envía solo nombre, ejecutable y usuario). Los honeytokens pasados como argumentos también se
-  enmascaran y no los compara el engaño.
+  posicionales y similares pueden no enmascararse.
+  Mientras `send_cmdline=false` (el valor por defecto), los honeytokens de la línea de comandos no se comparan nunca. Cuando se
+  envía, solo se compara lo que sobrevive a este enmascaramiento (ejemplos con la configuración de enmascaramiento por defecto, no
+  una lista completa). Se comparan los argumentos posicionales, los encabezados propios (`-H "X-Custom: valor"`), la ruta de las
+  URL, las consultas con un nombre neutro como `ref=`, los nombres de usuario de BD y los ID de clave de acceso de AWS. No se
+  comparan los valores de opciones, encabezados, variables de entorno y consultas cuyo nombre indica un secreto (`--token`,
+  `Authorization`, `AWS_SECRET_ACCESS_KEY=`, `?token=`, `?api_key=`, etc.)
+  ni las credenciales en URL (`user:pass@` se enmascara junto con el nombre de usuario). La comparación ocurre cuando se registra
+  una conexión nueva o un puerto en escucha nuevo (incluida la primera instantánea del host). Sin embargo, con
+  `agent.ports_first_snapshot: learn`, los procesos que ya escuchaban al iniciar el agente no se comparan. Un valor de canario de IA en una línea de comandos
+  cuenta como «valor observado», nunca como una IA que siguió la instrucción.
   Los procesos del propio TOKIWA (`tokiwa gate` / `agent` / `serve`, `python -m tokiwa`) se envían sin ningún argumento, solo con
   el subcomando, p. ej. `tokiwa gate run [arguments withheld]`, para que un token de API en su argv no llegue a la BD, la UI ni el
   LLM (#214).
@@ -204,7 +255,7 @@ curl -X POST http://127.0.0.1:8788/api/v1/ingest/events \
   texto de más de 65 536 caracteres se trunca conservando el principio, y el evento recibe la etiqueta `truncated` y el label
   `tokiwa.truncated` (`campo:longitud original`). El evento no se rechaza; la detección usa los valores truncados.
 - Entre los valores de `kind` están `http` / `port_snapshot` / `connection` / `ids_alert` / `dns` / `process` / `auth` / `deception` /
-  `llm_app` / `custom`, entre otros. Para los detalles del esquema, consulte la documentación de la API del servidor (`http://<server>:8788/api/docs`).
+  `llm_app` / `custom`, entre otros. Para los detalles del esquema, consulte la documentación de la API del servidor (`http://<server>:8788/api/docs`; desactivada por defecto en la imagen Docker (`TOKIWA_ENV=prod`), se activa con `TOKIWA_SERVER__EXPOSE_DOCS=true`).
 - ⚠️ **La API de ingesta no aplica enmascaramiento en el servidor** (Gate y Agent enmascaran antes de enviar).
   Si envía datos directamente, no incluya secretos como contraseñas o tokens. Aun así, los datos siempre se enmascaran justo antes de pasarlos al LLM.
 

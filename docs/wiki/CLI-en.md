@@ -35,8 +35,9 @@ tokiwa serve [--host HOST] [--port 8788] [--reload] [--no-jobs]
 | `--no-jobs` | Do not start periodic jobs (intel sync, expiry processing, and so on) |
 
 The API docs are at `http://<server>:8788/api/docs`, and the health check is at `/api/v1/health`.
-The API docs (`/api/docs`, `/api/openapi.json`) are public without authentication, so in production we recommend turning them
-off with `server.expose_docs: false` (environment variable `TOKIWA_SERVER__EXPOSE_DOCS=false`). The health check needs no
+The API docs (`/api/docs`, `/api/openapi.json`) are public without authentication. With `TOKIWA_ENV=prod` (the Docker image
+default) they are off by default; otherwise (for example the `dev` default of `uv run tokiwa serve`) they are on. Setting
+`server.expose_docs` (environment variable `TOKIWA_SERVER__EXPOSE_DOCS`) to `true` / `false` takes precedence. The health check needs no
 authentication, but it returns the version only to a signed-in user.
 
 ## tokiwa user create
@@ -142,7 +143,9 @@ tokiwa gate run --upstream http://127.0.0.1:3000 [--listen 0.0.0.0:8080] [--serv
 | `--policy-refresh` | 5 | Policy pull interval (seconds) |
 | `--batch-size` / `--flush-interval` | 100 / 1.0 | Batching for sending |
 | `--upstream-timeout` | 30 | Upstream read/write timeout (seconds) |
-| `--max-queue` | 10000 | Cap on events waiting to be sent (when exceeded, the oldest are dropped first) |
+| `--max-queue` | 10000 | Cap on events waiting to be sent in memory. Beyond half of it they are moved to disk; beyond the cap the oldest are dropped first |
+| `--spool-max-mb` / `--spool-dir` | 256 / `<data_dir>/gate-spool-<sensor-id>` | Cap (MiB; 0 = memory only) and location of the disk spool for events waiting to be sent |
+| `--inflight-report-seconds` | 15 | Seconds after which a request whose response has not finished is reported once, before it ends (0 disables) |
 | `--preserve-host` / `--rewrite-host` | preserve | Send the Host header as is, or rewrite it to the upstream's host |
 | `--access-log` | off | uvicorn access log |
 | `--log-level` | Configured value | Log level |

@@ -78,6 +78,22 @@ event.ingested ──▶ service.record_trips ──▶ deception_trips 行 + tr
 （`X-Amz-Credential=` は残る）。`deception.canary_header` を `sensitive_headers` に入れると AI カナリアのヘッダ追従が
 検知できなくなる（起動時に警告ログ）。
 
+**ホストエージェントのコマンドライン**（`process.cmdline` / `network.process.cmdline`。`deception.trip` は全イベント種別を
+照合する）: `agent.send_cmdline=false`（既定、監査 #215）の間は送られないので照合されない。送る場合も、エージェントが
+`tokiwa.sensors.cmdline.mask_argv` + `redact_text` で伏字にした後の値しか見えない（ヒューリスティックなので以下は既定設定での例）。
+
+| 位置（例） | 照合? | 備考 |
+|---|---|---|
+| 位置引数、`-H "X-Custom: 値"`、URL のパス、秘密名でないクエリ（`?ref=` `?key=` `?id=`）、`AWS_ACCESS_KEY_ID=`、`mysql -u <DB ユーザー>` | ✅ | DB は `-p` のパスワードが伏字でもユーザー名で照合 |
+| `?token=` `?api_key=` `?session=` など秘密名のクエリ | ❌ | redact の `secret_param`（HTTP と同じ） |
+| `--token X` `--api-key=X`、`X-Api-Key` / `Authorization` / `x-debug-auth` ヘッダ、`AWS_SECRET_ACCESS_KEY=`、`mysql -pX` `sshpass -p X` `redis-cli -a X` `curl -u user:X` | ❌ | 伏字 |
+| `scheme://user:pass@` | ❌ | ユーザー名ごと伏字なので DB ユーザーでも照合されない |
+| 待ち受けのプロセス | ✅ / ❌ | スナップショットの `port.listeners[]` 自体は照合しないが、サーバーが派生させる `port_change`（opened / process_changed）が `process` を持つので、待ち受けの出現時（既定 `ports_first_snapshot: info` では初回スナップショットも）に照合される。`learn` では起動時から待ち受けていたプロセスは照合されない（既知の穴） |
+
+コマンドライン中の AI カナリア値は `ai_canary_token`（観測）で、`ai_canary_followed` にはならない。`htpasswd -b … <パスワード>` の
+ような位置引数のパスワードは伏字にならず照合される（秘密がテレメトリに残る既知の穴）。テスト
+`tests/sensors/test_sensor_cmdline_honeytokens.py` が各形を固定している。
+
 ## 4. AI カナリアの設計原則
 
 1. **値は自然文の中にだけ置く**。`href`/`src`、OpenAPI の `example`/`default`、robots の `Disallow` 行、
@@ -156,6 +172,10 @@ DB が初期化されていない文脈（他モジュールの単体テスト�
 - `GatePolicy.decoys`: 完全一致ルートを優先し、次に最長の前方一致（`*` 終端）。デコイ応答は上流へ転送しない。
 - デコイ応答は **1 リクエストにつき 1 イベント**（`kind=deception`, `deception.asset_id` 付き, `http` も埋める）。
   HTTP イベントと二重に送るとトリップ数が 2 回加算される。
+- **Gate は受け取った HTML を許可リストで検査する**（監査 #139、`docs/gate.md` §5「挿入 HTML・デコイの許可リスト」）。`script` `iframe` `form`（スニペット側）`object` `embed`、`on*`、
+  外部 URL、`id` / `class`（スニペット側）などを含む `html_injection`、許可外の `Content-Type`（svg・xml・javascript など）や `<script>` を含む `text/html` のデコイは、Gate が**黙って出さない**。
+  既定のテンプレート・カナリア・迷路は全部通る（`tests/gate/test_gate_htmlcheck_server_content.py`）。テンプレート（`templates.py` / `labyrinth.py` / `render.py`）を変えたらこのテストを回すこと。
+  運用者が資産の `content_template` に書く HTML も同じ検査を受ける。
 - `html_injection` は `text/html` 応答に挿入（ON/OFF は `deception.ai_canaries` と `deception.html_injection`）。
   位置は `GatePolicy.html_injection_positions`（`deception.html_injection_positions`、監査 #41）: `body_start`
   （最初の本物の `<body …>` の直後。`<script>`/`<style>`/`<title>`/`<textarea>`/`<template>`/コメント内の文字列と、

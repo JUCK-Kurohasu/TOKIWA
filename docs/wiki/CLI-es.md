@@ -35,8 +35,10 @@ tokiwa serve [--host HOST] [--port 8788] [--reload] [--no-jobs]
 | `--no-jobs` | No inicia los trabajos periódicos (sincronización de inteligencia, procesamiento de vencimientos, etc.) |
 
 La documentación de la API está en `http://<server>:8788/api/docs` y la comprobación de estado, en `/api/v1/health`.
-La documentación de la API (`/api/docs`, `/api/openapi.json`) es pública sin autenticación, por lo que en producción se
-recomienda desactivarla con `server.expose_docs: false` (variable de entorno `TOKIWA_SERVER__EXPOSE_DOCS=false`). La
+La documentación de la API (`/api/docs`, `/api/openapi.json`) es pública sin autenticación. Con `TOKIWA_ENV=prod` (el valor
+por defecto de la imagen Docker) está desactivada por defecto; en los demás casos (por ejemplo, el `dev` por defecto de
+`uv run tokiwa serve`) está activada. Si se escribe `true` / `false` en `server.expose_docs` (variable de entorno
+`TOKIWA_SERVER__EXPOSE_DOCS`), ese valor tiene prioridad. La
 comprobación de estado no requiere autenticación, pero solo devuelve la versión a un usuario con sesión iniciada.
 
 ## tokiwa user create
@@ -143,7 +145,9 @@ tokiwa gate run --upstream http://127.0.0.1:3000 [--listen 0.0.0.0:8080] [--serv
 | `--policy-refresh` | 5 | Intervalo de obtención de la política (segundos) |
 | `--batch-size` / `--flush-interval` | 100 / 1.0 | Lotes de envío |
 | `--upstream-timeout` | 30 | Tiempo de espera de lectura/escritura con el upstream (segundos) |
-| `--max-queue` | 10000 | Límite de eventos pendientes de envío (si se supera, se descartan los más antiguos) |
+| `--max-queue` | 10000 | Límite de eventos pendientes de envío en memoria. Al superar la mitad se pasan a disco; al superar el límite se descartan primero los más antiguos |
+| `--spool-max-mb` / `--spool-dir` | 256 / `<data_dir>/gate-spool-<sensor-id>` | Límite (MiB; 0 = solo memoria) y ubicación del volcado a disco de los eventos pendientes de envío |
+| `--inflight-report-seconds` | 15 | Segundos tras los cuales una solicitud cuya respuesta no termina se notifica una sola vez, antes de que acabe (0 lo desactiva) |
 | `--preserve-host` / `--rewrite-host` | preserve | Si el encabezado Host se envía tal cual o se reescribe con el del upstream |
 | `--access-log` | off | Log de acceso de uvicorn |
 | `--log-level` | Valor de la configuración | Nivel de log |

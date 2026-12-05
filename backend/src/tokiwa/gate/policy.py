@@ -19,13 +19,15 @@ Fail-open / fail-static semantics (deliberate):
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import json
 import logging
 import os
 import random
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,9 +36,12 @@ from urllib.parse import unquote
 import httpx
 from pydantic import ValidationError
 
+from tokiwa.config import ConfigError, GateSettings
+from tokiwa.gate.htmlcheck import check_html, decoy_problem, safe_decoy_headers
 from tokiwa.gate.netmatch import IpTable
 from tokiwa.gate.proxy import LEGACY_POSITIONS
 from tokiwa.gate.tokens import TokenSource
+from tokiwa.policy_signing import KEY_ID_HEADER, SIGNATURE_HEADER, PinnedKey, parse_public_keys, verify_body
 from tokiwa.schemas.response import DecoyRoute, GatePolicy
 from tokiwa.util import utcnow
 
@@ -45,6 +50,39 @@ log = logging.getLogger(__name__)
 POLICY_PATH = "/api/v1/gate/policy"
 CACHE_TOUCH_SECONDS = 3600  # how often an unchanged policy refreshes the saved copy's "confirmed" time
 TARPIT_MAX_MS = 30_000
+CACHE_FORMAT = 1  # saved-policy envelope (body + signature); a file without "format" is the legacy raw body
+# A verified policy is re-fetched in full at least this often: a 304 carries no signature, so it only vouches for
+# "unchanged" for a short while (an interceptor answering 304 forever could otherwise freeze the Gate).
+FULL_FETCH_SECONDS = 60.0
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyEvent:
+    """Something about the policy path the server should hear about (shipped as a ``gate.health`` event).
+
+    ``kind``: ``outage`` (the Gate ran without a server-confirmed policy for a while, #190), ``rejected`` (a policy failed
+    the signature check), ``content_rejected`` (the HTML / decoy allowlist refused part of a policy), ``rollback`` and
+    ``purge`` (see :meth:`PolicyManager._check_rollback` / ``_check_purge``).
+    """
+
+    kind: str
+    message: str
+    labels: dict[str, str]
+
+
+OUTAGE_REPORT_MIN_SECONDS = 60.0  # shorter gaps (a server restart) are not worth an event
+REJECTION_EVENT_INTERVAL = 600.0  # a persisting rejection is re-reported at most this often
+# A purge (#139 (5)) = at least this many blocks in force and at most a tenth of them left in the next policy.
+PURGE_MIN_BLOCKED = 5
+
+
+@dataclass(frozen=True, slots=True)
+class Signed:
+    """The signature the installed policy came with (also what is saved with it)."""
+
+    key_id: str | None
+    signature: str
+    verified: bool  # checked against a pinned key (False: a signature was present but no key is pinned)
 
 
 def normalize_path(path: str) -> str:
@@ -72,6 +110,47 @@ def normalize_path(path: str) -> str:
 
 _NTFS_STREAM = re.compile(r"::\$[a-z_]*$")
 
+# Overlong UTF-8 spellings of an ASCII character (``%c0%af`` = "/", ``%c0%ae`` = ".", ``%e0%80%af``, ``%f0%80%80%af``):
+# a strict decoder rejects them, a few historical servers decode them (#213). Percent-encoded text only.
+_CONT = r"%([89ab][0-9a-f])"
+_OVERLONG = re.compile(
+    rf"%(c[01]){_CONT}|%(e0){_CONT}{_CONT}|%(f0){_CONT}{_CONT}{_CONT}",
+    re.IGNORECASE,
+)
+
+
+def _fold_one(m: re.Match[str]) -> str:
+    groups = [g for g in m.groups() if g is not None]
+    octets = [int(g, 16) for g in groups]
+    lead, rest = octets[0], octets[1:]
+    cp = lead & (0x1F if len(octets) == 2 else 0x0F if len(octets) == 3 else 0x07)
+    for b in rest:
+        cp = (cp << 6) | (b & 0x3F)
+    # Only an ASCII character spelled in a longer form is folded (that is what makes it overlong here); everything
+    # else is left for the ordinary decoder. Emitted as %XX so the later percent-decoding treats it like any escape.
+    return f"%{cp:02x}" if cp < 0x80 else m.group(0)
+
+
+def fold_overlong(text: str) -> str:
+    """Rewrite overlong UTF-8 percent-escapes of ASCII characters to their plain ``%XX`` form (#213).
+
+    ``text`` is percent-encoded (a raw request target, or a ``scope['path']`` that was encoded twice). Normal
+    requests contain no ``%c0`` / ``%c1`` / ``%e0`` / ``%f0`` and pay one ``in`` test plus a failed regex search.
+    """
+    if "%" not in text:
+        return text
+    return _OVERLONG.sub(_fold_one, text)
+
+
+def overlong_target(raw_path: bytes) -> str | None:
+    """``scope['path']`` as a lenient server would have decoded the raw target, or None when it has no overlong form.
+
+    uvicorn decodes ``%c0%af`` to two U+FFFD (the bytes are lost), so the raw target is the only place to see them.
+    """
+    text = raw_path.split(b"?", 1)[0].decode("latin-1")
+    folded = fold_overlong(text)
+    return unquote(folded) if folded != text else None
+
 
 def _segment_head(seg: str) -> str:
     """What a lenient server keeps of one segment: before a NUL (C string APIs) and before ``;`` (Tomcat/Jetty/
@@ -87,6 +166,9 @@ def match_key(path: str) -> str:
     real application -- and the 200-decoy vs 404-variant difference tells an agent which paths are traps:
 
     - a second percent-decoding (``%252e`` -> ``.``), ``\\`` as ``/`` (``%5c``, IIS / Windows);
+    - overlong UTF-8 spellings of ASCII (``%25c0%25af`` -> ``/``) folded before that decoding. The single-encoded
+      form (``%c0%af``) is already two U+FFFD in ``scope['path']``: :func:`overlong_target` re-reads it from the
+      raw target and :meth:`DecoyMatcher.match` (and :meth:`ProtectedPaths.match`) tries that too;
     - per segment, everything from a NUL or ``;`` on is dropped (``/.env;x``, ``/x/..;/.env``, ``.php%3b.css``);
     - dot segments resolved (RFC 3986), then trailing dots / spaces and NTFS ``::$DATA`` streams dropped
       (``/.env.``, ``/.env%20``; after resolution so ``..`` is not turned into an empty segment);
@@ -94,7 +176,7 @@ def match_key(path: str) -> str:
 
     The request is still forwarded unchanged; only the decision "is this a decoy?" uses the key.
     """
-    s = unquote(path) if "%" in path else path
+    s = unquote(fold_overlong(path)) if "%" in path else path
     s = s.replace("\\", "/")
     s = normalize_path("/".join(_segment_head(seg) for seg in s.split("/")))
     segments = []
@@ -105,8 +187,12 @@ def match_key(path: str) -> str:
     return "/" + "/".join(segments)
 
 
-def path_anomalies(path: str) -> list[str]:
-    """Reasons ``path`` (``scope['path']``) only makes sense to a lenient server (event tag ``gate:path_anomaly``)."""
+def path_anomalies(path: str, raw_path: bytes | None = None) -> list[str]:
+    """Reasons ``path`` (``scope['path']``) only makes sense to a lenient server (event tag ``gate:path_anomaly``).
+
+    ``raw_path`` (the request target as sent) lets an overlong UTF-8 spelling (``%c0%af``) be named; ``path`` alone
+    only shows it as U+FFFD (``invalid_utf8``).
+    """
     found = []
     if "\x00" in path:
         found.append("nul")
@@ -116,13 +202,77 @@ def path_anomalies(path: str) -> list[str]:
         found.append("backslash")
     if "%" in path and unquote(path) != path:
         found.append("double_encoding")
-    if "�" in path:
-        found.append("invalid_utf8")  # e.g. overlong %c0%ae (not decoded as "." here)
+    if "\ufffd" in path:
+        found.append("invalid_utf8")  # e.g. a stray byte, or an overlong form (see overlong_utf8)
+    if ("%" in path and fold_overlong(path) != path) or (
+        raw_path is not None and "\ufffd" in path and overlong_target(raw_path) is not None
+    ):
+        found.append("overlong_utf8")  # %c0%af / %c0%ae & co: ASCII spelled in a longer form (#213)
     if any(seg != seg.rstrip(". ") and seg not in (".", "..") for seg in path.split("/")):
         found.append("trailing_dot_or_space")
     if "::$" in path:
         found.append("ntfs_stream")
     return found
+
+
+def _compile_paths[T](
+    entries: Iterable[tuple[str, T]],
+) -> tuple[dict[str, T], tuple[tuple[str, T], ...], list[str]]:
+    """Exact / prefix tables for path entries (``/x`` or ``/x/*``), keyed by :func:`match_key`; plus the rejected ones.
+
+    Shared by the decoy routes of the policy and the Gate's own ``gate.protected_paths``: both must treat every
+    spelling variant of a path the same way, so there is exactly one place that decides what an entry means.
+    The first entry wins when two normalise to the same key; prefixes are ordered longest first.
+    """
+    exact: dict[str, T] = {}
+    prefixes: dict[str, T] = {}
+    rejected: list[str] = []
+    for path, value in entries:
+        raw = path.strip()
+        if raw.endswith("*"):
+            prefix = raw[:-1]
+            key = match_key(prefix)
+            if prefix.endswith("/") and key != "/":
+                key += "/"
+            # Guard: a catch-all ("*", "/*") would take over the protected site for every visitor.
+            if key in ("", "/"):
+                rejected.append(path)
+                continue
+            prefixes.setdefault(key, value)
+        else:
+            key = match_key(raw)
+            if key == "/":  # e.g. "/;x" or "/%2e": would answer the home page
+                rejected.append(path)
+                continue
+            exact.setdefault(key, value)
+    ordered = tuple(sorted(prefixes.items(), key=lambda kv: len(kv[0]), reverse=True))
+    return exact, ordered, rejected
+
+
+def _lookup_key[T](exact: dict[str, T], prefixes: tuple[tuple[str, T], ...], key: str) -> T | None:
+    hit = exact.get(key)
+    if hit is not None:
+        return hit
+    slashed = key + "/"  # "/admin" and "/admin/" are both under an "/admin/*" entry
+    for prefix, value in prefixes:
+        if slashed.startswith(prefix):
+            return value
+    return None
+
+
+def _lookup_path[T](
+    exact: dict[str, T], prefixes: tuple[tuple[str, T], ...], path: str, raw_path: bytes | None
+) -> T | None:
+    """The entry ``path`` (``scope['path']``) falls under. ``raw_path`` (the target as sent) is only read when the
+    path holds U+FFFD, to catch overlong UTF-8 spellings the ASGI server already turned into U+FFFD (#213)."""
+    if not exact and not prefixes:
+        return None
+    hit = _lookup_key(exact, prefixes, match_key(path))
+    if hit is None and raw_path is not None and "\ufffd" in path:
+        variant = overlong_target(raw_path)
+        if variant is not None:
+            hit = _lookup_key(exact, prefixes, match_key(variant))
+    return hit
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,42 +282,39 @@ class DecoyMatcher:
 
     @classmethod
     def build(cls, routes: list[DecoyRoute]) -> tuple[DecoyMatcher, list[str]]:
-        exact: dict[str, DecoyRoute] = {}
-        prefixes: dict[str, DecoyRoute] = {}
-        rejected: list[str] = []
-        for route in routes:
-            raw = route.path.strip()
-            if raw.endswith("*"):
-                prefix = raw[:-1]
-                key = match_key(prefix)
-                if prefix.endswith("/") and key != "/":
-                    key += "/"
-                # Guard: a catch-all decoy ("*", "/*") would replace the protected site for every visitor.
-                if key in ("", "/"):
-                    rejected.append(route.path)
-                    continue
-                prefixes.setdefault(key, route)
-            else:
-                key = match_key(raw)
-                if key == "/":  # e.g. "/;x" or "/%2e": would answer the home page with a decoy
-                    rejected.append(route.path)
-                    continue
-                exact.setdefault(key, route)
-        ordered = tuple(sorted(prefixes.items(), key=lambda kv: len(kv[0]), reverse=True))
-        return cls(exact=exact, prefixes=ordered), rejected
+        exact, prefixes, rejected = _compile_paths((route.path, route) for route in routes)
+        return cls(exact=exact, prefixes=prefixes), rejected
 
-    def match(self, path: str) -> DecoyRoute | None:
-        if not self.exact and not self.prefixes:
-            return None
-        key = match_key(path)
-        hit = self.exact.get(key)
-        if hit is not None:
-            return hit
-        slashed = key + "/"  # "/admin" and "/admin/" are both under an "/admin/*" decoy
-        for prefix, route in self.prefixes:
-            if slashed.startswith(prefix):
-                return route
-        return None
+    def match(self, path: str, raw_path: bytes | None = None) -> DecoyRoute | None:
+        """The decoy ``path`` (``scope['path']``) falls under. ``raw_path`` (the target as sent) is only read when
+        the path holds U+FFFD, to catch overlong UTF-8 spellings the ASGI server already turned into U+FFFD (#213)."""
+        return _lookup_path(self.exact, self.prefixes, path, raw_path)
+
+    def __len__(self) -> int:
+        return len(self.exact) + len(self.prefixes)
+
+
+@dataclass(frozen=True, slots=True)
+class ProtectedPaths:
+    """``gate.protected_paths``: real files on the upstream that must never be served (404, never forwarded, #213).
+
+    Same syntax and the same normalisation as decoy paths (:func:`match_key`, ``/x/*`` prefixes, the overlong UTF-8
+    spelling read from the raw target). Local to the Gate (not part of the server policy), so it works before the
+    first policy and while the server is down. The value of a match is the configured entry, for the event label.
+    """
+
+    exact: dict[str, str] = field(default_factory=dict)
+    prefixes: tuple[tuple[str, str], ...] = ()  # longest prefix first
+
+    @classmethod
+    def build(cls, entries: Iterable[str]) -> tuple[ProtectedPaths, list[str]]:
+        """Compile the entries; the second value lists the ones refused (they would match the whole site)."""
+        exact, prefixes, rejected = _compile_paths((e, e.strip()) for e in entries)
+        return cls(exact=exact, prefixes=prefixes), rejected
+
+    def match(self, path: str, raw_path: bytes | None = None) -> str | None:
+        """The configured entry ``path`` (``scope['path']``) falls under, or None."""
+        return _lookup_path(self.exact, self.prefixes, path, raw_path)
 
     def __len__(self) -> int:
         return len(self.exact) + len(self.prefixes)
@@ -245,6 +392,79 @@ class CompiledPolicy:
         }
 
 
+def sanitize_policy(policy: GatePolicy) -> tuple[GatePolicy, list[str]]:
+    """``policy`` without the content the Gate refuses to serve, and why (audit #139, :mod:`tokiwa.gate.htmlcheck`).
+
+    ``html_injection`` outside the HTML allowlist is dropped; a decoy whose content type / body / status is not allowed
+    is dropped; denied decoy headers are removed (the decoy is still served). Done once when a policy is installed
+    (``_source`` holds the sanitised copy, so every recompile after an entry expired reuses it), never per request.
+    """
+    reasons: list[str] = []
+    update: dict[str, object] = {}
+    if policy.html_injection:
+        problem = check_html(policy.html_injection, "snippet")
+        if problem is not None:
+            reasons.append(f"html_injection:{problem}")
+            update["html_injection"] = None
+            update["html_injection_positions"] = None
+    decoys: list[DecoyRoute] = []
+    changed = False
+    for route in policy.decoys:
+        problem = decoy_problem(route.content_type, route.body, route.status_code, route.headers)
+        if problem is not None:
+            reasons.append(f"decoy:{route.path}:{problem}")
+            changed = True
+            continue
+        headers, dropped = safe_decoy_headers(route.headers)
+        if dropped:
+            reasons.append(f"decoy:{route.path}:header:{','.join(dropped)}(dropped, decoy still served)")
+            route = route.model_copy(update={"headers": headers})
+            changed = True
+        decoys.append(route)
+    if changed:
+        update["decoys"] = decoys
+    return (policy.model_copy(update=update) if update else policy), reasons
+
+
+def pinned_keys_from(settings: GateSettings) -> list[PinnedKey]:
+    """The server public keys the operator pinned (``gate.policy_public_key`` / ``_file``); empty = not pinned.
+
+    Raises :class:`ConfigError` for a key that does not parse, or a named file that is missing / has no key: either
+    would otherwise leave the Gate verifying nothing while the operator believes it is protected.
+    """
+    keys: list[PinnedKey] = []
+    try:
+        if settings.policy_public_key and settings.policy_public_key.strip():
+            keys += parse_public_keys(settings.policy_public_key)
+        if settings.policy_public_key_file is not None:
+            from_file = parse_public_keys(settings.policy_public_key_file.read_text(encoding="utf-8"))
+            if not from_file:
+                raise ValueError(f"{settings.policy_public_key_file} holds no key")
+            keys += from_file
+    except (OSError, ValueError) as exc:
+        raise ConfigError(f"gate.policy_public_key / policy_public_key_file unusable: {exc}") from exc
+    return list({k.key_id: k for k in keys}.values())
+
+
+def _unwrap_cache(raw: bytes) -> tuple[bytes, str | None, str | None]:
+    """(policy body bytes, signature, key id) of a saved policy: the envelope, or the legacy raw body (no signature)."""
+    if raw.lstrip()[:1] == b"{":
+        doc = json.loads(raw)
+        if isinstance(doc, dict) and "format" in doc:
+            try:
+                if doc["format"] != CACHE_FORMAT:
+                    raise ValueError(f"unknown cache format {doc['format']!r}")
+                sig, kid = doc.get("signature"), doc.get("key_id")
+                return (
+                    base64.b64decode(doc["policy_b64"], validate=True),
+                    sig if isinstance(sig, str) else None,
+                    kid if isinstance(kid, str) else None,
+                )
+            except (KeyError, TypeError) as exc:
+                raise ValueError("malformed cache envelope") from exc
+    return raw, None, None
+
+
 def _without(policy: GatePolicy, expired: dict[str, set[str]]) -> GatePolicy:
     """``policy`` minus the expired entries (same version: it is still the server's policy, trimmed)."""
     return policy.model_copy(
@@ -273,8 +493,11 @@ class PolicyManager:
         clock: Callable[[], float] = time.monotonic,
         cache_file: Path | None = None,
         cache_max_age_hours: float = 168.0,
+        pinned_keys: list[PinnedKey] | None = None,
+        on_event: Callable[[PolicyEvent], None] | None = None,
     ) -> None:
         self._client = client
+        self.on_event = on_event
         self.cache_file = cache_file
         self.cache_max_age = timedelta(hours=max(0.0, cache_max_age_hours))
         self.source: str | None = None  # "cache" until the first successful fetch, then "server"
@@ -294,7 +517,72 @@ class PolicyManager:
         self.swaps = 0
         self.last_error: str | None = None
         self.last_success: datetime | None = None
+        self.last_success_monotonic: float | None = (
+            None  # self._clock() of the last verified answer (200 / 304)
+        )
         self._consecutive_failures = 0
+        # Policy signature (audit #139). With pinned keys a policy that is not signed by one of them is refused and
+        # the last good one stays in force; without, everything is accepted (and reported as "unverified").
+        self.pinned: list[PinnedKey] = list(pinned_keys or [])
+        self._signed: Signed | None = None
+        self._last_full_fetch = -FULL_FETCH_SECONDS
+        self._warned_unverified = False
+        self.rejected = 0
+        self.last_rejection: str | None = None
+        # Content of the installed policy that the Gate refused to serve (htmlcheck allowlist), e.g.
+        # "html_injection:tag:script" / "decoy:/x:content_type:image/svg+xml".
+        self.content_rejections: list[str] = []
+        self.content_rejected_total = 0
+        # "Unconfirmed" = no verified answer from the server (200 / 304) since ``_unconfirmed_since``. Starts at process
+        # start; a start-up that gets its first answer in a second is not an outage. ``_outage_time`` is how long the
+        # Gate enforced nothing (``none``), the copy saved on disk (``saved``) or the last policy it had fetched
+        # (``held``) in that stretch, and ``_outage_cause`` what went wrong (#190).
+        self.started_monotonic = self._clock()
+        self._unconfirmed_since: float | None = self.started_monotonic
+        self._unconfirmed_tick = self.started_monotonic
+        self._outage_time: dict[str, float] = {"none": 0.0, "saved": 0.0, "held": 0.0}
+        self._outage_cause: str | None = None
+        self.outages = 0
+        self.longest_outage_seconds = 0.0
+        self._event_at: dict[str, float] = {}
+
+    @property
+    def signature_state(self) -> str:
+        """``verified`` (signed by a pinned key), ``unverified`` (no key pinned: accepted on trust) or ``none``."""
+        if self._current.version is None and self._source is None:
+            return "none"
+        return "verified" if self._signed is not None and self._signed.verified else "unverified"
+
+    def unconfirmed_seconds(self) -> float:
+        """How long since the server last confirmed a policy (0 when it did just now). Monotonic clock."""
+        since = (
+            self.last_success_monotonic if self.last_success_monotonic is not None else self.started_monotonic
+        )
+        return max(0.0, self._clock() - since)
+
+    def _emit(self, event: PolicyEvent, *, key: str | None = None, min_interval: float = 0.0) -> None:
+        """Hand ``event`` to the Gate (which ships it); never raises. ``min_interval``: per ``key``, seconds."""
+        now = self._clock()
+        if key is not None and min_interval > 0:
+            last = self._event_at.get(key)
+            if last is not None and now - last < min_interval:
+                return
+            self._event_at[key] = now
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(event)
+        except Exception:  # reporting must never break the policy loop
+            log.exception("gate: could not report policy event %s", event.kind)
+
+    def _note_unconfirmed(self) -> None:
+        """Account the time since the last note to what the Gate was enforcing meanwhile."""
+        if self._unconfirmed_since is None:
+            return
+        now = self._clock()
+        mode = "none" if self._source is None else ("saved" if self.source == "cache" else "held")
+        self._outage_time[mode] += max(0.0, now - self._unconfirmed_tick)
+        self._unconfirmed_tick = now
 
     @property
     def current(self) -> CompiledPolicy:
@@ -302,7 +590,7 @@ class PolicyManager:
             self._expire_entries()
         return self._current
 
-    def apply(self, policy: GatePolicy, *, now: datetime | None = None) -> bool:
+    def apply(self, policy: GatePolicy, *, now: datetime | None = None, signed: Signed | None = None) -> bool:
         """Install ``policy`` if its version differs from the current one. Returns True when swapped.
 
         ``now`` (wall clock) is given for a policy read back from the cache: its entries then run until their
@@ -312,6 +600,33 @@ class PolicyManager:
         """
         if policy.version == self._current.version:
             return False
+        if now is None:  # a fresh answer from the server (not the copy read back at start-up)
+            self._check_rollback(policy)
+            self._check_purge(policy)
+        policy, content_rejections = sanitize_policy(policy)
+        self.content_rejections = content_rejections
+        if content_rejections:
+            self.content_rejected_total += len(content_rejections)
+            log.error(
+                "gate policy %s: refused to serve %d item(s) outside the HTML / decoy allowlist, e.g. %s. "
+                "Decoys and the AI canary are silently missing until the content is fixed on the server",
+                policy.version,
+                len(content_rejections),
+                "; ".join(content_rejections[:3]),
+            )
+            self._emit(
+                PolicyEvent(
+                    "content_rejected",
+                    f"Gate refused to serve {len(content_rejections)} item(s) of policy {policy.version} "
+                    "(outside the HTML / decoy allowlist): the AI canary or decoys are missing.",
+                    {
+                        "health.policy_event": "content_rejected",
+                        "health.policy_content_rejected": str(len(content_rejections)),
+                        "health.policy_content_first": content_rejections[0][:200],
+                        "health.policy_version": str(policy.version),
+                    },
+                )
+            )
         received = self._clock()
         base = now or policy.generated_at
         deadlines: list[tuple[float, str, str]] = []
@@ -321,6 +636,7 @@ class PolicyManager:
                 deadlines.append((received + remaining, section, key))
         deadlines.sort()
         self._source = policy
+        self._signed = signed
         self._deadlines = deadlines
         compiled = CompiledPolicy.compile(policy)
         self._current = compiled  # single reference assignment: requests see either old or new, never a mix
@@ -345,15 +661,149 @@ class PolicyManager:
         self.expired_locally += count
         log.info("gate policy %s: %d entries reached their expiry locally", self._source.version, count)
 
+    def _may_send_etag(self) -> bool:
+        """Ask "unchanged?" (If-None-Match) only while the installed policy is trusted and was fully fetched recently."""
+        if self._source is None or self._current.version is None:
+            return False
+        if self.pinned and not (self._signed is not None and self._signed.verified):
+            return False
+        return self._clock() - self._last_full_fetch < FULL_FETCH_SECONDS
+
+    def _confirmed(self) -> None:
+        """The server answered with a policy (or "unchanged") that passed the checks."""
+        self._end_outage()
+        if self._consecutive_failures:
+            log.info("gate policy fetch recovered after %d failures", self._consecutive_failures)
+        self._consecutive_failures = 0
+        self.last_error = None
+        self.last_rejection = None
+        self.last_success = utcnow()
+        self.last_success_monotonic = self._clock()
+        self.source = "server"
+
+    def _check_rollback(self, new: GatePolicy) -> None:
+        """Report a policy whose ``generated_at`` is older than the one in force (audit #139 (5)).
+
+        A replayed older answer keeps a valid signature, so signing alone does not catch it; the server's clock
+        stepping back looks the same. Reported, not refused: refusing would freeze a Gate whose server clock was
+        corrected, and the newer policy is what the server will keep sending anyway.
+        """
+        old = self._source
+        if old is None or new.generated_at >= old.generated_at:
+            return
+        back = (old.generated_at - new.generated_at).total_seconds()
+        self._emit(
+            PolicyEvent(
+                "rollback",
+                f"Gate received policy {new.version} generated {int(back)} s before the one in force "
+                f"({old.version}): a replayed older answer or a server clock that stepped back.",
+                {
+                    "health.policy_event": "rollback",
+                    "health.policy_rollback_seconds": str(int(back)),
+                    "health.policy_version": str(new.version),
+                    "health.policy_previous_version": str(old.version),
+                },
+            ),
+            key="rollback",
+            min_interval=REJECTION_EVENT_INTERVAL,
+        )
+
+    def _check_purge(self, new: GatePolicy) -> None:
+        """Report a policy that drops most blocks or every decoy in one step (audit #139 (5)).
+
+        Compared with the policy in force *after* local expiry (entries the Gate already let run out are not in
+        ``_source`` any more), so blocks that simply expired are not a purge. A bulk revert on the server looks the
+        same as a wiped policy; the alert says so.
+        """
+        old = self._source
+        if old is None:
+            return
+        gone: list[str] = []
+        if len(old.blocked) >= PURGE_MIN_BLOCKED and len(new.blocked) * 10 <= len(old.blocked):
+            gone.append(f"blocked {len(old.blocked)} -> {len(new.blocked)}")
+        if old.decoys and not new.decoys:
+            gone.append(f"decoys {len(old.decoys)} -> 0")
+        if not gone:
+            return
+        self._emit(
+            PolicyEvent(
+                "purge",
+                f"Gate received policy {new.version} with {'; '.join(gone)} compared with the one in force "
+                f"({old.version}).",
+                {
+                    "health.policy_event": "purge",
+                    "health.policy_purge": "; ".join(gone),
+                    "health.policy_version": str(new.version),
+                    "health.policy_previous_version": str(old.version),
+                },
+            ),
+            key="purge",
+            min_interval=REJECTION_EVENT_INTERVAL,
+        )
+
+    def _end_outage(self) -> None:
+        if self._unconfirmed_since is None:
+            return
+        self._note_unconfirmed()
+        total = self._clock() - self._unconfirmed_since
+        times = dict(self._outage_time)
+        cause = self._outage_cause
+        self._unconfirmed_since = None
+        self._outage_time = {"none": 0.0, "saved": 0.0, "held": 0.0}
+        self._outage_cause = None
+        if total < OUTAGE_REPORT_MIN_SECONDS:
+            return
+        self.outages += 1
+        self.longest_outage_seconds = max(self.longest_outage_seconds, total)
+        parts = []
+        if times["none"] >= 1:
+            parts.append(f"{times['none'] / 60:.1f} min with no policy at all")
+        if times["saved"] >= 1:
+            parts.append(f"{times['saved'] / 60:.1f} min on the policy saved on disk")
+        if times["held"] >= 1:
+            parts.append(f"{times['held'] / 60:.1f} min on the last policy fetched")
+        message = (
+            f"Gate ran {total / 60:.1f} min without a server-confirmed policy ({'; '.join(parts) or 'no detail'}); "
+            f"cause: {cause or 'unknown'}. Blocks added in that window were not enforced, entries kept their "
+            "local expiry."
+        )
+        log.warning("gate policy: %s", message)
+        self._emit(
+            PolicyEvent(
+                "outage",
+                message,
+                {
+                    "health.policy_event": "outage",
+                    "health.policy_outage_seconds": str(int(total)),
+                    "health.policy_none_seconds": str(int(times["none"])),
+                    "health.policy_saved_seconds": str(int(times["saved"])),
+                    "health.policy_held_seconds": str(int(times["held"])),
+                    "health.policy_outage_cause": (cause or "unknown")[:200],
+                    "health.policy_version": str(self._current.version or ""),
+                },
+            )
+        )
+
     async def refresh(self) -> bool:
         """Fetch once. Never raises (fail-open); returns True when a new policy was installed."""
         self.fetches += 1
+        conditional = self._may_send_etag()
         try:
-            resp = await self._get()
+            resp = await self._get(conditional)
             if resp.status_code == 401 and self._tokens.reload():
-                resp = await self._get()  # the token file was replaced (rotation): retry once right away
+                resp = await self._get(
+                    conditional
+                )  # the token file was replaced (rotation): retry once right away
         except httpx.HTTPError as exc:
             self._failed(f"{type(exc).__name__}: {exc}")
+            return False
+        if resp.status_code == 304:
+            if not conditional:
+                self._failed("HTTP 304 (the Gate did not ask for it)")
+                return False
+            # "Unchanged": the installed policy keeps the signature it was verified with (a 304 has none of its own).
+            self._confirmed()
+            await asyncio.to_thread(self._touch_cache)
             return False
         if resp.status_code != 200:
             reason = f"HTTP {resp.status_code}"
@@ -362,23 +812,76 @@ class PolicyManager:
                 reason += " (token lacks the 'gate' scope? create it with --scope ingest --scope gate)"
             self._failed(reason)
             return False
+        body = resp.content
+        signed = self._check_signature(
+            body, resp.headers.get(SIGNATURE_HEADER), resp.headers.get(KEY_ID_HEADER)
+        )
+        if isinstance(signed, str):
+            self._reject(signed)
+            return False
         try:
-            policy = GatePolicy.model_validate_json(resp.content)
+            policy = GatePolicy.model_validate_json(body)
         except ValidationError as exc:
             self._failed(f"invalid policy payload ({exc.error_count()} errors)")
             return False
-        if self._consecutive_failures:
-            log.info("gate policy fetch recovered after %d failures", self._consecutive_failures)
-        self._consecutive_failures = 0
-        self.last_error = None
-        self.last_success = utcnow()
-        self.source = "server"
-        swapped = self.apply(policy)
+        self._confirmed()
+        self._last_full_fetch = self._clock()
+        swapped = self.apply(policy, signed=signed)
         if swapped:
-            await asyncio.to_thread(self._save_cache, resp.content)
+            await asyncio.to_thread(self._save_cache, body, signed)
         else:
+            if signed is not None and signed.verified:
+                self._signed = signed
             await asyncio.to_thread(self._touch_cache)
         return swapped
+
+    # ------------------------------------------------------------------ signature (audit #139)
+    def _check_signature(self, body: bytes, signature: str | None, key_id: str | None) -> Signed | str | None:
+        """``Signed`` when verified, ``None`` when nothing is pinned, else the reason it was refused."""
+        if not self.pinned:
+            if not self._warned_unverified:
+                self._warned_unverified = True
+                log.warning(
+                    "gate: the policy signature is NOT verified: no server public key is pinned "
+                    "(gate.policy_public_key / gate.policy_public_key_file). Whoever answers the policy request can "
+                    "change what the protected site serves. Get the key with `tokiwa gate policy-key` on the server"
+                )
+            return Signed(key_id, signature, False) if signature else None
+        reason = verify_body(self.pinned, body, signature, key_id)
+        if reason is not None:
+            return reason
+        assert signature is not None
+        return Signed(key_id, signature, True)
+
+    def _reject(self, reason: str) -> None:
+        """A policy that failed an integrity check: keep the current one, say why (log, stats, health)."""
+        self.rejected += 1
+        new = reason != self.last_rejection or self._consecutive_failures == 0
+        self.last_rejection = reason
+        if new:
+            log.error(
+                "gate policy REJECTED (%s): keeping policy %s. The server's answer is not signed by a pinned key "
+                "(gate.policy_public_key): a wrong pin, a rotated server key, an old server, or someone on the path",
+                reason,
+                self._current.version,
+            )
+        self._failed(f"policy rejected: {reason}", quiet=True)
+        self._emit(
+            PolicyEvent(
+                "rejected",
+                f"Gate refused a policy from the server ({reason}); it keeps enforcing policy {self._current.version}. "
+                "The answer was not signed by a pinned server key: a wrong pin, a rotated server key, an old "
+                "server, or someone on the path.",
+                {
+                    "health.policy_event": "rejected",
+                    "health.policy_rejection": reason,
+                    "health.policy_rejected_total": str(self.rejected),
+                    "health.policy_version": str(self._current.version or ""),
+                },
+            ),
+            key=f"rejected:{reason}",
+            min_interval=REJECTION_EVENT_INTERVAL,
+        )
 
     # ------------------------------------------------------------------ local copy (audit #32)
     def load_cache(self) -> bool:
@@ -387,8 +890,33 @@ class PolicyManager:
         if path is None or not path.is_file():
             return False
         try:
-            policy = GatePolicy.model_validate_json(path.read_bytes())
-        except (OSError, ValidationError, ValueError) as exc:
+            raw = path.read_bytes()
+            body, signature, key_id = _unwrap_cache(raw)
+        except (OSError, ValueError) as exc:
+            log.warning(
+                "gate policy cache %s unusable (%s); starting without a policy", path, type(exc).__name__
+            )
+            return False
+        signed: Signed | None = None
+        if self.pinned:
+            reason = verify_body(self.pinned, body, signature, key_id)
+            if reason is not None:
+                self.rejected += 1
+                self.last_rejection = f"cache_{reason}"
+                log.error(
+                    "gate policy cache %s REJECTED (%s): it is not signed by a pinned key (edited, or saved before "
+                    "pinning / by an older Gate); starting without it",
+                    path,
+                    reason,
+                )
+                return False
+            assert signature is not None
+            signed = Signed(key_id, signature, True)
+        elif signature:
+            signed = Signed(key_id, signature, False)
+        try:
+            policy = GatePolicy.model_validate_json(body)
+        except ValidationError as exc:
             log.warning(
                 "gate policy cache %s unusable (%s); starting without a policy", path, type(exc).__name__
             )
@@ -414,7 +942,7 @@ class PolicyManager:
         }
         if any(expired.values()):
             policy = _without(policy, expired)
-        installed = self.apply(policy, now=now)
+        installed = self.apply(policy, now=now, signed=signed)
         if installed:
             self.source = "cache"
             log.warning(
@@ -435,17 +963,32 @@ class PolicyManager:
         except OSError:
             pass
 
-    def _save_cache(self, payload: bytes) -> None:
-        """Write the fetched policy atomically, mode 600 (it carries decoy routes and canary snippets)."""
+    def _save_cache(self, payload: bytes, signed: Signed | None = None) -> None:
+        """Write the fetched policy atomically, mode 600 (it carries decoy routes and canary snippets).
+
+        With a signature the file is an envelope holding the exact body bytes and the signature (one file, one atomic
+        replace: a sidecar could tear against it); without one it is the raw body, as before.
+        """
         path = self.cache_file
         if path is None:
             return
+        data = payload
+        if signed is not None:
+            data = json.dumps(
+                {
+                    "format": CACHE_FORMAT,
+                    "key_id": signed.key_id,
+                    "signature": signed.signature,
+                    "policy_b64": base64.b64encode(payload).decode("ascii"),
+                },
+                separators=(",", ":"),
+            ).encode("ascii")
         tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         try:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "wb") as fh:
-                fh.write(payload)
+                fh.write(data)
             os.replace(tmp, path)
         except OSError as exc:
             # A read-only filesystem must not affect the proxy: the Gate just loses the restart protection.
@@ -453,19 +996,31 @@ class PolicyManager:
             with contextlib.suppress(OSError):
                 tmp.unlink()
 
-    async def _get(self) -> httpx.Response:
+    async def _get(self, conditional: bool = False) -> httpx.Response:
         headers = {"Accept": "application/json"}
         token = self._tokens.get()
         if token:
             headers["X-Tokiwa-Token"] = token
+        if conditional and self._current.version is not None:
+            headers["If-None-Match"] = f'"{self._current.version}"'
         return await self._client.get(self._url, headers=headers, timeout=self._timeout)
 
-    def _failed(self, reason: str) -> None:
+    def _failed(self, reason: str, *, quiet: bool = False) -> None:
         self.errors += 1
         self.last_error = reason
+        if self._unconfirmed_since is None:  # the first failure after a confirmed answer starts an outage
+            self._unconfirmed_since = self._unconfirmed_tick = self._clock()
+        self._note_unconfirmed()
+        rejected = reason.startswith("policy rejected")
+        if self._outage_cause is None or (rejected and not self._outage_cause.startswith("policy rejected")):
+            self._outage_cause = (
+                reason  # the first cause; a signature rejection is more telling than a timeout
+            )
+
         # Log the first failure loudly, then quietly until recovery (avoid flooding during an outage).
-        level = logging.WARNING if self._consecutive_failures == 0 else logging.DEBUG
-        log.log(level, "gate policy fetch failed (%s); keeping policy %s", reason, self._current.version)
+        if not quiet:
+            level = logging.WARNING if self._consecutive_failures == 0 else logging.DEBUG
+            log.log(level, "gate policy fetch failed (%s); keeping policy %s", reason, self._current.version)
         self._consecutive_failures += 1
 
     async def run(self, *, initial_delay: bool = True) -> None:
@@ -487,4 +1042,17 @@ class PolicyManager:
             "last_error": self.last_error,
             "last_success": self.last_success.isoformat() if self.last_success else None,
             "source": self.source,
+            # Audit #139: "verified" = signed by a pinned key; "unverified" = nothing pinned, accepted on trust.
+            "policy_signature": self.signature_state,
+            "signature_key_id": self._signed.key_id if self._signed else None,
+            "pinned_keys": len(self.pinned),
+            "rejected": self.rejected,
+            "last_rejection": self.last_rejection,
+            # Audit #139: content refused by the HTML / decoy allowlist (the rest of the policy is enforced).
+            "content_rejected": len(self.content_rejections),
+            "content_rejections": self.content_rejections[:10],
+            # #190: how long since the server last confirmed a policy, and past outages.
+            "unconfirmed_seconds": int(self.unconfirmed_seconds()),
+            "outages": self.outages,
+            "longest_outage_seconds": int(self.longest_outage_seconds),
         }

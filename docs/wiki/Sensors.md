@@ -75,19 +75,28 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | upstream | `--upstream` | `http://127.0.0.1:3000` | 転送先。パス接頭辞も可（`http://app/base`） |
 | listen | `--listen host:port` | `0.0.0.0:8080` | 待ち受けアドレス |
 | server_url | `--server` | `http://127.0.0.1:8788` | TOKIWA サーバー |
+| server_ca_file | `--server-ca-file` | なし | サーバー証明書を発行した CA の PEM。公開 CA の一覧の**代わりに**これだけを信頼する。Gate は環境変数 `SSL_CERT_FILE` を読まないので、社内 CA・自己署名のサーバーに `https://` で繋ぐときに指定する。ファイルが読めないと起動を拒否する |
+| verify_tls | `--verify-tls/--no-verify-tls` | true | サーバー証明書を検証する（`agent.verify_tls` と同じ）。false は検証用だけ |
+| server_client_cert / server_client_key | `--server-client-cert` / `--server-client-key` | なし | 相互 TLS を要求するサーバー / プロキシ用のクライアント証明書（鍵が同じ PEM なら `key` は省略可） |
+| policy_public_key / policy_public_key_file | `--policy-public-key` / `--policy-public-key-file` | なし | サーバーのポリシー署名鍵（公開鍵）のピン留め。設定すると、署名のない・鍵の違う・改ざんされたポリシー（取得分も保存ファイルも）を拒否して最後の正しいポリシーを使い続けます。未設定は検証せず受け入れ（ヘルスは `unverified`、起動時に警告）。取り出し方は下の「ポリシーの署名」 |
+| allow_insecure_server | `--allow-insecure-server` | false | `server_url` が非ループバックへの平文 `http://`（または `verify_tls=false`）だと起動時に警告します（トークンが平文で流れ、経路上の誰でもサーバーになりすませるため）。`TOKIWA_STRICT_CONFIG=1` なら起動を拒否。docker 内部ネットワークや VPN など経路が私的なら true にして止めます（同梱の deploy / lab compose は true） |
 | ingest_token | `--token-file`（`--token` は `ps` で見えるので使わない） | なし | スコープ `ingest` と `gate` が必要。環境変数 `TOKIWA_GATE__INGEST_TOKEN` でも可 |
 | capture_body_bytes | `--capture-body-bytes` | 4096 | 捕捉するリクエストボディの先頭バイト数（0 で捕捉しない） |
+| capture_field_chars | （環境変数 / YAML） | 8192 | パス・クエリ・ヘッダ値で、伏字のあとに残す先頭の文字数。`llm.redaction.max_field_chars` とは別 |
+| capture_tail_chars | （環境変数 / YAML） | 4096 | 上の値とボディについて、先頭に加えて残す末尾の文字数（ボディはバイト）。0 で先頭だけ。サーバーの `detection.web.max_inspect_chars` / `inspect_tail_chars` と同じ値にしておく。長い値を持つ要求だけ保存が増える |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | ポリシーを取りに行く間隔 |
 | trust_forwarded_for | `--trust-forwarded-for` | false | `X-Forwarded-For` から送信元 IP を決める（`trusted_proxies` の接続元からだけ。右から読み、信頼プロキシを飛ばす） |
 | max_request_headers | —（`TOKIWA_GATE__MAX_REQUEST_HEADERS`） | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431（0 で無効） |
 | forward_client_headers | —（`TOKIWA_GATE__FORWARD_CLIENT_HEADERS`） | `[]` | 既定では除去するヘッダ（下記）のうち、そのまま上流へ渡すもの |
+| protected_paths | —（`TOKIWA_GATE__PROTECTED_PATHS`） | `[]` | 上流に**実在する**が配ってはいけないファイル（本物の `/.env`・`/.git/` など）。完全一致のパスか `*` で終わる接頭辞（`["/.env", "/.git/*"]`）。一致する要求とその表記ゆれに Gate 自身が **404** を返し、上流へは転送しない。サーバーのポリシーとは無関係（サーバーに繋がらなくても効く）。`/` や `/*` のような全体に一致する項目は警告して無視（`TOKIWA_STRICT_CONFIG=1` なら起動拒否） |
+| cdn_no_store | —（`TOKIWA_GATE__CDN_NO_STORE`） | false | Gate 自身の応答に CDN 向けの `CDN-Cache-Control: no-store`・`Surrogate-Control: no-store` も付ける（Gate の前に CDN を置き、CDN の設定が `Cache-Control` を上書きする場合。下の注意を参照） |
 | tarpit_max_concurrent / tarpit_max_per_client | — | 256 / 8 | tarpit で同時に保持する要求の上限（全体 / 同じ IP）。超えた要求は 429（0 で無制限） |
 | trusted_proxies | —（`TOKIWA_GATE__TRUSTED_PROXIES`） | `[]` | `trust_forwarded_for` 時、`X-Forwarded-For` を読むのは接続元がここに含まれる場合だけ（IP / CIDR。例 `["10.0.0.0/8"]`）。空は従来動作（どの接続元も信頼）で起動時に警告、`TOKIWA_STRICT_CONFIG=1` なら起動拒否 |
 | body_idle_timeout_seconds / body_total_timeout_seconds | — | 15 / 120 | リクエストボディが途切れた時間 / 全体の上限。超えると 408 を返し上流接続を解放（タグ `gate:slow_body`。0 で無制限） |
 | max_requests_per_client | — | 64 | 同じ送信元 IP の処理中リクエスト数の上限。超えると即 429（タグ `gate:conn_limit`。0 で無制限）。**LB の背後で `trust_forwarded_for` を使わないと全利用者が LB の 1 アドレスに見え、サイト全体で 64 件になる** |
 | persist_policy / policy_cache_file / policy_cache_max_age_hours | — | true / `<server.data_dir>/gate-policy-<sensor_id>.json` / 168 | 取得したポリシーを保存し、起動時にサーバーへ繋がらなくても強制する（古すぎる保存は使わない。0 で無制限） |
 
-CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue`（送信待ちイベントの上限 10,000 件）、
+CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue`（メモリ上の送信待ちイベントの上限 10,000 件）、`--spool-max-mb`（ディスク退避の上限。既定 256 MiB）、
 `--preserve-host / --rewrite-host`、`--access-log`、`--limit-concurrency`（同時接続の上限。超えると 503。既定は無制限）。
 
 ### 知っておくべき挙動
@@ -98,10 +107,14 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   `X-Rewrite-URL` は **上流へ渡しません**。代わりに Gate が `X-Real-IP` と `Forwarded` に自分が判定した送信元 IP を付けます。
   Cloudflare などの前段が付けるヘッダを上流が読む場合は、`forward_client_headers` に列挙してください（例: `["cf-connecting-ip"]`）。
   クライアントが送っていない `User-Agent` などを Gate が補うこともありません。
-- デコイの照合は大文字小文字・末尾の `/` や `.`・`;` 以降・`%5c`（`\`）・二重エンコードの違いを同じパスとみなします
+- デコイの照合は大文字小文字・末尾の `/` や `.`・`;` 以降・`%5c`（`\`）・二重エンコード・overlong UTF-8（`%c0%af` を `/` として綴ったもの）の違いを同じパスとみなします
   （`/.ENV` や `/.env;x` も `/.env` のデコイに当たります）。こうした変形を含むパスにはタグ `gate:path_anomaly` が付きます。
+- **配ってはいけない実在ファイル**（本物の `/.env` や `/.git/`）は `protected_paths` に書くと、Gate が 404 を返し、上流へ転送しません。判定はデコイの照合と同じ正規化（上の変形すべて）で、全メソッドが対象です。判定は遮断・レート制限・tarpit の後なので、遮断中の相手には他のパスと同じ 403、レート制限の枠切れなら 429 が返ります（先に判定すると、遮断中の相手には守るパスだけ 404 になり、守るファイルの一覧を外から数えられてしまうため）。どちらの場合も上流へは転送しません。同じパスがデコイにも載っていれば `protected_paths` が優先され、デコイは返しません。イベントは残り、status 404・タグ `gate:protected_path`・ラベル `gate.protected_path`（一致した項目）が付きます。**限界**: Gate の 404 ページは上流自身の 404 ページと違って見えることがあり、慎重な攻撃者はそれで特別なパスだと推測できます。可能なら上流側でもそのファイルを配らないようにしてください（`protected_paths` は配られてしまうのを防ぐ仮想パッチです）。
 - Gate 自身が返す応答（遮断の 403、デコイ、上流障害の 502/504 など）には `Cache-Control: no-store` を付けます。Gate の前に CDN を
-  置く場合は、CDN が 404 などを強制的にキャッシュする設定になっていないか確認してください。
+  置く場合は、CDN が 404 などを強制的にキャッシュする設定になっていないか確認してください。CDN の設定が `Cache-Control` を
+  上書きする場合は、`gate.cdn_no_store=true`（`TOKIWA_GATE__CDN_NO_STORE=true`）で `CDN-Cache-Control: no-store` と
+  `Surrogate-Control: no-store` も付けられます（既定は付けません。CDN が無いとこれらのヘッダが利用者に届き、Gate の応答だと
+  見分ける手掛かりになるため）。
 - `Content-Encoding: gzip` / `deflate` の要求ボディは展開してから記録します（タグ `gate:req_encoded`。上流には圧縮したまま送ります）。
   br・zstd は展開できず、タグ `gate:req_encoding_unknown` だけが残ります。
 - 捕捉したデータは **送信前に Gate 側でマスク** されます（`Authorization` や `Cookie` などのヘッダ値、
@@ -117,10 +130,32 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   タイムアウトを持つ nginx やロードバランサを前に置いてください。
 - **再起動時のポリシー**: 最後に取得したポリシー（遮断・デコイ・カナリア）をファイルに保存し、起動直後にサーバーへ繋がらなくても
   それを強制します。期限の過ぎた項目は外します。Docker では `/data` にボリュームが要ります（`deploy/compose.yaml` の `gate-state`）。
-- **イベントの破棄**: サーバー停止中に送信待ちがあふれると、まず普通のページ閲覧（GET/HEAD・2xx/3xx・クエリなし・タグなし）から捨てます。
-  捨てた件数は次にサーバーへ届く送信で `gate.health` イベントとして報告し、検知 `sensor.events_dropped` が出ます。
+- **サーバーが止まっている間のイベント**: 送信待ちがメモリ上の `--max-queue`（10,000 件）の半分を超えると、古いものから **ディスクの追記ファイル**
+  （既定は `<data_dir>/gate-spool-<sensor-id>`、権限 600。上限 `--spool-max-mb` = 256 MiB）へ移し、サーバーが戻ったら **古い順に** 送ります
+  （Gate を再起動しても残りは送られます）。書き込めない環境では警告を出してメモリだけで動きます。
+- **イベントの破棄**: ディスクの上限（またはメモリの上限）もあふれると、まず普通のページ閲覧（GET/HEAD・2xx/3xx・クエリなし・タグなし）から、
+  次に古いものから捨てます。捨てた件数は次にサーバーへ届く送信で `gate.health` イベントとして報告し、検知 `sensor.events_dropped` が出ます。
+  読み取れなかった行（クラッシュで欠けたものなど）も同じ報告に含まれます。
+- **サーバーが止まっていてよい時間の目安**: 溜められる件数は「メモリ 10,000 件 + ディスク 256 MiB ÷ 1 イベント約 1.2 KB（約 20 万件）」。
+  1 秒に 10 件の要求なら約 6 時間、50 件なら約 77 分、監査で測った Gate 単体の上限（650 件）でも約 6 分です。メモリだけ（`--spool-max-mb 0`）なら
+  10,000 件ぶん（50 件/秒で約 3 分）です。サーバーの保守・再起動は吸収できますが、長時間の停止には冗長化が要ります。
+  ディスクに空きがあることと、退避先を他のユーザーに読ませないことを確認してください（数値は計算上の目安）。
+- **ポリシーの署名**: サーバーはポリシーを Ed25519 鍵で署名して返します（鍵は `data_dir/gate-policy-signing.key`、権限 600、初回に自動作成。バックアップ対象）。
+  Gate に公開鍵をピン留めすると、署名のない・違う鍵の・改ざんされたポリシー（保存ファイルも）を拒否し、最後の正しいポリシーを使い続けます。
+  公開鍵はサーバーで `tokiwa gate policy-key`（Docker なら `docker compose exec tokiwa tokiwa gate policy-key`）か、管理者の
+  `GET /api/v1/gate/policy-key` で取り、**サーバーのコンソールなど信頼できる経路で** Gate の `TOKIWA_GATE__POLICY_PUBLIC_KEY` に設定します。
+  設定しない Gate は従来どおり受け入れますが、ヘルスの `policy.policy_signature` は `unverified` になります。鍵を入れ替えるときは、先に新しい鍵を
+  Gate のピン留めに足し（旧鍵も残す）、サーバーの鍵ファイルを削除し、全 Gate が新鍵を持ってから旧鍵を外します。
+- **サーバーと繋がらないとき・ポリシーの異常**: サーバーがポリシーを確認しない状態が 2 分（`gate.server_degraded_after_minutes`）続くと、
+  `/__tokiwa/health` の本文が `degraded` になります（運用者向けの本文だけ。HTTP は 200 のまま）。サーバーが戻ると、ポリシーなし・保存ファイル・
+  最後のポリシーで動いた時間を報告します。署名の検証失敗・古いポリシーへの巻き戻り・遮断やデコイの一括消失も報告し、サーバーでは
+  `sensor.gate_policy_health` のアラートになります（送信元 IP なし。`gate` スコープの無いトークンからの報告は無視）。
+- **挿入 HTML・デコイの許可リスト**: ポリシーが全ページに挿入する HTML（AI カナリア）とデコイは、Gate 自身が許可リストで検査します。`<script>` `<iframe>` `<form>`
+  `<object>` `<embed>`、`on*` 属性、`javascript:` や外部への URL などは返さず、ポリシーの残りはそのまま強制します。拒否した内容は ERROR ログと
+  `/__tokiwa/health` の `policy.content_rejected` / `content_rejections` に出ます。サーバーが既定で作るカナリア・デコイは全部通ります。自分で書いた
+  `content_template` の HTML が拒否されることがあります（`<style>`、スクリプト、`id` / `class` 属性など）。
 - **隠された攻撃の形**: Gate がマスクや長さの上限で隠した値（Cookie・`X-Api-Key` の中身、上限を超えた部分、取り込み範囲より後ろの本文）に
-  SQLi・XSS・コマンド注入などの形があれば、値は送らずに種類だけをラベル `gate.hidden_signals`（例 `sqli@header:cookie`）とタグ
+  SQLi・XSS・コマンド注入などの形（Authorization や `token=` の JWT は、ヘッダ部だけを読んだ alg none・kid のパス・jku 等の形）があれば、値は送らずに種類だけをラベル `gate.hidden_signals`（例 `sqli@header:cookie`、`jwt_alg_none@header:authorization`）とタグ
   `gate:hidden_signals` で伝え、検知 `web.masked_payload`（medium）が出ます。`gate` スコープの無いトークンから来たラベルは無視します。
 - `token=` や `password:` などの後ろの値は、攻撃の形をしている場合だけ伏字にしません（検知器がそのまま検査できるように。ヘッダ名で伏字にする
   Cookie・Authorization などは対象外）。
@@ -128,6 +163,12 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   制限・`max_requests_per_client`・tarpit の枠は、IPv6 では /64 ごとに数えます。
 - **fail-static**: ポリシーが取れないときは最後のポリシーを維持します（サーバーを落として遮断を外させる、という抜け道を作らないため）。ただし各遮断の期限（TTL）は Gate 側でも守り、期限を過ぎたものは外します。
 - ヘルスチェック: `GET /__tokiwa/health` → `{"status":"ok"}`。ローカル／プライベート IP からは送信統計なども返します。
+  その中の `inflight` は **いま処理中の要求の数（`count`）と最も古い要求の経過秒数（`oldest_seconds`）** です。`oldest_seconds` が
+  大きいまま減らないときは、上流が詰まっているか、遅い接続を握られています。
+- 応答が終わらないままの要求は、終わるのを待たずに知らせます。`inflight_report_seconds`（既定 15 秒。0 で無効）を超えた要求を
+  **1 件につき 1 回だけ**、`gate.health`（タグ `gate:in_progress`）のイベントとして送ります（1 分あたり最大 `inflight_report_max_per_minute` = 30 件。
+  超えた分は数だけ health に残ります）。要求が終わると通常の `gate.http` イベントも届き、同じ `gate.request_id` で結び付けられます。
+  Cookie などの値は通常のイベントと同じく伏字です。tarpit で意図して止めている時間は数えません。
 - 未対応: WebSocket（501 を返します）、HTTP/2 の上流、gRPC。Gate は単一プロセス前提です。
 
 ## TOKIWA Agent（ホストセンサー・ログ転送）
@@ -153,12 +194,21 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
 - 他ユーザーのプロセス情報を読むには root 相当の権限が必要になる場合があります。
 - ポートの初回スナップショットで見つかった待ち受けは、既定（`agent.ports_first_snapshot: info`）では重大度「情報」として
   記録されます（`learn` にすると記録せずに基準として覚えるだけ）。以後、新しい待ち受けが現れると検知されます。
-- **コマンドライン**: 待ち受け・接続のプロセスのコマンドラインは、送信前にエージェント側で秘密を伏字にします
+- **コマンドライン**: 既定では送りません（`agent.send_cmdline=false`。監査 #215: 同梱の検知器と Sigma ルールはコマンドラインを
+  使わないため）。送るのはプロセスの名前・実行ファイル・ユーザーだけです。自作の Sigma ルール（`process.cmdline` / `CommandLine`）、
+  コマンドライン中のハニートークンの照合、調査画面で使うなら `TOKIWA_AGENT__SEND_CMDLINE=true` にします。送る場合、待ち受け・接続の
+  プロセスのコマンドラインは送信前にエージェント側で秘密を伏字にします
   （`--password X`・`--api-key X` など名前で分かる引数、`mysql -pX`・`redis-cli -a X`・`sshpass -p X`・`curl -u user:X`・
   `smbclient -U user%X` など代表的なツールのオプション、`*_KEY=X` などの環境変数代入、URL 中の資格情報）。プログラム名・
-  オプション名・パスは残します。位置引数で渡したパスワードなどは伏字にならないことがあるため、引数に秘密を置くホストでは
-  `TOKIWA_AGENT__SEND_CMDLINE=false`（名前・実行ファイル・ユーザーだけを送る）を推奨します。引数で渡したハニートークンも伏字になり、
-  デセプションの照合には掛かりません。
+  オプション名・パスは残します。位置引数で渡したパスワードなどは伏字にならないことがあります。
+  コマンドライン中のハニートークンは、`send_cmdline=false`（既定）の間は一切照合されません。送る場合も、照合はこの伏字のあとに
+  残った値にだけ掛かります（既定の伏字設定での例で、網羅ではありません）。位置引数・独自ヘッダ（`-H "X-Custom: 値"`）・URL の
+  パス・`ref=` のような中立な名前のクエリ・DB ユーザー名・AWS アクセスキー ID は照合されます。秘密を表す名前のオプション・ヘッダ・
+  環境変数・クエリ（`--token`・`Authorization`・`AWS_SECRET_ACCESS_KEY=`・`?token=`・`?api_key=` など）の値と URL 中の資格情報
+  （`user:pass@` はユーザー名ごと伏字）は照合されません。
+  照合は新しい接続・新しい待ち受けを記録したとき（ホストの初回スナップショットを含む）に掛かります。ただし
+  `agent.ports_first_snapshot: learn` のときは、エージェント起動時から待ち受けていたプロセスは照合されません。コマンドラインに AI カナリアの値が
+  あっても「値を観測」の扱いで、AI が指示に従ったとは断定しません。
   TOKIWA 自身のプロセス（`tokiwa gate` / `agent` / `serve`、`python -m tokiwa`）は引数を一切送らず、`tokiwa gate run [arguments withheld]`
   のようにサブコマンドだけを送ります（引数に API トークンが載っていても DB・UI・LLM に届かないように。#214）。
 - **新しい接続の上限**: 1 周期の新しい接続が `agent.max_connections_per_cycle`（既定 1000）を超えると、確立済み・外向き・
@@ -201,7 +251,7 @@ curl -X POST http://127.0.0.1:8788/api/v1/ingest/events \
   超えると先頭だけを残して切り詰め、イベントにタグ `truncated` とラベル `tokiwa.truncated`（`フィールド:元の長さ`）を付けます
   （拒否はしません。検知は切り詰め後の値で行われます）。
 - `kind` には `http` / `port_snapshot` / `connection` / `ids_alert` / `dns` / `process` / `auth` / `deception` /
-  `llm_app` / `custom` などがあります。スキーマの詳細は、サーバーの API ドキュメント（`http://<server>:8788/api/docs`）を参照してください。
+  `llm_app` / `custom` などがあります。スキーマの詳細は、サーバーの API ドキュメント（`http://<server>:8788/api/docs`）を参照してください（Docker イメージ（`TOKIWA_ENV=prod`）では既定で非公開。`TOKIWA_SERVER__EXPOSE_DOCS=true` で公開されます）。
 - ⚠️ **取り込み API ではサーバー側のマスキングは行われません**（Gate と Agent は送信前にマスクします）。
   直接送る場合は、パスワードやトークンなどの秘密を含めないでください。なお、LLM に渡す直前には必ずマスクされます。
 

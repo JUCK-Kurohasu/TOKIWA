@@ -183,6 +183,77 @@ def test_get_settings_warns_and_strict_refuses(
     assert get_settings() is not None  # strict with a clean configuration starts
 
 
+# Audit #206 (decision D of the PR #243 review): with env=prod, problems with the config file refuse startup by
+# default; stray TOKIWA_* variables only warn (the platform adds some: CI, Kubernetes service links).
+def _bad_file(tmp_path: Path, kind: str) -> Path:
+    target = tmp_path / "tokiwa.yaml"
+    if kind == "unknown_key":
+        target.write_text("llm:\n  providr: mock\n", encoding="utf-8")
+    elif kind == "directory":
+        target.mkdir()  # a Docker bind mount whose source file is missing
+    return target  # "missing": TOKIWA_CONFIG names a file that does not exist
+
+
+@pytest.mark.parametrize("kind", ["unknown_key", "directory", "missing"])
+def test_prod_refuses_config_file_problems_by_default(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    monkeypatch.setenv("TOKIWA_ENV", "prod")
+    monkeypatch.delenv("TOKIWA_STRICT_CONFIG", raising=False)
+    monkeypatch.setenv("TOKIWA_CONFIG", str(_bad_file(tmp_path, kind)))
+    reset_settings_cache()
+    with pytest.raises(ConfigError) as exc:
+        get_settings()
+    assert "env=prod" in str(exc.value) and "TOKIWA_STRICT_CONFIG=0" in str(exc.value)
+
+
+def test_prod_only_warns_about_stray_variables(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("TOKIWA_ENV", "prod")
+    monkeypatch.delenv("TOKIWA_STRICT_CONFIG", raising=False)
+    monkeypatch.setenv("TOKIWA_SERVICE_HOST", "10.0.0.1")  # what a Kubernetes Service named "tokiwa" injects
+    reset_settings_cache()
+    with caplog.at_level(logging.WARNING, logger="tokiwa.config"):
+        assert get_settings().env == "prod"
+    assert any("TOKIWA_SERVICE_HOST" in r.getMessage() for r in caplog.records)
+
+
+def test_prod_file_check_can_be_turned_off(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("TOKIWA_ENV", "prod")
+    monkeypatch.setenv("TOKIWA_STRICT_CONFIG", "0")
+    monkeypatch.setenv("TOKIWA_CONFIG", str(_bad_file(tmp_path, "unknown_key")))
+    reset_settings_cache()
+    with caplog.at_level(logging.WARNING, logger="tokiwa.config"):
+        get_settings()
+    assert any("llm.providr" in r.getMessage() for r in caplog.records)  # still reported
+
+
+@pytest.mark.parametrize("env", ["dev", "test"])
+def test_outside_prod_config_file_problems_only_warn(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, env: str
+) -> None:
+    monkeypatch.setenv("TOKIWA_ENV", env)
+    monkeypatch.delenv("TOKIWA_STRICT_CONFIG", raising=False)
+    monkeypatch.setenv("TOKIWA_CONFIG", str(_bad_file(tmp_path, "unknown_key")))
+    reset_settings_cache()
+    assert get_settings().env == env
+
+
+def test_prod_with_a_clean_file_starts(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = tmp_path / "tokiwa.yaml"
+    cfg.write_text("", encoding="utf-8")  # the image ships an empty one
+    monkeypatch.setenv("TOKIWA_ENV", "prod")
+    monkeypatch.delenv("TOKIWA_STRICT_CONFIG", raising=False)
+    monkeypatch.setenv("TOKIWA_CONFIG", str(cfg))
+    reset_settings_cache()
+    assert get_settings().env == "prod"
+
+
 def test_test_suite_configuration_is_clean(settings: Settings) -> None:
     """conftest's environment must not warn (it would hide real problems in every test log)."""
     assert config_issues(settings) == []

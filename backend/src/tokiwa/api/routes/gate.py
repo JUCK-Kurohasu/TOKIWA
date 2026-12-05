@@ -14,14 +14,23 @@ import logging
 from datetime import datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Header, Request, Response
+from fastapi import APIRouter, Header, HTTPException, Request, Response
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from tokiwa.api.deps import CurrentUser, GateToken
+from tokiwa.api.deps import AdminUser, CurrentUser, GateToken
 from tokiwa.config import get_settings
 from tokiwa.db.models.gate_status import GatePollRow
 from tokiwa.db.session import session_scope
+from tokiwa.policy_signing import (
+    ALGORITHM,
+    KEY_FILE_NAME,
+    cached_signing_key,
+    key_id_of,
+    public_key_text,
+    signature_headers,
+)
 from tokiwa.respond.policy import build_gate_policy, enforceable_gate_rows
 from tokiwa.schemas.gate_status import GateActionReflection, GateInstance, GateStatus
 from tokiwa.schemas.response import GatePolicy
@@ -87,13 +96,32 @@ async def record_poll(
             return
 
 
+def signed_policy_response(policy: GatePolicy, etag: str) -> Response:
+    """The policy as JSON, with a signature over those exact bytes (audit #139, :mod:`tokiwa.policy_signing`).
+
+    The body is serialised here, once, and returned as a ``Response`` so that what is signed is what is sent (letting
+    FastAPI serialise after the handler returned would leave nothing to sign). A key that cannot be created or read
+    (read-only data directory, damaged file) never stops delivery: the policy goes out unsigned with an error in the
+    log, and Gates that pinned the key keep enforcing their last policy until it is fixed.
+    """
+    body = policy.model_dump_json().encode("utf-8")
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+    try:
+        headers.update(signature_headers(cached_signing_key(get_settings().server.data_dir), body))
+    except (OSError, ValueError):
+        log.exception(
+            "gate policy: cannot sign the policy (check <server.data_dir>/%s); serving it unsigned",
+            KEY_FILE_NAME,
+        )
+    return Response(content=body, media_type="application/json", headers=headers)
+
+
 @router.get("/policy", response_model=GatePolicy, responses={304: {"description": "Not modified"}})
 async def gate_policy(
     token: GateToken,
     request: Request,
-    response: Response,
     if_none_match: Annotated[str | None, Header()] = None,
-) -> GatePolicy | Response:
+) -> Response:
     policy = await build_gate_policy()
     source_ip = request.client.host if request.client else "unknown"
     etag = f'"{policy.version}"'
@@ -103,9 +131,32 @@ async def gate_policy(
             await record_poll(token, source_ip, policy.version, policy.generated_at, 304)
             return Response(status_code=304, headers={"ETag": etag})
     await record_poll(token, source_ip, policy.version, policy.generated_at, 200)
-    response.headers["ETag"] = etag
-    response.headers["Cache-Control"] = "no-cache"
-    return policy
+    return signed_policy_response(policy, etag)
+
+
+class PolicyKeyInfo(BaseModel):
+    """The public half of the policy signing key: what an operator pins on each Gate."""
+
+    algorithm: str
+    key_id: str
+    public_key: str  # ed25519:<base64>; the value for gate.policy_public_key
+
+
+@router.get("/policy-key", response_model=PolicyKeyInfo)
+async def gate_policy_key(_: AdminUser) -> PolicyKeyInfo:
+    """Public key that signs ``GET /gate/policy`` (admin only). Creates the key on first use.
+
+    Pin it on the Gate (``gate.policy_public_key`` / ``--policy-public-key``) over a channel you trust: a key fetched
+    over the same untrusted path proves nothing. Public keys are not secret, but the admin gate keeps the key id and
+    the pinning procedure out of the hands of a ``gate``-scoped token (which the Gate host holds).
+    """
+    try:
+        key = cached_signing_key(get_settings().server.data_dir)
+    except (OSError, ValueError) as exc:
+        log.exception("gate policy key unavailable")
+        raise HTTPException(503, "policy signing key unavailable") from exc
+    public = key.public_key()
+    return PolicyKeyInfo(algorithm=ALGORITHM, key_id=key_id_of(public), public_key=public_key_text(public))
 
 
 @router.get("/status", response_model=GateStatus)

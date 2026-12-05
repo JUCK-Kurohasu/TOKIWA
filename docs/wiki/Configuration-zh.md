@@ -39,7 +39,7 @@
 - 不对应任何设置项的 `TOKIWA_*` 环境变量（`TOKIWA_LLM__PROVIDR`，或把 `__` 写成一个 `_` 的 `TOKIWA_LLM_PROVIDER` 等）
 - `TOKIWA_CONFIG` 指定的文件不存在或是目录（Docker 的 bind mount 在源文件不存在时会创建目录）
 
-设置 `TOKIWA_STRICT_CONFIG=1` 后，存在上述问题时拒绝启动（默认只警告）。Compose、健康检查和实验环境脚本使用的非设置变量
+设置 `TOKIWA_STRICT_CONFIG=1` 后，存在上述问题时拒绝启动。`TOKIWA_ENV=prod`（Docker 镜像的默认值）时，仅配置文件本身的问题（YAML 中的未知键、`TOKIWA_CONFIG` 指向的文件不存在或是目录）默认就会拒绝启动（设置 `TOKIWA_STRICT_CONFIG=0` 可改回只警告）。`TOKIWA_*` 环境变量的问题仍然只警告，因为 CI 和 Kubernetes 的 Service 也会自动添加这类变量。`dev` / `test` 下默认只警告。Compose、健康检查和实验环境脚本使用的非设置变量
 （`TOKIWA_BIND`、`TOKIWA_HEALTHCHECK_URL` 等）以及邮件通知的密码变量不在检查范围内。`tokiwa serve` 的启动日志还会以 INFO 输出一行：
 读取的配置文件、`data_dir`、数据库（密码已遮蔽）和 LLM 提供方。
 
@@ -78,7 +78,7 @@ deception:
 
 | 键 | 默认 | 说明 |
 |---|---|---|
-| `env` | `dev` | `dev` / `prod` / `test` |
+| `env` | `dev` | `dev` / `prod` / `test`（环境变量 `TOKIWA_ENV`；Docker 镜像使用 `prod`）。`prod` 时 API 文档默认不公开，配置文件有问题则拒绝启动 |
 | `log_level` | `INFO` | 日志级别 |
 | `server.host` / `server.port` | `0.0.0.0` / `8788` | 监听 |
 | `server.base_url` | `http://localhost:8788` | 用户访问的 URL（用于通知中的链接等） |
@@ -90,7 +90,7 @@ deception:
 | `auth.setup_code_required` | `true` | 初始设置（创建第一个管理员）时要求输入启动日志和 `data_dir/setup-code` 中的一次性设置码 |
 | `server.max_body_bytes` | 1048576（1 MiB） | 请求体上限，超过返回 413。适用于除摄取（ingest）以外的所有 API |
 | `server.security_headers` | `true` | 为所有响应添加 CSP、`X-Frame-Options: DENY`、`nosniff` 和 `Referrer-Policy: no-referrer`。仅当代理自行设置策略或定制的 UI 与 CSP 不兼容时设为 `false` |
-| `server.expose_docs` | `true` | 无需认证即可访问 API 文档（`/api/docs`、`/api/openapi.json`）。生产环境建议设为 `false` |
+| `server.expose_docs` | 自动 | 是否无需认证即可访问 API 文档（`/api/docs`、`/api/openapi.json`）。未设置时，`env=prod` 下不公开，其他情况下公开。写入 `true` / `false` 则以该值为准 |
 | `server.max_ingest_body_bytes` | 33554432（32 MiB） | `/api/v1/ingest/` 的请求体上限。超过的批次返回 413，Gate / 代理会**丢弃**该批次；增大 `batch_size` 时请一并调高 |
 | `auth.login_max_failures` | 5 | 同一用户名 × 来源 IP 的登录失败达到此次数后，暂时拒绝（429）。0 表示禁用 |
 | `auth.login_max_failures_per_ip` | 30 | 单个来源 IP 的失败次数上限（不区分用户名，防密码喷洒）。0 表示禁用 |
@@ -110,10 +110,14 @@ deception:
 |---|---|---|
 | `disabled_detectors` | `[]` | 要禁用的检测器 ID |
 | `sigma_rule_dirs` | 根据包的位置解析（源码中为 `<仓库>/rules/sigma`，Docker 镜像中为 `/app/rules/sigma`） | Sigma 规则的存放位置。与启动时的工作目录无关。目录不存在时在启动时记录 ERROR 日志。指定相对路径时依次在工作目录、`backend/` 中查找 |
-| `dedup_window_seconds` | 300 | 合并相同告警的时间窗口 |
+| `dedup_window_seconds` | 300 | 合并相同告警的时间窗口（从最后一次命中起算的滑动窗口） |
+| `dedup_max_merge_seconds` | 86400 | 从首次发现起超过此秒数（默认 1 天）后，即使指纹相同也生成新告警（0 = 不设上限）。新告警会重新分诊（medium 及以上调用 1 次 LLM）并重新通知。对持续攻击每天重复通知的削减由通知侧负责（已知影响） |
+| `web.fingerprint_split` | none | 设为 `severity` / `signature` 时，Web 签名告警按最重命中的严重级别 / 按签名拆分（侦察和攻击会成为不同的告警；告警数量会增加） |
 | `llm_app_paths` | `/api/chat`, `/v1/chat/completions`, `/chat` | 作为提示注入监控对象的 HTTP 路径 |
 | `session_idle_timeout_seconds` | 1800 | 在此时间内没有访问则视为另一个会话 |
 | `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | 将来自同一前缀、访问同一主机、同类客户端的流量归为一个活动（campaign，ADR-0008）。用于 Web 告警去重、安全事件关联和处置提案聚合，不用于 AI 判定 |
+| `prefix_rotation_enabled` / `prefix_rotation_window_seconds` / `prefix_rotation_min_addresses` | true / 600 / 16 | 同一 IPv6 /64 中不同的地址在窗口内达到此数量及以上时，视为在轮换地址（自动化的迹象），触发检测 `net.prefix_rotation`（启用后为 low，达到 4 倍为 medium；默认是观察模式，为 info，见下一行）。在容纳大量主机的 /64（企业内网、共享主机托管）中可能误报，请调高阈值或加入许可列表。事件的 `source.ip_prefix`（IPv4 /24、IPv6 /64）由服务器端添加，发送端的值会被丢弃 |
+| `prefix_rotation_observe_only` | true | 观察模式。阈值并非实测值，因此默认情况下 `net.prefix_rotation` 的所有告警均为 info（不创建事件，不生成建议，也不进行 LLM 分诊；告警本身会保留）。`details.severity_if_enforced` 记录“若启用则为 low / medium”，并附加标签 `observe_only`。确认数值合适后设为 `false`（low / medium） |
 | `ai_agent_threshold` | 0.7 | 判定为 AI 智能体的 AI 评分阈值 |
 | `max_future_skew_seconds` | 120 | 允许传感器时钟超前的秒数。时间戳比这更靠后的事件改用接收时间，并加上标签 `clock_skew` 和标注 `ingest.original_timestamp`（原始时间）；审计日志 `ingest.clock_skew` 每个令牌每 10 分钟最多记录一次。过去的时间戳（延迟或重发的事件）保持不变 |
 | `token_monitor_enabled` / `token_monitor_window_seconds` | true / 300 | 按摄取令牌监视行为（审计 #40）。按窗口统计事件数、dataset 和传感器 ID，与平时不同时发出告警 `sensor.token_anomaly`（无源 IP，不会产生处置提案） |
@@ -123,10 +127,20 @@ deception:
 | `fp_suppress_hours` | 168 | 将告警标记为“误报”后，在此时间内抑制同一问题（相同规则、匹配内容、路径和来源 IP）的再次出现：再次出现只累加到原告警的计数，不产生新告警、LLM 分诊或通知。出现新的签名或严重级别升高时照常告警。设为 0 则不自动抑制。抑制的列表和解除通过 API `GET/POST /api/v1/alert-suppressions` |
 | `allowlist_max_hours` | 720 | 声明已授权的漏洞扫描或负载测试来源 CIDR 的许可列表（由管理员通过 API 创建，必须指定期限）的最长期限。许可列表内的告警只以 info 记录，不进入分诊、通知、事件或处置建议 |
 | `web.*` | — | Web 类速率检测的阈值（连续错误、登录失败、洪泛等） |
-| `web.max_inspect_chars` / `web.max_params` / `web.max_headers` / `web.max_json_leaves` / `web.max_json_depth` / `web.max_multipart_parts` | 8192 / 64 / 64 / 128 / 16 / 32 | Web 签名检测的检查上限。超出数量上限的参数、请求头、JSON 值和 multipart 部分不会被丢弃，而是合并在一起检查；超出字符数上限的部分不检查。达到上限时记录在告警的 `details.inspection_truncated` 和标签 `inspection-truncated` 中；如果上限之前的内容像填充（同一字符重复、空的虚拟元素），会产生 `web.inspection_evasion`（low） |
+| `web.max_inspect_chars` / `web.inspect_tail_chars` / `web.max_params` / `web.max_headers` / `web.max_json_leaves` / `web.max_json_depth` / `web.max_multipart_parts` | 8192 / 4096 / 64 / 64 / 128 / 16 / 32 | Web 签名检测的检查上限。超出数量上限的参数、请求头、JSON 值和 multipart 部分不会被丢弃，而是合并在一起检查。单个值检查开头的 `max_inspect_chars` 个字符加结尾的 `inspect_tail_chars` 个字符（不超过两者之和时检查全部），中间部分不检查（防止在前面堆砌普通文字把载荷挤出检查范围；`inspect_tail_chars=0` 时只检查开头）。达到上限时记录在告警的 `details.inspection_truncated` 和标签 `inspection-truncated` 中，若中间部分是填充物（同一字符的重复、空的虚设元素），则触发 `web.inspection_evasion`（low）。CPU 用量与检查长度成正比（约 1 ms / KiB）。Gate 的 `gate.capture_field_chars` / `gate.capture_tail_chars` 请设为不小于这些值 |
 | `web.inspect_custom_headers` / `web.extra_framing_headers` | true / `[]` | 应用自定义的请求头（X-Tenant-Id 等）也作为 SQLi、XSS、路径遍历、命令注入的检查对象。Accept、Sec-*、If-*、追踪类等框架性请求头不检查；在 `extra_framing_headers` 中添加名称（末尾 `*` 表示前缀匹配）可以排除更多。设为 false 恢复以前的行为（只检查 User-Agent、Referer、X-Forwarded-* 等） |
 | `web.max_decode_rounds` | 8 | 对一个值重复进行 URL / HTML / JS 解码的最大次数（应对多重编码；值不再变化时即停止） |
 | `web.header_count_low` / `web.header_count_medium` | 40 / 64 | 一个请求的请求头行数超过该值时，以 low / medium 发出 `web.header_anomaly`（用于发现通过大量添加请求头把检测所需的请求头挤出捕获范围的手法）。浏览器通常为 10～25 行，CDN 或负载均衡器每经过一层会增加几行。正常请求触发时请调高。设为 0 关闭该级别 |
+| `web.api_signal_window_seconds` | 600 | API 型攻击的弱检测（权限类字段名）在判断“同一来源刚刚出现过其他 API 攻击形态”时所计入的时间（秒） |
+| `web.nosql_operators` / `web.nosql_credential_fields` / `web.nosql_generic_severity` | 25 个运算符 / 18 个密码、令牌类字段名 / low | NoSQL 运算符注入（`$ne`、`$regex`、`$where` 等）的检测。识别的运算符、视为凭据的字段名，以及运算符单独出现时的严重级别（low / medium）。运算符在 REST 的常规语法中也会使用，因此单独出现为 low；与凭据字段或登录类路径组合时为 high / medium |
+| `web.mass_assignment_fields` / `web.mass_assignment_severity` | role、isAdmin、permissions 等 15 个 / low | 当 POST / PUT / PATCH 的请求体或参数中带有“修改自身权限的字段”（mass assignment）时的检测。只看字段名，因此管理界面的正常操作也可能触发，默认为 low；只有在同一请求带有 NoSQL 运算符、原型污染等其他 API 攻击迹象，或同一来源刚刚出现过这类迹象时才升为 medium。请把自家 API 使用的名称从列表中去掉 |
+| `web.graphql_max_batch` / `web.graphql_max_aliases` | 20 / 15 | GraphQL 数组批处理（一个请求中打包的操作数）以及单个操作内给同一字段起的别名数量的阈值。超出时触发 `web.graphql_abuse`（包含登录等操作为 high，否则为 medium）。用于检测把多次登录尝试打包进一个请求以规避速率限制的手法。默认值是估计值而非实测值，请根据自家客户端实际的批量数调整 |
+| `web.redirect_params` / `web.redirect_trusted_hosts` | next、redirect_to、returnUrl、continue 等 24 个 / `[]` | 开放重定向（`?next=//evil.example/` 等）检测所查看的参数名，以及允许作为重定向目标的主机。与请求的 Host 相同的主机始终允许。当 Host 被反向代理改写，或按设计通过 SSO 跳回其他域名时，请把该域名加入 `redirect_trusted_hosts`。单独的 `url=` 默认不在检查范围内（分享对话框等场景中外部 URL 属于正常情况） |
+| `web.host_allowed` | `[]` | 本应用接受的主机名（完全匹配或上级域名。例如 `example.com` 也包含 `login.example.com`）。设置后，当 `Host` 或 `X-Forwarded-Host` 的值在此之外时，触发 `web.host_header_poisoning`（密码重置投毒等）。即使留空，当直接到达 Gate 的请求（未经可信代理）在 `X-Forwarded-Host` 中声称了与 Host 不同的名称时也会触发。如果前置代理没有列入 `gate.trusted_proxies`，经过该代理的所有请求都会命中，所以请将其设为可信代理，或在此列表中填入自家的主机名 |
+| `web.bola_window_seconds` / `web.bola_min_ids` / `web.bola_min_ids_mixed` / `web.bola_denied_statuses` | 300 / 30 / 12 / [403, 404] | ID 顺序枚举（依次访问 `/api/orders/1000` 到 `1059`，探测对他人对象的访问 = BOLA / IDOR）的检测。同一来源（按活动 → 会话 → IP 的顺序）在同一 URL 形态下，于窗口（秒）内按顺序尝试 `min_ids` 个以上不同的 ID，或 403/404 与成功混杂地尝试 `min_ids_mixed` 个以上时，触发 `web.bola`（medium；403 较多时为 high。但 high 仅限已登录 = 带 Cookie 或 Authorization 请求头的情况，Gate 观测到既无 Cookie 也无 Authorization 的访问，其严重度为 `web.bola_unauthenticated_severity`（默认 low）；来自访问日志的事件最高为 medium）。位于同一 NAT 后的用户按一个来源计数。默认值是估计值而非实测值 |
+| `web.bola_unauthenticated_severity` | `low` | 完全没有携带凭据请求头的调用方（仅 Gate 事件；不会为 high）进行 ID 枚举时的严重度。`info` = 可枚举路径主要是公开目录的组织（不创建事件），`low` = 默认，`medium` = 有无需登录即返回个人信息的 API（连续编号的发票 URL 等未认证 IDOR）的组织 |
+| `web.bola_exclude_path_regex` / `web.bola_max_tracked` | `""` / 4096 | `web.bola` 不计数的 URL（正则表达式，不区分大小写；用于排除公开目录的爬取等本来就会按顺序访问的地方），以及内存中保留的（来源, URL 形态）的最大数量 |
+| `web.upload_dangerous_extensions` | php 系列、phtml、phar、jsp 系列、asp/aspx 系列、cfm、shtml 等 27 个 | 文件上传（multipart 文件名）中视为“服务器可能执行”的扩展名（不带点、小写）。`shell.php`、`a.jpg.phtml`、`a.php.jpg`、`.htaccess` 等会触发 `web.dangerous_upload`（high）。如果面向开发者的文件管理界面会放置 `Default.aspx` 等文件，请去掉相应扩展名 |
 
 ### 分诊（研判）与关联（`triage.*`）
 
@@ -169,23 +183,33 @@ deception:
 | `gate.upstream` | `http://127.0.0.1:3000` | 转发目标 |
 | `gate.listen_host` / `gate.listen_port` | `0.0.0.0` / 8080 | 监听 |
 | `gate.server_url` | `http://127.0.0.1:8788` | TOKIWA 服务器 |
+| `gate.server_ca_file` / `gate.verify_tls` | 无 / true | 签发服务器证书的 CA 的 PEM（只信任它，而不是公共 CA；Gate 不读取 `SSL_CERT_FILE`）/ 是否验证证书（false 仅用于测试） |
+| `gate.server_client_cert` / `gate.server_client_key` | 无 | 双向 TLS 用的客户端证书和密钥（在同一个 PEM 中时可省略密钥） |
+| `gate.policy_public_key` / `gate.policy_public_key_file` | 无 | 固定（pin）服务器的策略签名密钥（`ed25519:...`。多个以逗号分隔，文件中每行一个密钥）。设置后，拒绝没有签名或密钥不同的策略。用 `tokiwa gate policy-key` 取出 |
+| `gate.allow_insecure_server` | false | 抑制对非回环地址使用明文 `http://`（或 `verify_tls=false`）时的启动警告（设置 `TOKIWA_STRICT_CONFIG=1` 时通常会拒绝启动）。仅在链路属于私有网络（compose 网络、VPN）时使用 |
 | `gate.ingest_token` | 无 | API 令牌（scope: ingest + gate） |
 | `gate.token_file` | 无 | 保存 API 令牌的文件。变化时和收到 401 时重新读取（轮换时无需重启）。可读时优先于 `ingest_token` |
 | `gate.capture_body_bytes` | 4096 | 捕获请求体的前多少字节 |
+| `gate.capture_field_chars` / `gate.capture_tail_chars` | 8192 / 4096 | 路径、查询、请求头的值（以及请求体）保留的开头 / 结尾字符数。超出时省略中间部分，并在标签 `gate:truncated` 和标注 `gate.truncated` 中记录省略的量。请设为与服务器的检查范围（`detection.web.max_inspect_chars` / `inspect_tail_chars`）相同的值。与 `llm.redaction.max_field_chars` 无关 |
 | `gate.trust_forwarded_for` | false | 信任 `X-Forwarded-For` |
 | `gate.max_request_headers` | 100 | 请求头行数超过此值的请求不转发给上游，返回 431（0 表示不限制） |
 | `gate.forward_client_headers` | `[]` | 默认会移除的 `X-Real-IP`、`Forwarded`、`CF-Connecting-IP`、`X-Original-URL` 等请求头中，要原样转发给上游的那些（仅限前置的可信代理所添加的） |
+| `gate.protected_paths` | `[]` | 上游上真实存在但绝不能被提供的文件（真实的 `/.env`、`/.git/` 等）。精确路径，或以 `*` 结尾的前缀（`["/.env", "/.git/*"]`）。对匹配的请求及其写法变体，Gate 自己返回 404（被封禁或限速的客户端得到与其他路径相同的 403 / 429），并且不会转发到上游。与服务器策略无关。`/`、`/*` 这类会匹配整个站点的条目会给出警告并被忽略（设置 `TOKIWA_STRICT_CONFIG=1` 时拒绝启动） |
+| `gate.cdn_no_store` | false | 用于在 Gate 前面放置 CDN 的情形。对于 Gate 自己带有 `Cache-Control: no-store` 的响应（封禁的 403、deceive 的 404、诱饵、上游故障的 502 等），再附加 `CDN-Cache-Control: no-store` 和 `Surrogate-Control: no-store`（适用于 CDN 的设置会覆盖 `Cache-Control` 的情况）。诱饵自身带有 `Cache-Control` 时不附加。没有 CDN 时，这些响应头会到达用户，成为识别出这是 Gate 响应的线索，因此默认为 false |
 | `gate.tarpit_max_concurrent` / `gate.tarpit_max_per_client` | 256 / 8 | tarpit 同时挂起的请求上限（总计 / 同一 IP）。超出的请求返回 429。0 表示不限制 |
 | `gate.trusted_proxies` | `[]` | 读取其 `X-Forwarded-For` 的对端（前置 LB / CDN 的 IP / CIDR）。为空时保持旧行为（信任所有对端）并警告 |
 | `gate.body_idle_timeout_seconds` / `gate.body_total_timeout_seconds` | 15 / 120 | 请求体的空闲 / 总时间上限。超出返回 408。0 表示不限制 |
 | `gate.max_requests_per_client` | 64 | 同一来源 IP 正在处理的请求数上限。超出返回 429。0 表示不限制。在 LB 之后需要 `trust_forwarded_for` + `trusted_proxies`（否则所有用户共用一个地址） |
+| `gate.inflight_report_seconds` / `gate.inflight_report_max_per_minute` | 15 / 30 | 响应迟迟没有结束的请求，在结束之前只通报 1 次（作为 `gate.health`，标签 `gate:in_progress`）所需经过的秒数，以及每分钟的上限（0 秒表示关闭，上限为 0 表示不限制）。`/__tokiwa/health` 的 `inflight` 中给出处理中的数量和最旧请求已持续的秒数 |
+| `gate.spool_max_mb` / `gate.spool_dir` | 256 / 无（`<server.data_dir>/gate-spool-<sensor_id>`） | 服务器停止期间，待发送事件超过内存队列（`--max-queue`）的一半后，存放它们的磁盘空间的上限（MiB；0 表示仅用内存）和位置。恢复后按从旧到新的顺序发送 |
 | `gate.persist_policy` / `gate.policy_cache_file` / `gate.policy_cache_max_age_hours` | true / 无（`<server.data_dir>/gate-policy-<sensor_id>.json`）/ 168 | 保存获取到的策略，启动时服务器不可达也强制执行 |
+| `gate.server_degraded_after_minutes` | 2 | 服务器在这么多分钟内没有确认策略时，Gate 的健康状态（面向运维人员的正文）变为 `degraded`（HTTP 仍为 200）。0 表示关闭 |
 | `agent.server_url` | `http://127.0.0.1:8788` | TOKIWA 服务器 |
 | `agent.ingest_token` | 无 | API 令牌（scope: ingest） |
 | `agent.interval_seconds` | 10 | 主机传感器的采集间隔 |
 | `agent.nginx_json_logs` / `caddy_json_logs` / `suricata_eve_logs` / `zeek_log_dirs` | `[]` | 要接入的日志 |
 | `agent.verify_tls` | true | 校验服务器的 TLS 证书 |
-| `agent.send_cmdline` | true | 发送进程的命令行（机密在发送前遮盖）。false 时只发送名称、可执行文件和用户 |
+| `agent.send_cmdline` | false | 发送进程的命令行（机密在发送前遮盖，但遮盖基于启发式规则）。默认只发送名称、可执行文件和用户。随附的检测器和 Sigma 规则不使用命令行。若要使用自编的 Sigma 规则（`process.cmdline`）、命令行中蜜罐令牌的匹配或调查界面，请设为 true |
 | `agent.max_connections_per_cycle` | 1000 | 每个周期发送的新连接上限（超出部分顺延到下一个周期） |
 | `agent.log_timezone` | 无 | 不带偏移的日志时间的时区（`Asia/Tokyo`・`+09:00`・`UTC`）。未设置时视为 UTC 并警告 |
 | `agent.health_report_seconds` | 300 | 报告无法读取的行／时间的最短间隔（`agent.health` 事件） |

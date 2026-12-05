@@ -139,7 +139,7 @@ docker run --rm --network <lab-net> -e TOKIWA_HEALTHCHECK_URL=none tokiwa:local 
   無いと Docker がディレクトリを作ってしまう。秘密は YAML ではなく環境変数で渡す方がよい。
 - **設定ミスは警告される**（監査 #161）: YAML の未知のキー、設定項目に当たらない `TOKIWA_*` 環境変数（`TOKIWA_LLM__PROVIDR`、
   `TOKIWA_LLM_PROVIDER` のような `_` 1 つ）、`TOKIWA_CONFIG` のファイルが無い・ディレクトリ — を起動時に `config:` で始まる
-  WARNING で出す（名前とパスのみ。値は出さない）。`TOKIWA_STRICT_CONFIG=1` で起動拒否にできる（既定は警告のみ）。
+  WARNING で出す（名前とパスのみ。値は出さない）。`TOKIWA_STRICT_CONFIG=1` で起動拒否にできる。`TOKIWA_ENV=prod`（イメージの既定）では設定ファイル自体の問題（YAML の未知キー・`TOKIWA_CONFIG` のファイルが無い・ディレクトリ）だけは既定で起動拒否（`TOKIWA_STRICT_CONFIG=0` で警告のみ。#206）。環境変数の問題は警告のまま（CI や Kubernetes の Service リンクが足す変数があるため）。
   `TOKIWA_CONFIG=`（空）は「YAML を読まない」の明示。起動ログには読み込んだ設定ファイル・`data_dir`・DB（パスワード伏字）・
   LLM プロバイダが INFO で 1 行出る。
 - 効いている値と出所は `docker compose -f deploy/compose.yaml exec tokiwa tokiwa config show`（`--changed` で既定から変わった項目、
@@ -226,6 +226,8 @@ docker image prune -f      # 古いイメージの掃除（任意）
 `secret.key` を失うと発行済みのログインセッション（JWT）が無効になる（API トークンは DB 内のハッシュなので影響なし）。
 `deception.key`（デセプションの鍵リング、監査 #68）を失うと、デコイ内の派生値（偽 AWS シークレット・DB パスワード・
 デコイ内のカナリア値）が変わり、**既に攻撃者の手に渡った値が検知されなくなる**（警告は出ない）。どちらも DB と一緒に保存すること。
+`gate-policy-signing.key`（Gate のポリシー署名鍵、監査 #139）を失うと、公開鍵をピン留めした Gate は新しい鍵を渡すまでサーバーを拒否する
+（最後のポリシーで動き続けるが、新しい遮断が届かない）。これも一緒に保存すること。
 バックアップの保存先でも、DB と鍵は所有者だけが読める権限（600）のままにする（DB にはアラート・ユーザー・トークンのハッシュが入っている）。
 
 **鍵のローテーション**:
@@ -247,6 +249,7 @@ mkdir -p backups
 $C cp tokiwa:/data/backup.db  "backups/tokiwa-$(date +%F).db"
 $C cp tokiwa:/data/secret.key "backups/secret-$(date +%F).key"
 $C cp tokiwa:/data/deception.key "backups/deception-$(date +%F).key"
+$C cp tokiwa:/data/gate-policy-signing.key "backups/gate-policy-signing-$(date +%F).key"   # 初回起動・初回のポリシー配信の後に作られる
 $C exec -T tokiwa rm /data/backup.db
 ```
 
@@ -257,6 +260,7 @@ $C stop tokiwa
 $C cp backups/tokiwa-YYYY-MM-DD.db  tokiwa:/data/tokiwa.db
 $C cp backups/secret-YYYY-MM-DD.key tokiwa:/data/secret.key
 $C cp backups/deception-YYYY-MM-DD.key tokiwa:/data/deception.key
+$C cp backups/gate-policy-signing-YYYY-MM-DD.key tokiwa:/data/gate-policy-signing.key
 $C run --rm --entrypoint sh tokiwa -c 'rm -f /data/tokiwa.db-wal /data/tokiwa.db-shm'
 $C start tokiwa
 ```
@@ -339,7 +343,7 @@ PostgreSQL はホストに公開しない（compose ネットワーク内のみ�
   CSP を重ねると両方が適用される（厳しい方が勝つ）ので、通常は足さない。HSTS は TLS を終端するプロキシで付ける。
 - ボディ上限はアプリ側にもある（`server.max_body_bytes` 1 MiB / ingest は `server.max_ingest_body_bytes` 32 MiB、超過は 413）。
   プロキシの上限はこれ以上にする（小さいと ingest バッチがプロキシで 413 になり、センサーがそのバッチを破棄する）。
-- 本番では `TOKIWA_SERVER__EXPOSE_DOCS=false`（`/api/docs`・`/api/openapi.json` を無効化）を推奨。
+- `/api/docs`・`/api/openapi.json` は `TOKIWA_ENV=prod`（イメージの既定）では既定で無効（#232）。必要なら `TOKIWA_SERVER__EXPOSE_DOCS=true`。
 
 nginx:
 
