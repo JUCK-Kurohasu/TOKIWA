@@ -200,8 +200,14 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   プロセスのコマンドラインは送信前にエージェント側で秘密を伏字にします
   （`--password X`・`--api-key X` など名前で分かる引数、`mysql -pX`・`redis-cli -a X`・`sshpass -p X`・`curl -u user:X`・
   `smbclient -U user%X` など代表的なツールのオプション、`*_KEY=X` などの環境変数代入、URL 中の資格情報）。プログラム名・
-  オプション名・パスは残します。位置引数で渡したパスワードなどは伏字にならないことがあります。引数で渡したハニートークンも伏字になり、
-  デセプションの照合には掛かりません。
+  オプション名・パスは残します。位置引数で渡したパスワードなどは伏字にならないことがあります。
+  コマンドライン中のハニートークンは、`send_cmdline=false`（既定）の間は一切照合されません。送る場合も、照合はこの伏字のあとに
+  残った値にだけ掛かります（既定の伏字設定での例で、網羅ではありません）。位置引数・独自ヘッダ（`-H "X-Custom: 値"`）・URL の
+  パスやクエリ・DB ユーザー名・AWS アクセスキー ID は照合されます。秘密を表す名前のオプション・ヘッダ・環境変数（`--token`・
+  `Authorization`・`AWS_SECRET_ACCESS_KEY=` など）の値と URL 中の資格情報（`user:pass@` はユーザー名ごと伏字）は照合されません。
+  照合は新しい接続・新しい待ち受けを記録したとき（ホストの初回スナップショットを含む）に掛かります。ただし
+  `agent.ports_first_snapshot: learn` のときは、エージェント起動時から待ち受けていたプロセスは照合されません。コマンドラインに AI カナリアの値が
+  あっても「値を観測」の扱いで、AI が指示に従ったとは断定しません。
   TOKIWA 自身のプロセス（`tokiwa gate` / `agent` / `serve`、`python -m tokiwa`）は引数を一切送らず、`tokiwa gate run [arguments withheld]`
   のようにサブコマンドだけを送ります（引数に API トークンが載っていても DB・UI・LLM に届かないように。#214）。
 - **新しい接続の上限**: 1 周期の新しい接続が `agent.max_connections_per_cycle`（既定 1000）を超えると、確立済み・外向き・

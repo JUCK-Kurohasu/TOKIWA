@@ -198,8 +198,16 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   de los procesos en escucha / conectados antes de enviarla (argumentos cuyo nombre indica un secreto como `--password X` / `--api-key X`, opciones de herramientas comunes como
   `mysql -pX`, `redis-cli -a X`, `sshpass -p X`, `curl -u user:X`, `smbclient -U user%X`, asignaciones de entorno como `*_KEY=X`,
   credenciales en URL). Se conservan los nombres de programa, de opción y las rutas. Las contraseñas pasadas como argumentos
-  posicionales y similares pueden no enmascararse. Los honeytokens pasados como argumentos también se
-  enmascaran y no los compara el engaño.
+  posicionales y similares pueden no enmascararse.
+  Mientras `send_cmdline=false` (el valor por defecto), los honeytokens de la línea de comandos no se comparan nunca. Cuando se
+  envía, solo se compara lo que sobrevive a este enmascaramiento (ejemplos con la configuración de enmascaramiento por defecto, no
+  una lista completa). Se comparan los argumentos posicionales, los encabezados propios (`-H "X-Custom: valor"`), la ruta y la
+  consulta de las URL, los nombres de usuario de BD y los ID de clave de acceso de AWS. No se comparan los valores de opciones,
+  encabezados y variables de entorno cuyo nombre indica un secreto (`--token`, `Authorization`, `AWS_SECRET_ACCESS_KEY=`, etc.)
+  ni las credenciales en URL (`user:pass@` se enmascara junto con el nombre de usuario). La comparación ocurre cuando se registra
+  una conexión nueva o un puerto en escucha nuevo (incluida la primera instantánea del host). Sin embargo, con
+  `agent.ports_first_snapshot: learn`, los procesos que ya escuchaban al iniciar el agente no se comparan. Un valor de canario de IA en una línea de comandos
+  cuenta como «valor observado», nunca como una IA que siguió la instrucción.
   Los procesos del propio TOKIWA (`tokiwa gate` / `agent` / `serve`, `python -m tokiwa`) se envían sin ningún argumento, solo con
   el subcomando, p. ej. `tokiwa gate run [arguments withheld]`, para que un token de API en su argv no llegue a la BD, la UI ni el
   LLM (#214).

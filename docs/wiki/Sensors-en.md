@@ -200,7 +200,15 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   (arguments named like a secret such as `--password X` / `--api-key X`, options of common tools such as `mysql -pX`,
   `redis-cli -a X`, `sshpass -p X`, `curl -u user:X`, `smbclient -U user%X`, environment assignments such as `*_KEY=X`,
   credentials in URLs). Program names, option names and paths are kept. Passwords passed as positional arguments and the like
-  may not be masked. Honeytokens passed as arguments are masked too and are not matched by deception.
+  may not be masked.
+  Honeytokens in command lines are never matched while `send_cmdline=false` (the default). When command lines are sent, only
+  what survives this masking is matched (examples under the default masking settings, not a complete list). Positional
+  arguments, custom headers (`-H "X-Custom: value"`), URL paths and queries, DB user names and AWS access key IDs are matched.
+  Values of options, headers and environment variables named like a secret (`--token`, `Authorization`,
+  `AWS_SECRET_ACCESS_KEY=` and so on) and credentials in URLs (`user:pass@` is masked including the user name) are not matched.
+  Matching happens when a new connection or a new listener is recorded (including the host's first snapshot). With
+  `agent.ports_first_snapshot: learn`, however, processes already listening when the agent starts are not matched. An AI canary value in a
+  command line counts as "value observed", never as an AI that followed the instruction.
   TOKIWA's own processes (`tokiwa gate` / `agent` / `serve`, `python -m tokiwa`) are sent without any arguments, only the
   subcommand, e.g. `tokiwa gate run [arguments withheld]`, so an API token in their argv never reaches the DB, UI or LLM (#214).
 - **Limit on new connections**: when one cycle has more new connections than `agent.max_connections_per_cycle` (default 1000),
