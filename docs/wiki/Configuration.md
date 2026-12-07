@@ -94,6 +94,9 @@ deception:
 | `server.security_headers` | `true` | 全応答に CSP・`X-Frame-Options: DENY`・`nosniff`・`Referrer-Policy: no-referrer` を付ける。プロキシで独自ポリシーを付ける場合やカスタム UI で CSP が合わない場合のみ `false` |
 | `server.expose_docs` | 自動 | API ドキュメント（`/api/docs`・`/api/openapi.json`）を認証なしで公開するか。未設定なら `env=prod` では公開せず、それ以外では公開する。`true` / `false` を書けばそれが優先 |
 | `server.max_ingest_body_bytes` | 33554432（32 MiB） | `/api/v1/ingest/` のボディ上限。超えたバッチは 413 になり、Gate / エージェントはそのバッチを**破棄**する。`batch_size` を大きくする場合は合わせて上げる |
+| `server.ingest_events_per_second` / `server.ingest_bytes_per_second` | 0 / 0（無制限） | **トークンごと**の ingest の上限（events/秒・bytes/秒。トークンバケット、ワーカーごと）。超えると 429 + `Retry-After`。既定 OFF（障害復帰後のエージェント / Gate がバッファを一気に送るため）。バッチが 1 回でバーストを超えても、赤字で受け付けて返済時間を待たせる（#231） |
+| `server.ingest_burst_seconds` | 10 | 上のバケットの大きさ（レート × 秒） |
+| `server.ingest_retry_after_seconds` | 30 | DB が書き込めないとき ingest が返す 503 の `Retry-After`（秒）。Gate は 429 / 503 の `Retry-After`（上限 300 秒）を読んで待つ（#171） |
 | `auth.login_max_failures` | 5 | 同じユーザー名 × 送信元 IP のログイン失敗がこの回数に達すると、一時的に拒否（429）。0 で無効 |
 | `auth.login_max_failures_per_ip` | 30 | 1 つの送信元 IP からの失敗（ユーザー名を問わない。パスワードスプレー対策）の上限。0 で無効 |
 | `auth.login_lockout_minutes` | 15 | 上の 2 つを数える時間窓（分）。古い失敗が窓から外れると解除 |
@@ -216,6 +219,33 @@ deception:
 | `agent.log_timezone` | なし | オフセットの無いログ時刻のタイムゾーン（`Asia/Tokyo`・`+09:00`・`UTC`）。未設定は UTC とみなして警告 |
 | `agent.health_report_seconds` | 300 | 読めなかった行・時刻を報告する最短間隔（`agent.health` イベント） |
 | `agent.persist_positions` / `agent.positions_file` | true / なし（`<server.data_dir>/agent-positions-<sensor_id>.json`） | ログをどこまで読んだかを送信成功後に保存し、再起動後はその続きから読む（停止中の行を読み落とさない） |
+
+### データの保持・容量（`retention.*`）
+
+保持期間を過ぎたデータは**既定で自動削除**されます（#80）。`0` は無期限。詳しい説明・サイジング・初回の注意は [デプロイ・運用ガイド](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) の「13. サイジングと保持」にあります（既定値は最初の見積もりで、運用に合わせて調整してください）。
+
+| キー | 既定 | 説明 |
+|---|---|---|
+| `retention.enabled` | true | 定期パージ全体のスイッチ |
+| `retention.events_days` | 30 | イベントの保持日数（`timestamp` と `ingested_at` の両方が古いものを削除） |
+| `retention.events_body_days` | 0 | この日数より古いイベントの生ボディ・ヘッダ・`raw` を空にする（0 で無効。行は残す） |
+| `retention.actor_sessions_days` | 30 | アクターセッション |
+| `retention.llm_calls_body_days` / `retention.llm_calls_days` | 7 / 90 | `llm_calls` の本文を空にする日数 / 行そのものを消す日数 |
+| `retention.alerts_days` / `retention.incidents_days` | 180 / 180 | アラート / クローズ済みインシデント |
+| `retention.audit_days` | 0 | 監査ログ。**既定で消さない**。容量逼迫でも短縮されない |
+| `retention.deception_trips_days` / `retention.access_log_days` | 0 / 0 | トリップ履歴 / 閲覧ログ（既定で消さない） |
+| `retention.interval_minutes` | 60 | パージの間隔 |
+| `retention.initial_delay_minutes` | 60 | プロセス起動後、最初のパージまでの待ち。この間は削除予定の件数をログに出すだけ |
+| `retention.batch_size` / `retention.pause_ms` / `retention.max_run_seconds` | 1000 / 50 / 600 | 1 回に削除する行数 / バッチ間の待ち / 1 回の実行の上限時間 |
+| `retention.pressure_free_percent` | 10 | 空きがこれを下回ると `retention.pressure_*` の短い保持に切り替える（本文・ボディから先に削る） |
+| `retention.pressure_events_days` / `retention.pressure_events_body_days` / `retention.pressure_actor_sessions_days` | 7 / 1 / 7 | 容量逼迫時のイベント・イベント本文・セッション |
+| `retention.pressure_llm_calls_body_days` / `retention.pressure_llm_calls_days` | 1 / 30 | 容量逼迫時の `llm_calls` |
+| `retention.max_db_mb` | 0（無効） | DB サイズの上限（MiB）。PostgreSQL ではアプリからディスクの空きが見えないので、これか `disk_path` を設定する |
+| `retention.disk_path` | なし | 空きを測るパス（既定は SQLite ファイルのあるディレクトリ） |
+| `retention.degraded_free_percent` | 5 | 空きがこれを下回ると**縮退モード**: 新しいイベントを生ボディ・ヘッダ・`raw` なしで保存し、タグ `storage_degraded` を付ける（検知とアラートは続く。0 で無効） |
+| `retention.ready_ingest_window_seconds` / `retention.ready_ingest_min_requests` / `retention.ready_ingest_failure_ratio` | 300 / 5 / 0.2 | `GET /api/v1/health/ready` が ingest 失敗率を見る時間窓・最小リクエスト数・しきい値 |
+
+開いているインシデント・提案中や有効な対処・デセプションのトリップの証拠は、どの設定でも削除されません。
 
 ### 通知（`notify.*`）・コパイロット（`copilot.*`）
 

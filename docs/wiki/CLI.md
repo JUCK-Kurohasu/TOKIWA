@@ -127,6 +127,10 @@ LLM の記録は IP / セッション ID を語の境界つきで照合します
 （1 行 1 レコード `{"table": ..., "row": {...}}`）で、`--out` のファイルは権限 600。どちらも監査ログに actor `cli` で残ります。
 インシデントの概要文・コパイロットの会話・バックアップは対象外です。
 
+## tokiwa retention run / status / vacuum
+
+保持期間による自動削除（[設定リファレンス](Configuration) の `retention.*`）の確認・手動実行用です。`tokiwa retention run --dry-run` は何件消えるかを表示するだけで何も変更しません（`--pressure` で容量逼迫時の短い保持での結果も確認できます）。`--dry-run` なしは起動後の待ち時間なしで今すぐ削除します（開いているインシデント・提案中や有効な対処・トリップの証拠・監査ログは削除しません。監査ログに actor `retention` で残ります）。`tokiwa retention status` は空き容量と最後の実行結果、`tokiwa retention vacuum --yes` は SQLite の領域を OS に返します（DB と同じ大きさの空きが必要で、実行中は書き込みをロックします。確認のみなら `--yes` なし）。定期ジョブの最初の削除はアップデート直後のために遅らせてあります。
+
 ## tokiwa gate run
 
 ```bash
