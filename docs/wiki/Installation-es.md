@@ -96,7 +96,7 @@ docker run -d --name tokiwa-agent --pid host --network host -e TOKIWA_HEALTHCHEC
 
 ## Cambiar a PostgreSQL
 
-SQLite está pensado para laboratorios y entornos pequeños. Con volúmenes de eventos grandes, use PostgreSQL. Defina lo siguiente en `.env` y ejecute `make up`.
+**En producción se recomienda PostgreSQL** (el perfil `postgres` del compose incluido; si no configura nada, se usa SQLite). SQLite serializa las escrituras, así que bajo carga se producen conflictos de escritura (`database is locked`) y **pueden faltar registros de auditoría del LLM** (TOKIWA guarda en memoria las filas que fallaron y las reintenta, y cuenta su costo en el presupuesto diario, pero solo puede retener hasta un límite, y se pierden si el proceso se cae; ver «Registros de auditoría que faltan y presupuesto» en [Configuración de LLM y costos](LLM-es)). SQLite está pensado para laboratorios, entornos pequeños y un solo proceso. Defina lo siguiente en `.env` y ejecute `make up`.
 
 ```bash
 COMPOSE_PROFILES=postgres
@@ -161,6 +161,8 @@ Si añade en el proxy una capa de autenticación como SSO, tenga en cuenta que `
 se autentican con tokens de API: excluya esas rutas o haga que los sensores apunten directamente a :8788 a través de la red interna.
 
 ## Copia de seguridad y restauración
+
+En una configuración SQLite, `tokiwa backup create --out DIR` toma en un solo comando la base de datos (una copia consistente con la API de copia en línea), `secret.key`, `deception.key`, `gate-policy-signing.key` (si existe) y un manifiesto (revisión, SHA-256), y comprueba `integrity_check` y el número de usuarios. Se verifica con `tokiwa backup verify DIR` y se restaura con `tokiwa backup restore DIR` (**tras detener el servidor**. Una base de datos con usuarios no se sobrescribe sin `--force`, e incluso cuando se sobrescribe, los archivos originales se conservan como `*.before-restore-*`). Para más detalles, vea «tokiwa backup» en [CLI](CLI-es) y `docs/deploy.md` §7. **Esta copia contiene en texto plano la clave de firma JWT, el anillo de claves de Deception y los hashes de contraseñas y tokens.** Los archivos se crean con permisos 600 y los directorios con 700, pero TOKIWA no los cifra, así que cifre la copia antes de sacarla del host. En una configuración con PostgreSQL no se toma la base de datos (se rechaza salvo que se indique `--keys-only`); use `pg_dump`. Lo que sigue es el procedimiento para hacer lo mismo a mano.
 
 Hay que guardar dos cosas: la **base de datos** y la **clave de firma `secret.key`** (ambas en `/data`). Si se pierde `secret.key`,
 las sesiones iniciadas dejan de ser válidas (los tokens de API no se ven afectados, porque se guardan como hashes en la base de datos).

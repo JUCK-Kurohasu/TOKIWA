@@ -18,6 +18,7 @@
 | `tokiwa sim` | 实验环境用流量模拟器 |
 | `tokiwa eval` | 评估框架 |
 | `tokiwa data` | 删除 / 导出指定 IP 或会话的数据 |
+| `tokiwa backup` | 备份、验证和恢复 SQLite 数据库与密钥文件 |
 
 > ⚠️ 直接访问数据库的命令（`user`、`token`、`intel` 等）必须在与服务器 **相同的设置**（相同的当前目录，
 > 或相同的 `TOKIWA_DATABASE__URL`）下执行。默认数据库路径 `./data/tokiwa.db` 是相对路径。
@@ -107,6 +108,15 @@ tokiwa db upgrade              # 执行未应用的迁移（请先备份）
 
 数据库带有 schema 版本，版本较旧时服务器拒绝启动（先备份，再 `db upgrade`）。引入版本管理之前的数据库会在启动时自动升级到最新版本。由更新的 TOKIWA 迁移过的数据库始终拒绝启动（不支持降级）。`status` 的退出码为 0（最新/空）、1（有未应用迁移/未纳入版本管理）、2（过新/缺少部分）。`tokiwa db revision -m "..."` 面向开发者（创建迁移脚本）。
 
+## tokiwa backup create / verify / restore
+
+`tokiwa backup create --out DIR [--keys-only]` 会在 `DIR/tokiwa-backup-<UTC 时间>/` 中生成：SQLite 数据库（使用在线备份 API，运行中也保持一致；单个文件，不含 `-wal`/`-shm`）、`secret.key`、`deception.key`、（若有）`gate-policy-signing.key`，以及 `manifest.json`（创建时间、版本、schema 版本、用户数、各文件的 SHA-256）。创建后会检查 `PRAGMA integrity_check` 且用户数 > 0；失败则不会留下备份。`tokiwa backup verify BACKUP_DIR` 只检查清单中的哈希、`integrity_check` 和用户数，不做任何更改。`tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` 会先验证再恢复。
+
+- **其中包含明文的秘密**（DB 中有 JWT 签名密钥、欺骗（Deception）的密钥环、Gate 的策略签名密钥，以及密码和 API 令牌的哈希）。文件权限为 600、目录为 700，CLI 不会显示其内容，但 TOKIWA 不会加密。把备份移出主机之前请先加密。清单中的哈希用于发现意外（例如复制到一半被截断），不能用于发现篡改。
+- 恢复 **须先停止服务器**。如果目标 DB 中已有用户，或旁边存在 `-shm`/`-wal`（正在运行或曾崩溃），不加 `--force` 会被拒绝（退出码 2）。即使加了 `--force`，被替换的 DB 和密钥也会保留为 `*.before-restore-<时间>`。密钥文件会被改为权限 600。如果恢复出的 DB 版本较旧，请执行 `tokiwa db status` / `db upgrade`。
+- PostgreSQL 部署下不备份 DB，除非加 `--keys-only`，否则 `create` 会拒绝（避免把仅含密钥的备份误当作完整备份）。DB 请用 `pg_dump` / `pg_restore`（`docs/deploy.md` §7）。把 SQLite 备份恢复到 PostgreSQL 部署也会被拒绝（`--keys-only` 只恢复密钥）。
+- 退出码：0 成功 / 1 错误（如验证失败） / 2 拒绝（需要 `--force`、PostgreSQL、疑似服务器正在运行）。
+
 ## tokiwa data purge / export
 
 ```bash
@@ -119,6 +129,10 @@ tokiwa data export [--ip IP] [--session ID] [--before ...] [--out subject.jsonl]
 `llm_calls` 只清空提示词和响应正文（费用记录保留）。LLM 记录按带词边界的 IP / 会话 ID 匹配（`10.0.0.1` 不会匹配 `10.0.0.15`）。
 `export` 输出 JSONL（每行一条 `{"table": ..., "row": {...}}`），`--out` 文件权限为 600。两者都会以 actor `cli` 记入审计日志。
 安全事件摘要、Copilot 会话和备份不在范围内。
+
+## tokiwa retention run / status / vacuum
+
+用于确认和手动执行按保留期限的自动删除（[配置参考](Configuration-zh) 中的 `retention.*`）。`tokiwa retention run --dry-run` 只显示会删除多少条，不做任何更改（加 `--pressure` 还可查看磁盘空间紧张时采用较短保留期的结果）。不加 `--dry-run` 则不等待启动后的延迟，立即删除（未关闭的事件（incident）、处于提议中或生效中的响应、欺骗（Deception）触发的证据、审计日志均不会删除；操作会以 actor `retention` 记入审计日志）。`tokiwa retention status` 显示可用空间和上次运行的结果；`tokiwa retention vacuum --yes` 把 SQLite 的空间归还给操作系统（需要与 DB 同样大小的空闲空间，运行期间会锁定写入；不加 `--yes` 则只做确认）。定期任务的首次删除被推迟，以避免在更新之后立刻执行。
 
 ## tokiwa gate run
 

@@ -95,7 +95,7 @@ docker run -d --name tokiwa-agent --pid host --network host -e TOKIWA_HEALTHCHEC
 
 ## 切换到 PostgreSQL
 
-SQLite 适用于实验环境到小规模场景。事件量较大时请使用 PostgreSQL。在 `.env` 中设置以下内容后执行 `make up`。
+**生产环境推荐使用 PostgreSQL**（随附 compose 的 `postgres` profile；什么都不设置时使用 SQLite）。SQLite 的写入是串行的，因此在负载下会发生写入冲突（`database is locked`），**LLM 的审计记录可能缺失**（TOKIWA 会把写入失败的行暂存在内存中并重试，并把其费用计入每日预算，但能暂存的数量有上限，进程崩溃时会丢失；见 [LLM 设置与成本](LLM-zh) 的“审计记录的缺失与预算”）。SQLite 适用于实验环境到小规模、单进程的场景。在 `.env` 中设置以下内容后执行 `make up`。
 
 ```bash
 COMPOSE_PROFILES=postgres
@@ -160,6 +160,8 @@ tokiwa.example.internal {
 通过 API 令牌认证，因此请将这些路径排除在外，或者让传感器经由内部网络直接访问 :8788。
 
 ## 备份与恢复
+
+SQLite 部署下，`tokiwa backup create --out DIR` 一条命令即可取得数据库（通过在线备份 API 得到一致的副本）、`secret.key`、`deception.key`、（若有）`gate-policy-signing.key` 和清单（版本、SHA-256），并检查 `integrity_check` 与用户数。用 `tokiwa backup verify DIR` 验证，用 `tokiwa backup restore DIR` 恢复（**须先停止服务器**。有用户的 DB 不加 `--force` 不会被覆盖，即使覆盖，原文件也会保留为 `*.before-restore-*`）。详见 [CLI](CLI-zh) 的“tokiwa backup”和 `docs/deploy.md` §7。**该备份中包含明文的 JWT 签名密钥、欺骗（Deception）的密钥环以及密码和令牌的哈希。** 文件权限为 600、目录为 700，但 TOKIWA 不会加密，因此把备份移出主机之前请先加密。PostgreSQL 部署下不备份 DB（除非加 `--keys-only`，否则拒绝），请使用 `pg_dump`。以下是手动完成同样操作的步骤。
 
 需要保存的是 **数据库** 和 **签名密钥 `secret.key`** 这两样（都位于 `/data`）。丢失 `secret.key` 会导致
 已登录的会话失效（API 令牌是数据库中的哈希值，因此不受影响）。

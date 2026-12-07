@@ -92,6 +92,19 @@ Only alerts at or above `triage.min_severity_for_llm` (default medium) are sent 
   (e.g. `{"llama3.1:8b": {"input": 0, "output": 0}}`) or set `llm.daily_budget_usd: 0` (no budget). Otherwise the estimated cost
   reaches the daily budget and TOKIWA switches to rule-based decisions.
 
+### Missing audit records and budget (`llm.audit_*`)
+
+The daily budget is judged by the total cost of `llm_calls` over the last 24 hours. If writing the audit row of a call fails (for example `database is locked` on SQLite), that cost did not enter the budget and the record was missing. Now the rows that could not be written go into a **bounded in-memory buffer** and are retried in the background with **exponential backoff**. The budget check uses "the total in the DB + what is not yet in the DB (in the buffer, or the cost of rows that were given up on)", so the cost counts toward the budget even when writes fail (**a change in default behavior**: if write failures persist, you reach the budget earlier than before). When the DB cannot be read, the check uses the amount this process spent itself.
+
+| Setting | Default | Description |
+|---|---|---|
+| `llm.audit_buffer_max` | 500 | Number of rows in the buffer. One row is up to about 200 KB (the prompt and response bodies). When exceeded, the oldest row is given up on (and counted) |
+| `llm.audit_retry_attempts` | 10 | Number of retries per row. When used up, it is given up on (its cost stays counted toward the budget for 24 hours) |
+| `llm.audit_retry_base_seconds` | 2.0 | Seconds until the first retry. Doubles after that (up to 5 minutes) |
+
+- Rows that were given up on disappear from the audit record (only their cost stays in this process's memory for 24 hours). The buffer lives only in the process's memory, so a restart loses what had accumulated (one write attempt is made at shutdown). The counts (pending, given up, recovered) and the budget state can be fetched in one call from `LLMGateway.budget_status()` (for notifications).
+- **The fundamental fix is to switch to PostgreSQL** (see "Switching to PostgreSQL" in [Installation & operations](Installation-en)).
+
 ## Designed for safety
 
 Logs passed to the LLM are data whose content an attacker can write freely. TOKIWA handles them as follows.

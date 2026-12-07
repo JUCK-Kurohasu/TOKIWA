@@ -26,6 +26,7 @@ uv run tokiwa token create agent-web01            # default scope: ingest only
 | `ingest` | Sending events (`POST /api/v1/ingest/events`) |
 | `gate` | Pulling the Gate policy (`GET /api/v1/gate/policy`) |
 | `read` | Reserved (in v0.1, no API uses this scope yet) |
+| `metrics` | Only `GET /api/v1/metrics` (self-monitoring metrics in Prometheus format). Created by an administrator and used only for monitoring (keep it separate from sensor tokens) |
 
 - The token (`tkw_...`) is shown **only once, when it is created**. Only its hash is stored in the DB.
 - You can also create and revoke tokens in the Web UI under **Settings → API tokens** (admins only).
@@ -182,7 +183,7 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
 
 | Source | Option | Details |
 |---|---|---|
-| Host | `--host-sensor` (on by default), `--connections` (on by default), `--interval` | List of listening ports and changes to it, new TCP connections |
+| Host | `--host-sensor` (on by default), `--connections` (on by default), `--interval` | List of listening ports and changes to it, new established TCP connections, a count summary of half-open (SYN_RECV) connections |
 | nginx | `--nginx <path>` (repeatable) | Access logs in JSON format (the format is in `lab/nginx/tokiwa-json.conf` in the repository) |
 | Caddy | `--caddy <path>` | JSON access logs |
 | Suricata | `--suricata <path>` | `eve.json` |
@@ -216,6 +217,17 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   established, outbound and process-owned connections are sent first and the rest are carried over to the next cycle (not dropped).
   The overflow shows in the port snapshot label `connections_truncated` and the detection `sensor.connections_truncated`
   (medium) - a counter to hiding a C2 connection among masses of dummy connections.
+- **Half-open connections (SYN_RECV) are a count summary**: half-open connections are not made into one event each; they are combined into one
+  `CONNECTION` event (`dataset: host.connections`, `network.state: SYN_RECV`) per cycle and per local port. The labels are the number that newly
+  appeared `syn_recv_new`, the total of half-open connections on that port `syn_recv_total`, the number of distinct sources `syn_recv_sources`,
+  and example sources `syn_recv_sample` (up to 8, most frequent first); `connection_summary=syn_recv` marks them. **`source` is empty** (the source of
+  a half-open connection can be spoofed, so these are not used for correlation or proposals). A SYN flood no longer uses up the limit above or
+  sends masses of events, but the sources of the flood are not recorded one by one (only the count and examples). Port-scan detection (`net.port_scan`)
+  counts each "example source" in the summary as a touch on one port. If the half-open sources on that port in the same cycle outnumber the examples,
+  scanners among them are not counted.
+  **Change in default behavior**: half-open connections used to be one `CONNECTION` event each. Also, a bug where a connection first seen half-open was not
+  reported once it became established is fixed by tracking half-open and established connections separately.
+
 - **nginx log format**: use `log_format ... escape=json` (`lab/nginx/tokiwa-json.conf`). Without `escape=json`, `"` is written
   as `\x22`, which is not valid JSON. The agent decodes such lines but warns.
 - **Log timestamps**: timestamps with an offset (ISO 8601 `+09:00` / `Z`, `$time_local`, ...) are safest. Timestamps without
@@ -225,10 +237,52 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   first time at once and then at most every `agent.health_report_seconds` (default 300 s), the agent logs a warning and sends
   an `agent.health` event. Unreadable lines raise the detection `sensor.log_parse_failures`. `agent.health` is accepted even
   from tokens bound to datasets.
+- **Unread amount at startup**: at every restart, one `agent.health` (`health.type=startup`) per log source reports "the number of bytes not read since the
+  last stop" (`health.unread_bytes`). If the log was rotated or rewritten while the agent was stopped, it adds an estimate of the bytes that can no longer
+  be read (`health.missed_bytes`; a lower bound, computed from the saved read position and the file size. If the rotated file remains in the same directory
+  under a name like `access.log.1`, it is found and reported, but the agent does not read it), and when it is 1 byte or more, the detection
+  `sensor.log_gap_at_start` (medium) is raised. When it cannot be estimated (a position file in the old format, or no rotated file), `health.missed_known=false`
+  and only a warning log is written. On a first start with `log_start_at: end`, the amount of existing data that was skipped is `health.skipped_bytes`.
+- **Heartbeat and silence detection**: when `agent.heartbeat_seconds` (default 60 seconds) pass with nothing to send, the agent sends a body-less `POST /api/v1/ingest/heartbeat` (if the host sensor or log statistics are running, that is the sign of life, so it is not sent). The server keeps the last-use time of `ingest` / `gate` tokens in the DB and turns a sensor that has been silent for more than `selfmon.silence_minutes` (default 15 minutes) into the alert `system.sensor_silent` (no source IP). If several sensors share a token they cannot be told apart, so give each sensor its own token. For a sensor you stopped on purpose, put it in `selfmon.silence_exclude` or revoke its token. For the Gate, fetching the policy is the sign of life, and a lapse is reported as before by `sensor.gate_silent` ([Deployment and operations guide](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) §14).
+- **Statistics and lag per log source**: every `agent.log_stats_seconds` (default 60 seconds), the number of lines per source, parser exceptions, unreadable lines,
+  bytes missed (cumulative) and the lag (file size − read position) arrive as `agent.health` (`health.type=stats`).
+  When the lag reaches `agent.log_lag_alert_bytes` (default 64 MiB) or more, the detection `sensor.log_lag` (medium) is raised (so you notice both a trick of delaying
+  detection with masses of logs and a stuck agent). While unread data remains, it keeps reading without waiting for the interval (`agent.log_catchup_max_polls`; it waits
+  while sending is backed up). The latest statistics can be read on the server with `tokiwa.sensors.log_source_stats.latest_log_source_stats()` (exposing them through
+  the sensor status API is separate).
+- **Rewriting of logs (copytruncate)**: a rewrite that grew past the read position is also found by a change in the hash of the first 4 KiB of the file, and the file is read again
+  from the start (previously only when the size dropped below the read position). The hash is also used for the check after a restart.
+- **Events that cannot be sent**: if the server attaches `Retry-After` to a 429 / 503, the agent waits that long (capped by `agent.retry_after_max_seconds`) and resends. If the same batch fails with a 5xx
+  (other than 502/503/504) for `agent.poison_after_failures` cycles in a row, the batch is split in two to look for the one event responsible. Only when the rest is accepted, that
+  one event gets a 5xx again on its own, and a confirming resend also succeeds is the event **discarded** (it is not discarded on a server outage, a connection error or overload). A discard is
+  visible in `agent.health` (`health.type=poison`; only the ID, type, dataset and size, never the contents) and in the detection `sensor.agent_events_dropped` (medium).
+
 - **Direction of Suricata alerts**: the `src_ip` of an EVE alert follows the matching packet. For response-direction alerts
   (`direction: to_client`, e.g. ATTACK_RESPONSE), the side that opened the connection becomes the attacker (source). A rule
   `target` takes precedence, and when ET `metadata.attack_target` is `Client_Endpoint` nothing is swapped. The decision is in
   the labels `suricata.direction` / `suricata.attribution` / `suricata.swapped`; the original direction stays in `raw`.
+- **Attacker and victim sides of IDS alerts**: alerts of the detection `net.ids_alert` carry separate entities `attacker_ip` (attacker side) and `victim_ip`
+  (victim side) (the former `source_ip` / `dest_ip` / `dest_port` remain too). For Suricata this is the result of the direction decision above.
+  Zeek notices get them only when `src` is known to be the attacker side (`Scan::*`, `SSH::Password_Guessing`, `FTP::Bruteforcing`,
+  `HTTP::SQL_Injection_Attacker`). For `Software::`, `CaptureLoss::`, `SSL::Invalid_Server_Cert`, `Weird::` and unknown notices, `src` can be one of your own hosts or a client,
+  so **neither is set** (no `attacker_ip` means there is no target for a response).
+
+## Sensor clock skew
+
+On every receipt, the server measures "event time − receive time" per sensor and dataset, and takes the maximum over the last `detection.sensor_clock_window_seconds` (default 600 seconds) as the skew estimate.
+`GET /api/v1/sensors/status` (login required; the UI comes later) returns, per sensor, the value, the state, since when it has been over the limit, and
+the number of events whose time was replaced on receipt.
+
+- A **positive value** (ahead) is a certain lower bound: the clock is ahead by **at least** that much (the clock skew minus the delivery delay).
+  A time beyond `detection.max_future_skew_seconds` (default 120 seconds) is replaced with the receive time and gets the tag `clock_skew`.
+- A **negative value** (behind) means either the clock is behind or delivery is delayed, and the server cannot tell which (catching up after an agent stop, reading a log from the start,
+  and records stamped with the start time of a connection, like Zeek `conn` / Suricata `flow`, all look the same). It uses the lag of the newest event in the window, so
+  one new event makes this value smaller.
+- The estimate is an **in-memory value, per worker, and empty after a restart** (only since `observing_since`). Unless the token is bound, `sensor_id` is chosen by the sender, so the number tracked has a cap.
+- Because it is tracked per dataset, one misconfigured log (for example a JST log with no offset read as UTC) is visible instead of being cancelled out by other datasets. When the skew is an exact whole number of hours, suspect the **time zone setting** (`agent.log_timezone`) before a faulty clock.
+- When the skew stays above `max_future_skew_seconds` for more than `detection.sensor_clock_alert_after_seconds` (default 300 seconds), the detection `sensor.clock_skew` is
+  raised (ahead = medium, confidence 0.8; behind = low, confidence 0.3; set `sensor_clock_alert_behind: false` to stop the behind direction). It carries no source IP, so
+  no response is proposed. For the settings, see `detection` in the [Configuration reference](Configuration-en).
 
 ## Ingest API (direct sending and LLM app integration)
 

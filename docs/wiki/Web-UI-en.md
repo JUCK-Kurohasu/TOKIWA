@@ -76,8 +76,17 @@ Units of behavior (sessions) grouped by **source + client fingerprint**. From be
 
 ### Hosts
 
-Host information sent by TOKIWA Agent. Tabs: **Ports** (list of listeners) and **Baselines** (allowlist).
+Host information sent by TOKIWA Agent. Tabs: **Ports** (list of listeners), **Baselines** (allowlist) and **Sensors**.
 Listeners that are not in the baseline are detected as "deviations".
+
+The **Sensors** tab (`GET /api/v1/sensors/status`) shows the state of each sensor.
+
+- **Clock skew**: per sensor and dataset, the difference between the event time and the time the server received it. "Ahead" is a certain lower bound: the clock is ahead by at least that value.
+  "Behind" **cannot be told apart as a slow clock or a delivery delay** (replay after an agent stop, a log read from the start, and logs written when a connection ends, such as Zeek conn / Suricata flow, give the same value).
+  "Unknown" means there was no event during the measurement window; it does not mean normal. This state is in the server's (worker's) memory and is emptied by a restart
+  (the time in "measured from events received since …" on the screen is where it starts). "Alerting" marks a state in which the threshold has been exceeded for at least the configured time.
+- **Log sources**: for each log the agent tails, the lag (unread bytes), the number of lines, parser errors, dropped bytes and the unread amount at startup. Dropped bytes are a **lower bound** (the real number may be higher);
+  when the loss at startup is "unknown", the agent could not determine it. The report time is the agent's clock, and when reports stop for a while (3 times the report interval, at least 3 minutes) it is shown as "stale".
 
 ## Investigate
 
@@ -115,7 +124,13 @@ Search the raw ingested events. You can filter by type, dataset, source IP, host
 When a path, User-Agent, header or body contains **invisible characters or characters that reorder the display**
 (the bidirectional control U+202E, the zero-width U+200B, …), each one is shown as `⟨U+202E⟩` in a warning colour and the row or event
 gets a "Contains invisible / bidi control characters" badge (this defeats tricks such as showing `invoice⟨U+202E⟩fdp.exe` as `invoiceexe.pdf`).
-The raw (JSON) view shows them as `\u202E`. Only the display changes; searches and filters use the original string. This applies to the event list,
+The raw (JSON) view shows them as `\u202E`. Only the display changes; searches and filters use the original string.
+
+Events that arrived while free space on the storage was low (tag `storage_degraded`) show "Stored without its body because storage was nearly full"
+(the raw record, request body, headers and LLM prompt are not stored; detection ran on the complete event before it was stored).
+Half-open connections (SYN_RECV) from the host sensor arrive not as individual connections but as a **summary** event per port. The screen also shows it as a "SYN_RECV summary",
+with the number of new ones, the total of half-open connections on that port, the number of distinct sources and example sources (up to 8; not all of them), and the source (source) is empty
+(the source of a half-open connection can be spoofed). This applies to the event list,
 event details, alert evidence, session details, and Copilot answers and tool results.
 
 ## Intelligence
@@ -136,6 +151,10 @@ IDs and dates. The badge states the vulnerability's state; it does not prove why
 Register the hosts you need to protect and the software running on them (product name, version, CPE). Registered assets are used for matching
 against vulnerability information and for prioritizing incidents (whether a KEV entry applies).
 
+Turning on **Protect from blocking** in the edit screen (off by default; `analyst` or higher) rejects blocks that overlap this asset's IP addresses at each stage: proposal, execution and Gate delivery.
+Blocks that are already active are reverted (within 30 seconds). The switch goes through a confirmation dialog and takes effect separately from saving the form (it is recorded in the audit log).
+Because there are cases where you want to block a compromised server of your own, attach it only to the assets that need it. Assets with it on show "Protected from blocking" in the list.
+
 ### Rules
 
 - **Detectors**: enable / disable the built-in detectors (web attack signatures, AI behavior, deception, ports, and so on)
@@ -151,6 +170,16 @@ against vulnerability information and for prioritizing incidents (whether a KEV 
 
 A list of response actions proposed by the LLM, rules, and users. Tabs: **Awaiting approval** / **Active** / **History** / **Suppressions** (targets marked "do not re-propose" on reject or revert; lift them here).
 Users with `analyst` or higher can approve, reject, and revert. For details, see [Response (approval workflow)](Response-en).
+
+Information shown before approval (in the approval dialog and on the cards awaiting approval; for details, see "Information shown before approval" in [Response](Response-en)):
+
+- **Step extension of the TTL**: if there was an earlier block on the same target, it shows "TTL extended to X because this is the N-th block". Auto-approved proposals are not extended, and this is shown too.
+- **Impact estimate**: the number of other sessions, the number of other User-Agents and the number of users who logged in successfully ("unknown" if there are no authentication events; it does not mean 0 users). When a threshold is exceeded, it shows that the proposal is not eligible for auto-approval (this is a possible shared address, not a certainty). When the aggregation cap is reached, the figure is a lower bound.
+- **Derived from X-Forwarded-For**: it warns when the evidence's source was decided from X-Forwarded-For. The header can be spoofed.
+- **A path that does not go through the Gate**: when the target also appears in a dataset that does not go through the Gate, it shows "this path does not go through the Gate, so it is not blocked" (an aggregate at the time of the proposal).
+- **History of expiry extensions**: the history of extensions of an active action's expiry by `response.extend_on_evidence` (off by default) (inside the fold-out of the card on the Active / History tabs).
+
+Opening the link from a notification or from "Unreached notifications" under **Settings → Notifications** (`/response?action=<ID>`) shows that action at the top of the screen.
 
 The approval dialog shows **which API token and sensor delivered the evidence** of the alert behind the action (for an action linked only to an
 incident, up to 5 of its alerts), from the events' `ingest.token` / `ingest.token_id` labels. A sensor_id replaced by the token's binding
@@ -176,7 +205,18 @@ For details, see [LLM setup & cost](LLM-en).
 ### Settings (admins only)
 
 **Users**, **API tokens** (for sensors; shown only once when created), **Notifications** (Webhook / Slack / Discord / email),
-**System** (status of the version, environment, DB, and LLM provider; detectors; config hash; list of background jobs and manual runs).
+**System** (status of the version, environment, DB, and LLM provider; detectors; config hash; readiness; data retention; list of background jobs and manual runs).
 The config hash is a short hash of the static configuration (environment, config file, defaults): servers with the same hash
 run with the same settings (secrets count only as set / unset, their values are not included; the startup log shows the same
 value as `config_hash=`; #206).
+
+**Unreached notifications** (admins only), under **Notifications**, is a per-channel record of approval requests and the like that did not arrive (by default "retrying + given up").
+It shows the channel, the notification, the state, the number of tries, the next try and the last error, and those tied to an action link to the Response screen. "Given up" means it did not reach that channel.
+The defaults of resending and of grouping approval requests of the same campaign (`notify.outbox_*` / `notify.proposal_group_seconds`) are in the fold-out of the same card
+(the current values are decided by the server settings and cannot be changed from the screen).
+
+**Readiness** (`GET /api/v1/health/ready`) on the **System** tab shows whether the server can accept telemetry right now, as the list of checks returned
+(the names of the checks are not fixed. Each call makes one small write to the DB, and the screen refreshes every 60 seconds). **Data retention**
+(`GET /api/v1/retention/status`) shows whether the periodic deletion is enabled, the free space (the pressure and degraded states), the last run, and the retention days (0 means unlimited).
+The **Estimate of what would be removed** button counts how many rows would be deleted if the deletion ran now (it deletes nothing, and on a large DB it can take up to about 60 seconds, so it runs only when you press it).
+When the free space shows "not measured", outside SQLite `retention.max_db_mb` or `retention.disk_path` is not set.

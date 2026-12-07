@@ -26,6 +26,7 @@ uv run tokiwa token create agent-web01            # 默认作用域：仅 ingest
 | `ingest` | 发送事件（`POST /api/v1/ingest/events`） |
 | `gate` | 获取 Gate 策略（`GET /api/v1/gate/policy`） |
 | `read` | 预留（v0.1 中尚无可使用此作用域的 API） |
+| `metrics` | 仅限 `GET /api/v1/metrics`（Prometheus 格式的自监控指标）。由管理员创建，仅用于监控（与传感器的令牌分开） |
 
 - 令牌（`tkw_...`）**仅在创建时显示一次**。数据库中只保存其哈希值。
 - 也可以在 Web UI 的 **Settings → API tokens**（设置 → API 令牌，仅限管理员）中创建和吊销。
@@ -175,7 +176,7 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
 
 | 采集对象 | 选项 | 内容 |
 |---|---|---|
-| 主机 | `--host-sensor`（默认 ON）、`--connections`（默认 ON）、`--interval` | 监听端口列表及其变化、新的 TCP 连接 |
+| 主机 | `--host-sensor`（默认 ON）、`--connections`（默认 ON）、`--interval` | 监听端口列表及其变化、新建立的 TCP 连接、半开（SYN_RECV）连接的数量汇总 |
 | nginx | `--nginx <path>`（可多次指定） | JSON 格式的访问日志（格式见仓库中的 `lab/nginx/tokiwa-json.conf`） |
 | Caddy | `--caddy <path>` | JSON 访问日志 |
 | Suricata | `--suricata <path>` | `eve.json` |
@@ -202,6 +203,14 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
 - **新连接上限**：一个周期内的新连接超过 `agent.max_connections_per_cycle`（默认 1000）时，优先发送已建立、出站、进程可知的连接，
   其余不丢弃而是顺延到下一个周期。超出情况可通过端口快照的标签 `connections_truncated` 和检测 `sensor.connections_truncated`（中）
   得知（用于对抗用大量伪连接掩盖 C2 的手法）。
+- **半开连接（SYN_RECV）为数量汇总**：半开连接不会逐条生成事件，而是按周期、按本地端口汇总为 1 个 `CONNECTION` 事件（`dataset: host.connections`、`network.state: SYN_RECV`）。
+  标签包括新出现的数量 `syn_recv_new`、该端口半开连接的总数 `syn_recv_total`、不同来源的数量 `syn_recv_sources`、来源示例 `syn_recv_sample`
+  （按数量从多到少，最多 8 个），标志是 `connection_summary=syn_recv`。**`source` 为空**（半开连接的来源可以伪造，因此不用于关联和提议）。
+  这样 SYN 洪水不会再用尽上面的上限，也不会发送大量事件，但不会逐条记录洪水的来源（只有数量和示例）。端口扫描检测（`net.port_scan`）
+  会把汇总中的“来源示例”算作对 1 个端口的触碰。如果同一周期内该端口的半开来源多于示例，其中的扫描者不会被计入。
+  **默认行为的变更**：以前半开连接也是逐条的 `CONNECTION` 事件。另外，曾在半开时见到的连接建立之后没有被报告的缺陷，
+  已通过分别跟踪半开和已建立的连接修复。
+
 - **nginx 日志格式**：请使用 `log_format ... escape=json`（`lab/nginx/tokiwa-json.conf`）。没有 `escape=json` 时，`"` 会被写成
   `\x22`，不是合法的 JSON。代理会解码后摄取，但会发出警告。
 - **日志时间**：带偏移的时间（ISO 8601 的 `+09:00` / `Z`、`$time_local` 等）最可靠。不带偏移的时间（自定义格式、Caddy 的 `wall` 等）
@@ -210,9 +219,47 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
 - **无法读取的行**：无法作为 JSON 读取的行和无法解释的时间会被计数，第一次立即、此后最短每 `agent.health_report_seconds`
   （默认 300 秒）输出警告日志并发送 `agent.health` 事件。存在无法读取的行时会产生检测 `sensor.log_parse_failures`。
   即使令牌限定了 dataset，也会接受 `agent.health`。
+- **启动时的未读量**：每次重启时，每个日志源会有 1 条 `agent.health`（`health.type=startup`）报告“自上次停止以来未读的字节数”（`health.unread_bytes`）。
+  如果在停止期间日志被轮转或被改写，会附上已无法再读取的字节数的估计值（`health.missed_bytes`。这是下限值，由保存的读取位置和文件大小得出。
+  如果轮转后的文件以 `access.log.1` 这样的名称留在同一目录中，会被找到并报告，但代理不会读取它），
+  达到 1 字节以上时会产生检测 `sensor.log_gap_at_start`（中）。无法估计时（旧格式的位置文件、没有轮转后的文件）为 `health.missed_known=false`，
+  只输出警告日志。首次启动且 `log_start_at: end` 时，被跳过的已有数据量为 `health.skipped_bytes`。
+- **心跳与沉默检测**：在没有任何要发送的内容的情况下经过 `agent.heartbeat_seconds`（默认 60 秒），代理会发送不带正文的 `POST /api/v1/ingest/heartbeat`（如果主机传感器或日志统计在运行，它们就是存活的标志，因此不发送）。服务器在 DB 中保存 `ingest` / `gate` 令牌的最后使用时间，把沉默超过 `selfmon.silence_minutes`（默认 15 分钟）的传感器作为告警 `system.sensor_silent`（无来源 IP）。多个传感器共用一个令牌时无法区分，请为每个传感器分别使用令牌。有意停止的传感器请加入 `selfmon.silence_exclude` 或吊销其令牌。Gate 以获取策略作为存活的标志，中断仍由 `sensor.gate_silent` 报告（[部署与运维指南](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) §14）。
+- **每个日志源的统计与滞后**：每隔 `agent.log_stats_seconds`（默认 60 秒），各源的行数、解析器异常、无法读取的行、
+  漏读的字节数（累计）和滞后（文件大小 − 读取位置）会通过 `agent.health`（`health.type=stats`）送达。
+  滞后达到 `agent.log_lag_alert_bytes`（默认 64 MiB）以上时会产生检测 `sensor.log_lag`（中）（可以发现用大量日志拖慢检测的手法，以及卡住的代理）。
+  只要还有未读的内容，就不等待间隔而继续读取（`agent.log_catchup_max_polls`，发送堵塞期间会等待）。最新的统计可在服务器上通过
+  `tokiwa.sensors.log_source_stats.latest_log_source_stats()` 读取（通过传感器状态 API 公开是另外的事项）。
+- **日志的改写（copytruncate）**：超过读取位置继续增长的改写，也会通过文件开头 4 KiB 的哈希变化发现，并从头重新读取（以前只在大小低于读取位置时才处理）。
+  哈希也用于重启后的确认。
+- **无法发送的事件**：如果服务器在 429 / 503 上附带 `Retry-After`，代理会等待该时间（上限为 `agent.retry_after_max_seconds`）后重发。同一批次连续 `agent.poison_after_failures` 个周期因 5xx（502/503/504 除外）失败时，
+  会把批次一分为二来查找出问题的那 1 条。只有在其余部分被接受、该 1 条单独发送时再次得到 5xx，并且确认性的重发成功时，才会**丢弃**该事件
+  （服务器停机、连接错误、过载时不会丢弃）。丢弃可通过 `agent.health`（`health.type=poison`，仅含 ID、类型、dataset 和大小，不发送内容）和检测 `sensor.agent_events_dropped`（中）得知。
+
 - **Suricata 告警的方向**：EVE 告警的 `src_ip` 是所匹配数据包的方向。对于响应方向（`direction: to_client`，例如 ATTACK_RESPONSE）的告警，
   把发起连接的一方作为攻击者（来源）。规则有 `target` 时优先使用；ET 的 `metadata.attack_target` 为 `Client_Endpoint` 时不交换。
   判断结果保留在标签 `suricata.direction` / `suricata.attribution` / `suricata.swapped` 中，原始方向保留在 `raw` 中。
+- **IDS 告警的攻击方与受害方**：检测 `net.ids_alert` 的告警分别带有实体 `attacker_ip`（攻击方）和 `victim_ip`
+  （受害方）（原有的 `source_ip` / `dest_ip` / `dest_port` 也保留）。对 Suricata 来说，这是采用上述方向判断的结果。
+  Zeek 的 notice 只在已知 `src` 是攻击方时才附带（`Scan::*`、`SSH::Password_Guessing`、`FTP::Bruteforcing`、
+  `HTTP::SQL_Injection_Attacker`）。`Software::`、`CaptureLoss::`、`SSL::Invalid_Server_Cert`、`Weird::` 以及未知的 notice，
+  其 `src` 可能是自家主机或客户端，因此 **两者都不附带**（没有 `attacker_ip` 就意味着没有处置的目标）。
+
+## 传感器的时钟偏差
+
+服务器每次接收时，按传感器和 dataset 测量“事件时间 − 接收时间”，并把最近 `detection.sensor_clock_window_seconds`（默认 600 秒）内的最大值作为偏差的估计值。
+`GET /api/v1/sensors/status`（需要登录。UI 之后提供）会返回每个传感器的值、状态、从何时起超出限度，以及
+接收时替换了时间的事件数。
+
+- **正值**（超前）是确定的下限：时钟至少超前该值（时钟偏差减去传输延迟）。
+  超过 `detection.max_future_skew_seconds`（默认 120 秒）的时间会被替换为接收时间，并附上标签 `clock_skew`。
+- **负值**（落后）表示时钟落后或传输延迟二者之一，服务器无法区分（代理停止之后追赶延迟、从头读取日志，以及像 Zeek 的 `conn` / Suricata 的 `flow` 那样带有连接开始时间的记录，看起来都一样）。
+  它使用窗口内最新事件的延迟，所以只要有 1 个新事件到达，该值就会变小。
+- 估计值是**内存中的值，按 worker 分别持有，重启后清空**（仅从 `observing_since` 起）。除非绑定了令牌，否则 `sensor_id` 由发送方决定，因此跟踪的数量有上限。
+- 因为按 dataset 跟踪，所以某一个配置错误的日志（例如把没有偏移的 JST 日志当作 UTC 读取）不会被其他 dataset 抵消而能被看到。偏差恰好是整数小时时，请先怀疑 **时区设置**（`agent.log_timezone`），而不是时钟故障。
+- 偏差超过 `max_future_skew_seconds` 的状态持续超过 `detection.sensor_clock_alert_after_seconds`（默认 300 秒）时，会产生检测 `sensor.clock_skew`
+  （超前 = 中、置信度 0.8；落后 = 低、置信度 0.3。可用 `sensor_clock_alert_behind: false` 关闭落后方向）。它不带来源 IP，因此
+  不会提议处置。设置请参阅 [配置参考](Configuration-zh) 的 `detection`。
 
 ## 摄取 API（直接发送、LLM 应用集成）
 

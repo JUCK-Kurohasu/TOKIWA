@@ -10,7 +10,7 @@ It is based on the v0.1.0 code and default settings. Anything that could not be 
 >   **names, phone numbers, addresses, dates of birth, login IDs and the like are not**.
 > - Once an LLM API key is configured, alerts and incidents of `medium` or higher are **sent automatically to the external LLM
 >   provider**, together with excerpts of their evidence events.
-> - **Automatic deletion is not implemented**. Stored data remains until someone deletes it by hand.
+> - **Automatic deletion is enabled by default** (events 30 days, LLM bodies 7 days, and so on; the audit log is not deleted. Beware of the first deletion right after an update).
 > - Every role, including `viewer`, can read raw events, request bodies included.
 >
 > Legal decisions about handling personal data are up to the organization that deploys TOKIWA. This page collects the facts to inform those decisions.
@@ -152,9 +152,13 @@ export TOKIWA_COPILOT__ENABLED=false           # turn off the Copilot
 
 ## Retention
 
-- **Automatic deletion (a retention period or scheduled purge) is not implemented.** Events, alerts, incidents, LLM call
-  records and the like stay until someone deletes them ([#80](https://github.com/JUCK-Kurohasu/TOKIWA/issues/80),
-  [#171](https://github.com/JUCK-Kurohasu/TOKIWA/issues/171)).
+- **Automatic deletion is enabled by default** (`retention.*`, [Configuration reference](Configuration-en)). Default values (initial estimates; adjust them to your environment):
+  events 30 days, actor sessions 30 days, LLM call records 7 days for the bodies (input and response) and 90 days for the row itself, alerts and
+  closed incidents 180 days. **The audit log, the Deception trip history and the read access log are not deleted by default** (0 = unlimited).
+  Open incidents, proposed or active responses, and the events and alerts that are the evidence for Deception trips are not deleted even past their period.
+- **Right after an update, old data is deleted**: for the first 60 minutes after startup nothing is deleted, and the number of rows scheduled for deletion is logged. To check beforehand, run `tokiwa retention run --dry-run`.
+- When free disk space runs low, bodies are trimmed first with a shorter retention, and when it drops further, new events are stored without the raw body and headers (tag `storage_degraded`; [#171](https://github.com/JUCK-Kurohasu/TOKIWA/issues/171)).
+- Deleted data can remain for a while in backups, in free pages inside the SQLite file, and in PostgreSQL dead tuples (to return space to the OS, use `tokiwa retention vacuum` and the like).
 - Data for a given IP address, AI session or everything before a given time can be deleted with the CLI `tokiwa data purge` (see "Handling requests from data subjects" below).
 - The UI and API can delete only users, API tokens, rules, assets, deception assets, copilot conversations, port
   baselines and notification channels.
@@ -226,7 +230,7 @@ The following is a list of general points and is not exhaustive.
 - **Purpose of use**: Do you need to specify, notify or publish that data about users of the protected app (form input, IP addresses, etc.) is used for security monitoring?
 - **Minimal collection**: Is storing bodies (`gate.capture_body_bytes`) necessary? Are there unnecessary items in log formats or headers?
 - **Providing data to others**: Does sending to the LLM provider or notification services count as outsourcing, provision to a third party, or a transfer abroad? What are the recipients' retention periods and conditions for secondary use?
-- **Retention period**: How many days to keep data. Since there is no automatic deletion, decide the deletion procedure and who is responsible.
+- **Retention period**: How many days to keep data. Decide whether the default retention periods (`retention.*`) are enough, and how to handle what is not deleted by default, such as the audit log.
 - **Access rights**: Who gets `viewer` or higher. Manage access on the assumption that reads are not recorded.
 - **Security measures**: Permissions and encryption of the DB file and its backups. API keys entered in the UI are stored in the DB in plain text.
 - **Requests from data subjects**: Procedures and deadlines for requests for disclosure, correction, deletion, suspension of use, etc.
