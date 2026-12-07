@@ -6,8 +6,8 @@
  * results are merged, de-duplicated and re-filtered client-side so a backend that ignores the filter
  * still renders correctly.
  */
-import { useQueries } from "@tanstack/react-query";
-import { BellOff, History, Play, RefreshCw, ShieldCheck, ShieldPlus, Sparkles } from "lucide-react";
+import { useQueries, useQuery } from "@tanstack/react-query";
+import { BellOff, History, Link2, Play, RefreshCw, ShieldCheck, ShieldPlus, Sparkles, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { api } from "@/api/client";
@@ -117,6 +117,10 @@ const strings = {
     sharedAddressTitle:
       "response.shared_cidrs に含まれます（CGNAT・社内 NAT・プロキシ等）。多数の正規利用者に影響しうるため自動承認されません",
     activeOrder: "期限が近い順",
+    linked: "リンクされた対処",
+    linkedHint: "通知や他の画面からのリンクで開きました。",
+    linkedClose: "閉じる",
+    linkedLoading: "読み込み中…",
   },
   en: {
     title: "Response",
@@ -153,6 +157,10 @@ const strings = {
     sharedAddressTitle:
       "Inside response.shared_cidrs (carrier-grade NAT, corporate NAT, a proxy). May affect many legitimate users, so it is never auto-approved",
     activeOrder: "Soonest expiry first",
+    linked: "Linked action",
+    linkedHint: "Opened from a notification or another page.",
+    linkedClose: "Close",
+    linkedLoading: "Loading…",
   },
 };
 
@@ -165,6 +173,38 @@ function endedAt(a: ResponseAction): string | null {
 function resultError(a: ResponseAction): string | null {
   const e = a.result?.error ?? a.result?.message;
   return typeof e === "string" && e ? e : null;
+}
+
+/** `?action=<id>` (notification outbox, notifications): the target may not be on any paged list, so fetch it alone. */
+function LinkedAction({ id, onClose }: { id: string; onClose: () => void }) {
+  const L = useLocal(strings);
+  const q = useQuery({
+    queryKey: ["response", "action", id],
+    queryFn: () => api.get<ResponseAction>(`/response/actions/${encodeURIComponent(id)}`),
+    retry: false,
+  });
+  return (
+    <section className="space-y-2 rounded-lg border border-accent/40 bg-accent-soft/40 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="flex items-center gap-1.5 text-sm font-semibold">
+          <Link2 className="h-4 w-4 text-accent" aria-hidden />
+          {L.linked}
+          <span className="text-xs font-normal text-muted">{L.linkedHint}</span>
+        </h2>
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          <X className="h-3.5 w-3.5" aria-hidden />
+          {L.linkedClose}
+        </Button>
+      </div>
+      {q.error ? (
+        <ErrorState error={q.error} />
+      ) : q.data ? (
+        <ActionCard action={q.data} />
+      ) : (
+        <p className="text-xs text-muted">{L.linkedLoading}</p>
+      )}
+    </section>
+  );
 }
 
 export function ResponsePage() {
@@ -181,6 +221,16 @@ export function ResponsePage() {
         const n = new URLSearchParams(prev);
         if (v === "pending") n.delete("tab");
         else n.set("tab", v);
+        return n;
+      },
+      { replace: true },
+    );
+  const linkedId = sp.get("action");
+  const closeLinked = () =>
+    setSp(
+      (prev) => {
+        const n = new URLSearchParams(prev);
+        n.delete("action");
         return n;
       },
       { replace: true },
@@ -226,6 +276,8 @@ export function ResponsePage() {
       />
 
       <ApprovalNotice />
+
+      {linkedId && <LinkedAction id={linkedId} onClose={closeLinked} />}
 
       <div className="grid gap-3 sm:grid-cols-3">
         <KpiCard

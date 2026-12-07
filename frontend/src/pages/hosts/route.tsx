@@ -16,8 +16,9 @@ import type { AppRoute } from "@/routes";
 import { BaselineDialog, type BaselineDraft, EMPTY_DRAFT } from "./BaselineDialog";
 import { BaselinesPanel } from "./BaselinesPanel";
 import { PortsPanel } from "./PortsPanel";
+import { SensorsPanel } from "./SensorsPanel";
 
-type Tab = "ports" | "baselines";
+type Tab = "ports" | "baselines" | "sensors";
 
 function HostsPage() {
   const L = useLocal({
@@ -26,6 +27,7 @@ function HostsPage() {
       desc: "リスニングポートの監視とベースライン（許可リスト）管理。ベースライン外の待ち受けは逸脱として検知されます。",
       ports: "ポート",
       baselines: "ベースライン",
+      sensors: "センサー",
       created: "ベースラインを追加しました",
     },
     en: {
@@ -33,11 +35,12 @@ function HostsPage() {
       desc: "Listening-port monitoring and baseline (allow-list) management. Listeners outside the baseline are flagged.",
       ports: "Ports",
       baselines: "Baselines",
+      sensors: "Sensors",
       created: "Baseline added",
     },
   });
   const [f, setF] = useSearchState(["tab", "host"] as const);
-  const tab: Tab = f.tab === "baselines" ? "baselines" : "ports";
+  const tab: Tab = f.tab === "baselines" || f.tab === "sensors" ? f.tab : "ports";
   const canWrite = useHasRole("analyst");
   const { flash, node: flashNode } = useFlash();
   const [dialog, setDialog] = useState<BaselineDraft | null>(null);
@@ -55,11 +58,14 @@ function HostsPage() {
         tabs={[
           { value: "ports", label: L.ports },
           { value: "baselines", label: L.baselines },
+          { value: "sensors", label: L.sensors },
         ]}
         value={tab}
         onChange={(t) => setF({ tab: t === "ports" ? null : t }, false)}
       />
-      {tab === "ports" ? (
+      {tab === "sensors" ? (
+        <SensorsPanel />
+      ) : tab === "ports" ? (
         <PortsPanel
           host={f.host}
           onSelectHost={(h) => setF({ host: h })}

@@ -354,6 +354,11 @@ export interface Asset {
   owner: string | null;
   tags: string[];
   notes: string | null;
+  /**
+   * Audit #217: refuse response actions whose target overlaps this asset's `ips` (propose / execute / Gate policy);
+   * active blocks are reverted within ~30 s. Default false.
+   */
+  protected_from_block: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -575,4 +580,228 @@ export interface GateStatus {
   stale_after_seconds: number;
   gates: GateInstance[];
   actions: GateActionReflection[];
+}
+
+// ---------- response action insight (ResponseAction.result keys written by respond/service.py, insight.py) ----------
+// `ResponseAction.result` stays a loose record (old rows lack every key below, and it is DB JSON). These types
+// describe what the server writes today; read them through `readActionInsight()` (components/common/responseInsight.ts).
+
+/** result.flags */
+export type ActionFlag = "xff_derived" | "high_impact" | "non_gate_path";
+
+/** result.ttl_escalation (audit #129 b). Present for every network proposal with a TTL, also for the first block. */
+export interface TtlEscalation {
+  nth_block: number;
+  prior_blocks: number;
+  base_ttl_minutes: number;
+  lookback_days: number;
+  /** The TTL stored with the proposal is the escalated one. */
+  applied: boolean;
+  step_minutes?: number | null;
+  /** Only when applied. */
+  ttl_minutes?: number;
+  /** Why it was not applied. */
+  skipped?: "auto_approved" | "explicit_ttl" | "not_longer";
+}
+
+/** result.impact_estimate (audit #187 B). `login_users` is null when no sensor reports auth outcomes. */
+export interface ImpactEstimate {
+  window_hours: number;
+  sessions: number;
+  other_sessions: number;
+  user_agents: number;
+  other_user_agents: number;
+  login_users: number | null;
+  auth_events: number;
+  limits: { sessions: number; user_agents: number; login_users: number };
+  /** Limits that are exceeded: "sessions" | "user_agents" | "login_users". */
+  exceeded: string[];
+  /** The scan hit its row limit: the counts are lower bounds. */
+  truncated: boolean;
+}
+
+/** result.xff (audit #186 B): evidence whose source address was taken from X-Forwarded-For. */
+export interface XffSummary {
+  events: number;
+  of_events: number;
+  peer_ips: string[];
+}
+
+/** result.gate_coverage (audit #202): datasets the target was seen on in the window. */
+export interface GateCoverage {
+  window_hours: number;
+  datasets: Record<string, number>;
+  non_gate_datasets: string[];
+  covered_by_gate: boolean;
+}
+
+/** result.extensions[] (audit #129 a, opt-in `response.extend_on_evidence`). */
+export interface ActionExtension {
+  at: string;
+  ref: string;
+  from: string;
+  to: string;
+}
+
+// ---------- notification outbox (schemas/notify_outbox.py, GET /notify/outbox; admin) ----------
+export type OutboxStatus = "pending" | "sent" | "failed" | "cancelled";
+export type OutboxFilter = "unreached" | "pending" | "failed" | "sent" | "cancelled" | "all";
+
+export interface OutboxItem {
+  id: string;
+  created_at: string;
+  updated_at: string;
+  status: OutboxStatus;
+  channel_id: string;
+  channel_kind: string;
+  channel_name: string;
+  /** `scheme://host:port` only (no path, header or password). */
+  destination: string;
+  notification_kind: string;
+  severity: string;
+  title: string;
+  action_id: string | null;
+  attempts: number;
+  next_attempt_at: string | null;
+  last_attempt_at: string | null;
+  /** Retrying stops here (created_at + notify.outbox_give_up_hours). */
+  expires_at: string | null;
+  sent_at: string | null;
+  last_error: string | null;
+}
+
+// ---------- sensors (schemas/sensors.py, schemas/log_sources.py, GET /sensors/status) ----------
+export type ClockState = "ok" | "ahead" | "behind" | "unknown";
+
+export interface DatasetClockStatus {
+  dataset: string;
+  /** > 0: the clock is ahead by at least that much (certain). < 0: the clock is behind OR delivery is late. */
+  offset_seconds: number;
+  state: "ok" | "ahead" | "behind";
+  /** First beyond the threshold (server clock); null when ok. */
+  since: string | null;
+  alerting: boolean;
+  events: number;
+  clamped_events: number;
+  last_clamped_at: string | null;
+  last_clamped_lead_seconds: number | null;
+}
+
+/** What the agent found unread when it (re)started. */
+export interface LogSourceStartup {
+  reported_at: string;
+  /** new | same | rotated | truncated | missing */
+  state: string;
+  unread_bytes: number;
+  skipped_bytes: number;
+  /** null = could not be told; otherwise a lower bound of bytes that were lost. */
+  missed_bytes: number | null;
+  rotated_path: string | null;
+  rotated_unread_bytes: number | null;
+}
+
+export interface LogSourceStats {
+  sensor_id: string | null;
+  host: string | null;
+  /** "<parser>:<path>" */
+  source: string;
+  parser: string;
+  /** When the agent created its newest stats event. */
+  reported_at: string;
+  window_seconds: number;
+  lines: number;
+  lines_window: number;
+  errors: number;
+  unparsed: number;
+  bad_time: number;
+  /** Lost to copytruncate before they were read (a lower bound). */
+  dropped_bytes: number;
+  lag_bytes: number;
+  size_bytes: number;
+  rotations: number;
+  truncations: number;
+  startup: LogSourceStartup | null;
+}
+
+export interface SensorStatus {
+  sensor_id: string;
+  last_seen: string;
+  /** "unknown" = no event inside the clock window (not "ok"). */
+  clock_state: ClockState;
+  clock_offset_seconds: number | null;
+  clock_alerting: boolean;
+  datasets: DatasetClockStatus[];
+  log_sources: LogSourceStats[];
+}
+
+export interface SensorStatusResponse {
+  generated_at: string;
+  /** The clock state is in memory, per worker: it covers events received since this time. */
+  observing_since: string;
+  threshold_seconds: number;
+  window_seconds: number;
+  alert_after_seconds: number;
+  log_sources_window_seconds: number;
+  sensors: SensorStatus[];
+}
+
+// ---------- readiness / retention (api/routes/readiness.py; the backend has no response_model: plain dicts) ----------
+/** One entry of /health/ready `checks`. Names are not fixed (other modules add checks): render them generically. */
+export type ReadyCheck = { status?: string; detail?: string } & Record<string, unknown>;
+
+export interface ReadyResponse {
+  status: "ok" | "degraded";
+  checks: Record<string, ReadyCheck>;
+}
+
+/** GET /retention/status: `capacity` (retention/capacity.py CapacityState.as_dict). */
+export interface RetentionCapacity {
+  /** "disk" | "db_size" | "disk+db_size" | "unknown" */
+  source: string;
+  free_percent: number | null;
+  disk_total_bytes: number | null;
+  disk_free_bytes: number | null;
+  db_bytes: number | null;
+  reusable_bytes: number;
+  /** Purge uses the shorter `pressure_*` retention. */
+  pressure: boolean;
+  /** New events are stored without their large fields. */
+  degraded: boolean;
+  measured_at: string | null;
+}
+
+/** retention/purge.py StepResult.as_dict */
+export interface RetentionStep {
+  name: string;
+  table: string;
+  /** "delete" | "scrub" */
+  action: string;
+  days: number;
+  cutoff: string | null;
+  rows: number;
+  protected: number;
+  truncated: boolean;
+}
+
+/** retention/purge.py PurgeReport.as_dict */
+export interface RetentionReport {
+  dry_run: boolean;
+  pressure: boolean;
+  started_at: string;
+  finished_at: string | null;
+  policy: Record<string, unknown>;
+  steps: RetentionStep[];
+  protected: Record<string, number>;
+  reclaim: string | null;
+  capacity: Record<string, unknown>;
+}
+
+export interface RetentionStatus {
+  enabled: boolean;
+  capacity: RetentionCapacity;
+  last_run: RetentionReport | null;
+  /** config.RetentionSettings as JSON (days: 0 = keep for ever). */
+  settings: Record<string, unknown>;
+  /** Only with `?plan=true`: what the next run would remove (dry run). */
+  plan?: RetentionReport;
 }

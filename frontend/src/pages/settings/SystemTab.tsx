@@ -41,6 +41,7 @@ import { errorMessage, useApiQuery } from "@/hooks/useApi";
 import { dateTimeTitle, formatNumber, timeAgo } from "@/lib/format";
 import { useLocal } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { ReadinessCard, RetentionCard } from "./HealthCards";
 import type { Flash } from "./shared";
 
 const strings = {
@@ -443,6 +444,8 @@ export function SystemTab({ flash }: { flash: Flash }) {
   return (
     <div className="space-y-4">
       <InfoCard />
+      <ReadinessCard />
+      <RetentionCard />
       <JobsCard flash={flash} />
       <AuditCard />
     </div>

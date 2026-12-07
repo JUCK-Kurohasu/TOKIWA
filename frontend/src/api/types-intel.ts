@@ -43,7 +43,10 @@ export interface IntelSourceStatus {
 
 // ---------- assets ----------
 /** POST /assets, PATCH /assets/{id} body (backend AssetIn). */
-export type AssetPayload = Omit<Asset, "id" | "created_at" | "updated_at">;
+export type AssetPayload = Omit<Asset, "id" | "created_at" | "updated_at" | "protected_from_block"> & {
+  /** Optional: the edit form never sends it (the protection toggle PATCHes it on its own). */
+  protected_from_block?: boolean;
+};
 
 // ---------- rules ----------
 
