@@ -79,8 +79,17 @@ se estima si se trata de "agente de IA / escáner automatizado / humano / legít
 
 ### Hosts (Equipos)
 
-Información de los hosts enviada por TOKIWA Agent. Pestañas: **Ports** (Puertos; lista de puertos en escucha) y **Baselines** (Líneas base; lista de permitidos).
+Información de los hosts enviada por TOKIWA Agent. Pestañas: **Ports** (Puertos; lista de puertos en escucha), **Baselines** (Líneas base; lista de permitidos) y **Sensors** (Sensores).
 Los puertos en escucha que no figuran en la línea base se detectan como "desviación".
+
+La pestaña **Sensors** (`GET /api/v1/sensors/status`) muestra el estado de cada sensor.
+
+- **Desfase del reloj**: por sensor y dataset, la diferencia entre la hora del evento y la hora en que lo recibió el servidor. «ahead» (adelantado) es un límite inferior seguro: el reloj va adelantado al menos ese valor.
+  «behind» (retrasado) **no permite distinguir entre un reloj lento y un retraso de entrega** (la reproducción tras una parada del agente, un log leído desde el principio y los logs que se escriben al terminar una conexión, como Zeek conn / Suricata flow, dan el mismo valor).
+  «unknown» (desconocido) indica que no hubo eventos durante la ventana de medición; no significa que todo esté normal. Este estado está en la memoria del servidor (worker) y un reinicio lo vacía
+  (la hora de «measured from events received since …» —medido a partir de los eventos recibidos desde …— en la pantalla es donde empieza). «alerting» (en alerta) marca un estado en el que se ha superado el umbral durante al menos el tiempo configurado.
+- **Fuentes de log**: para cada log que el agente sigue, el retraso (bytes sin leer), el número de líneas, los errores del analizador, los bytes perdidos y la cantidad sin leer al arrancar. Los bytes perdidos son un **límite inferior** (el valor real puede ser mayor);
+  cuando la pérdida al arrancar es «unknown», el agente no pudo determinarla. La hora del informe es la del reloj del agente, y cuando los informes se interrumpen un tiempo (3 veces el intervalo de informe, como mínimo 3 minutos) se muestra como «stale» (obsoleto).
 
 ## Investigate (Investigación)
 
@@ -122,6 +131,12 @@ como mostrar `invoice⟨U+202E⟩fdp.exe` como `invoiceexe.pdf`. La vista de dat
 Solo cambia la visualización; las búsquedas y los filtros usan la cadena original. Se aplica a la lista de eventos, el detalle de eventos,
 la evidencia de alertas, el detalle de sesiones y las respuestas y resultados de herramientas del copiloto.
 
+Los eventos que llegaron mientras quedaba poco espacio libre en el almacenamiento (etiqueta `storage_degraded`) muestran «Stored without its body because storage was nearly full» (guardado sin su cuerpo porque el almacenamiento estaba casi lleno)
+(no se guardan el registro en bruto, el cuerpo de la solicitud, las cabeceras ni el prompt del LLM; la detección se ejecutó sobre el evento completo antes de guardarlo).
+Las conexiones semiabiertas (SYN_RECV) del sensor de host llegan no como conexiones individuales sino como un evento de **resumen** por puerto. La pantalla también lo muestra como «resumen de SYN_RECV»,
+con el número de nuevas, el total de conexiones semiabiertas de ese puerto, el número de orígenes distintos y orígenes de ejemplo (hasta 8; no todos), y el origen (source) está vacío
+(el origen de una conexión semiabierta se puede falsificar).
+
 ## Intelligence (Inteligencia)
 
 ### Intelligence
@@ -141,6 +156,10 @@ se ven los ID de los avisos retirados y sus fechas. La insignia indica el estado
 Aquí se registran los hosts que se deben proteger y el software que se ejecuta en ellos (nombre del producto, versión, CPE). Los activos registrados se usan para el cotejo
 con la información de vulnerabilidades y para priorizar los incidentes (si corresponden a una entrada de KEV).
 
+Al activar **Protect from blocking** (proteger del bloqueo) en la pantalla de edición (desactivado por defecto; `analyst` o superior), se rechazan los bloqueos que se solapan con las direcciones IP de este activo en cada etapa: propuesta, ejecución y entrega a Gate.
+Los bloqueos que ya están activos se revierten (en 30 segundos). El cambio pasa por un cuadro de confirmación y se aplica por separado de guardar el formulario (queda en el registro de auditoría).
+Como hay casos en los que se quiere bloquear un servidor propio comprometido, actívelo solo en los activos que lo necesiten. Los activos con él activado muestran «Protected from blocking» (protegido del bloqueo) en la lista.
+
 ### Rules (Reglas de detección)
 
 - **Detectors** (Detectores): activación / desactivación de los detectores integrados (firmas de ataques web, comportamiento de IA, engaño, puertos, etc.)
@@ -156,6 +175,16 @@ con la información de vulnerabilidades y para priorizar los incidentes (si corr
 
 Lista de las acciones de respuesta propuestas por el LLM, las reglas y los usuarios. Pestañas: **Awaiting approval** (Pendientes de aprobación) / **Active** (Activas) / **History** (Historial) / **Suppressions** (Supresiones: objetivos marcados como "no volver a proponer" al rechazar o revertir; aquí se levantan).
 Aprobar, rechazar y revertir requiere el rol `analyst` o superior. Más detalles en [Respuesta (flujo de aprobación)](Response-es).
+
+Información que se muestra antes de aprobar (en el diálogo de aprobación y en las tarjetas pendientes de aprobación; para más detalles, vea «Información que se muestra antes de aprobar» en [Respuesta](Response-es)):
+
+- **Ampliación del TTL por escalones**: si hubo un bloqueo anterior sobre el mismo objetivo, muestra «TTL ampliado a X por ser el bloqueo N.º N». Las propuestas aprobadas automáticamente no se amplían, y también se indica.
+- **Estimación del impacto**: el número de otras sesiones, el número de otros User-Agent y el número de usuarios que iniciaron sesión con éxito («unknown» si no hay eventos de autenticación; no significa 0 usuarios). Cuando se supera un umbral, indica que la propuesta no es apta para la aprobación automática (es una posible dirección compartida, no una certeza). Cuando se llega al tope de la agregación, la cifra es un límite inferior.
+- **Derivado de X-Forwarded-For**: avisa cuando el origen de la evidencia se decidió a partir de X-Forwarded-For. La cabecera se puede falsificar.
+- **Una ruta que no pasa por Gate**: cuando el objetivo aparece también en un dataset que no pasa por Gate, muestra «esta ruta no pasa por Gate, así que no se bloquea» (una agregación en el momento de la propuesta).
+- **Historial de ampliaciones del vencimiento**: el historial de ampliaciones del vencimiento de una acción activa por `response.extend_on_evidence` (desactivado por defecto) (dentro del desplegable de la tarjeta en las pestañas Active / History).
+
+Al abrir el enlace desde una notificación o desde «Unreached notifications» (notificaciones no entregadas) en **Settings → Notifications** (`/response?action=<ID>`), esa acción aparece en la parte superior de la pantalla.
 
 El diálogo de aprobación muestra **qué token de API y qué sensor enviaron las evidencias** de la alerta que origina la acción (para una acción vinculada solo
 a un incidente, hasta 5 de sus alertas), a partir de las etiquetas `ingest.token` / `ingest.token_id` de los eventos. También se muestra el sensor_id sustituido
@@ -181,7 +210,18 @@ Más detalles en [Configuración de LLM y costos](LLM-es).
 ### Settings (Configuración; solo administradores)
 
 **Users** (Usuarios), **API tokens** (Tokens de API; para sensores, se muestran una sola vez al crearlos), **Notifications** (Notificaciones; Webhook / Slack / Discord / correo electrónico),
-**System** (Sistema; versión, entorno, base de datos y estado del proveedor de LLM, detectores, hash de configuración, lista de trabajos en segundo plano y ejecución manual).
+**System** (Sistema; versión, entorno, base de datos y estado del proveedor de LLM, detectores, hash de configuración, estado de disponibilidad (readiness), retención de datos, lista de trabajos en segundo plano y ejecución manual).
 El hash de configuración es un hash corto de la configuración estática (entorno, archivo de configuración, valores por defecto):
 los servidores con el mismo hash usan la misma configuración (de los secretos solo cuenta si están definidos, no su valor; el
 registro de arranque muestra el mismo valor como `config_hash=`; #206).
+
+**Unreached notifications** (notificaciones no entregadas; solo administradores), bajo **Notifications**, es un registro por canal de las solicitudes de aprobación y similares que no llegaron (por defecto «en reenvío + abandonadas»).
+Muestra el canal, la notificación, el estado, el número de intentos, el siguiente intento y el último error, y las vinculadas a una acción incluyen un enlace a la pantalla de Response. «Given up» (abandonada) significa que no llegó a ese canal.
+Los valores por defecto del reenvío y de la agrupación de las solicitudes de aprobación de la misma campaña (`notify.outbox_*` / `notify.proposal_group_seconds`) figuran en el desplegable de la misma tarjeta
+(los valores actuales los decide la configuración del servidor y no se pueden cambiar desde la pantalla).
+
+**Readiness** (estado de disponibilidad; `GET /api/v1/health/ready`) en la pestaña **System** muestra si el servidor puede aceptar telemetría ahora mismo, como la lista de comprobaciones devuelta
+(los nombres de las comprobaciones no son fijos. Cada llamada hace una pequeña escritura en la BD, y la pantalla se actualiza cada 60 segundos). **Data retention** (retención de datos;
+`GET /api/v1/retention/status`) muestra si el borrado periódico está activado, el espacio libre (los estados de presión y de degradación), la última ejecución y los días de retención (0 significa sin límite).
+El botón **Estimate of what would be removed** (estimación de lo que se eliminaría) cuenta cuántas filas se borrarían si el borrado se ejecutara ahora (no borra nada, y en una BD grande puede tardar hasta unos 60 segundos, por lo que solo se ejecuta cuando se pulsa).
+Cuando el espacio libre muestra «not measured» (no medido), fuera de SQLite no se ha configurado `retention.max_db_mb` ni `retention.disk_path`.
