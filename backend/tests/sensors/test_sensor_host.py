@@ -14,6 +14,7 @@ import pytest
 
 from tokiwa.schemas.events import EventKind
 from tokiwa.sensors.host import HostSensor
+from tokiwa.sensors.syn_summary import LABEL_NEW, LABEL_SAMPLE, SUMMARY_LABEL
 
 addr = namedtuple("addr", ["ip", "port"])
 sconn = namedtuple("sconn", ["fd", "family", "type", "laddr", "raddr", "status", "pid"])
@@ -147,16 +148,19 @@ def test_snapshot_and_connections() -> None:
     assert snap.labels["process_info"] == "partial"
     assert "socket_owner_hidden" in snap.labels["degraded"]
 
-    conns = [e for e in events if e.kind == EventKind.CONNECTION]
-    assert len(conns) == 3
+    all_conns = [e for e in events if e.kind == EventKind.CONNECTION]
+    conns = [e for e in all_conns if SUMMARY_LABEL not in e.labels]
+    assert len(conns) == 2  # the half-open connection is not an individual event any more (#216)
     inbound = next(e for e in conns if e.source and e.source.ip == "203.0.113.9")
     assert inbound.network is not None and inbound.network.direction == "inbound"
     assert inbound.destination is not None and inbound.destination.port == 80
     outbound = next(e for e in conns if e.destination and e.destination.ip == "93.184.216.34")
     assert outbound.network is not None and outbound.network.direction == "outbound"
     assert outbound.source is not None and outbound.source.ip == "10.0.0.5"
-    syn = next(e for e in conns if e.network and e.network.state == "SYN_RECV")
-    assert syn.source is not None and syn.source.ip == "198.51.100.1"
+    (syn,) = [e for e in all_conns if SUMMARY_LABEL in e.labels]
+    assert syn.source is None and syn.destination is not None and syn.destination.port == 22
+    assert syn.network is not None and syn.network.state == "SYN_RECV" and syn.network.direction == "inbound"
+    assert syn.labels[LABEL_NEW] == "1" and syn.labels[LABEL_SAMPLE] == "198.51.100.1"
 
     # Second cycle: unchanged connections are not re-reported, a new one is
     sockets.append(conn("10.0.0.5", 80, "203.0.113.77", 50100, "ESTABLISHED", 100))

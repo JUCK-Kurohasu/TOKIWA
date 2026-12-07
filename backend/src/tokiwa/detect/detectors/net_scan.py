@@ -12,6 +12,11 @@ Connections the monitored host itself initiated (``network.direction == "outboun
 server talks to many hosts on 443 and that is not a scan *by the remote side*. Outbound scanning from a
 compromised host is therefore not covered here (TODO: separate detector with its own thresholds).
 Limitation: the host sensor only sees connections to *open* ports; Zeek/Suricata see failed attempts too.
+
+Half-open (SYN_RECV) connections of the host sensor are summarised per local port (#216); the detector reads the
+sample sources of each summary as one probed (destination, port) per source. A scanner that is not in the sample of
+a port (a flood of many sources on the same port in the same cycle) is not attributed; the flood itself is visible
+in the summary's counts.
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ from tokiwa.detect.context import DetectionContext
 from tokiwa.schemas.alerts import AlertCategory, AlertDraft
 from tokiwa.schemas.common import Severity
 from tokiwa.schemas.events import Event, EventKind
+from tokiwa.sensors.syn_summary import is_syn_summary, summary_sources
 
 # Connection states that indicate a probe rather than a conversation (Zeek conn_state, TCP states).
 _FAILED_STATES = frozenset({"S0", "REJ", "RSTO", "RSTOS0", "RSTR", "SH", "SHR", "OTH", "SYN_RECV"})
@@ -38,12 +44,25 @@ class PortScanDetector(Detector):
     default_severity = Severity.MEDIUM
 
     async def process(self, event: Event, ctx: DetectionContext) -> list[AlertDraft]:
-        src = event.source_ip
         dst = event.destination
-        if not src or dst is None or (dst.port is None and not dst.ip):
+        if dst is None or (dst.port is None and not dst.ip):
             return []
         if event.network is not None and event.network.direction == "outbound":
             return []
+        if is_syn_summary(event):
+            # Half-open connections arrive as one summary per local port (#216): its sample sources are each one
+            # more probed port (SYN_RECV is in _FAILED_STATES), exactly what the individual events used to add.
+            # Sources beyond the sample are counted by the sensor but cannot be attributed here.
+            drafts: list[AlertDraft] = []
+            for sample_ip in summary_sources(event):
+                drafts += self._observe(event, sample_ip, ctx)
+            return drafts
+        src = event.source_ip
+        return self._observe(event, src, ctx) if src else []
+
+    def _observe(self, event: Event, src: str, ctx: DetectionContext) -> list[AlertDraft]:
+        dst = event.destination
+        assert dst is not None
         cfg = ctx.settings.agent
         window = ctx.window(self.id, src, seconds=cfg.scan_window_seconds, maxlen=5000)
         state = event.network.state if event.network else None
@@ -66,6 +85,7 @@ class PortScanDetector(Detector):
         return [
             self.draft(
                 event,
+                source_ip=src,  # explicit: a half-open summary event has no source of its own
                 title=f"Port scan from {src}: {len(ports)} ports / {len(hosts)} hosts in {int(cfg.scan_window_seconds)}s",
                 description=(
                     f"{src} contacted {len(ports)} distinct destination ports on {len(hosts)} hosts within "

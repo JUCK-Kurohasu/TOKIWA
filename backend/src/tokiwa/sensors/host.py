@@ -1,8 +1,11 @@
 """Host sensor (FR-01): listening sockets and TCP connections via psutil.
 
 Every cycle produces one ``PORT_SNAPSHOT`` (the full listener list; the server's ``ports`` enricher derives
-opened/closed/process_changed from consecutive snapshots) plus ``CONNECTION`` events for ESTABLISHED /
-SYN_RECV connections that were not present in the previous cycle.
+opened/closed/process_changed from consecutive snapshots) plus ``CONNECTION`` events for ESTABLISHED connections
+that were not present in the previous cycle. Half-open (SYN_RECV) connections are *not* reported one by one (#216):
+a cycle sends one summary ``CONNECTION`` event per local port with new half-open entries (count, distinct sources, a
+few example sources; see :mod:`tokiwa.sensors.syn_summary`), so a SYN flood can neither fill the per-cycle
+connection limit nor flood the server with events.
 
 Runs unprivileged: without root, Linux hides the owning process of other users' sockets (``pid=None``) and
 macOS refuses ``net_connections`` entirely. Missing process details are recorded as absent (``process=None``
@@ -19,6 +22,7 @@ import asyncio
 import logging
 import platform
 import socket
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -38,6 +42,15 @@ from tokiwa.schemas.events import (
 )
 from tokiwa.sensors.cmdline import mask_argv, tokiwa_command
 from tokiwa.sensors.normalize import normalize_ip
+from tokiwa.sensors.syn_summary import (
+    LABEL_NEW,
+    LABEL_SAMPLE,
+    LABEL_SOURCES,
+    LABEL_TOTAL,
+    SAMPLE_SOURCES,
+    SUMMARY_KIND,
+    SUMMARY_LABEL,
+)
 from tokiwa.util import utcnow
 
 log = logging.getLogger(__name__)
@@ -95,15 +108,12 @@ def _direction(c: RawConn, key: ConnKey, listen_ports: set[int]) -> str:
     return "inbound" if _is_inbound(c, lport, listen_ports) else "outbound"
 
 
-def _priority(c: RawConn, key: ConnKey, listen_ports: set[int]) -> tuple[int, int, int]:
-    """Sort key (lower first) when a cycle has more new connections than it may report: established before
-    half-open, outbound before inbound before loopback, owned by a visible process before ownerless."""
+def _priority(c: RawConn, key: ConnKey, listen_ports: set[int]) -> tuple[int, int]:
+    """Sort key (lower first) when a cycle has more new connections than it may report: outbound before inbound
+    before loopback, owned by a visible process before ownerless. (Half-open connections are summarised, never
+    individual events, so they no longer compete here.)"""
     direction = _direction(c, key, listen_ports)
-    return (
-        0 if c.status == "ESTABLISHED" else 1,
-        {"outbound": 0, "inbound": 1}.get(direction, 2),
-        0 if c.pid else 1,
-    )
+    return ({"outbound": 0, "inbound": 1}.get(direction, 2), 0 if c.pid else 1)
 
 
 def _ephemeral_range() -> tuple[int, int]:
@@ -139,9 +149,13 @@ class HostSensor:
         # withheld by default (audit #215: name / exe / user are still sent).
         self.send_cmdline = send_cmdline
         self._ps = psutil_module
-        self._seen_conns: set[ConnKey] | None = None
-        self.connections_new = 0  # new connections seen in the last cycle
+        self._seen_conns: set[ConnKey] | None = None  # ESTABLISHED connections already reported
+        self._seen_syn: set[ConnKey] = (
+            set()
+        )  # half-open entries of the previous cycle (bounded by the kernel queue)
+        self.connections_new = 0  # new (individual, i.e. ESTABLISHED) connections seen in the last cycle
         self.connections_truncated = 0  # of those, not reported yet (over max_connections; carried over)
+        self.syn_recv_new = 0  # new half-open entries in the last cycle (summarised, never truncated)
         self._ephemeral = ephemeral_range or _ephemeral_range()
         self.degraded: set[str] = set()
 
@@ -262,6 +276,7 @@ class HostSensor:
     ) -> list[Event]:
         listen_ports = {s.port for s in listeners if s.protocol.startswith("tcp")}
         current: dict[ConnKey, RawConn] = {}
+        half_open: dict[ConnKey, RawConn] = {}
         for c in conns:
             if c.status not in CONNECTION_STATES or c.laddr is None or c.raddr is None:
                 continue
@@ -269,7 +284,11 @@ class HostSensor:
             if proto is None or not proto.startswith("tcp"):
                 continue
             lip, rip = normalize_ip(c.laddr[0]) or c.laddr[0], normalize_ip(c.raddr[0]) or c.raddr[0]
-            current[(proto, lip, c.laddr[1], rip, c.raddr[1])] = c
+            key: ConnKey = (proto, lip, c.laddr[1], rip, c.raddr[1])
+            (half_open if c.status == "SYN_RECV" else current)[key] = c
+        # Half-open entries are summarised (#216). Tracked apart from ESTABLISHED ones: the same 5-tuple that was seen
+        # half-open and is established now is a new, individually reported connection.
+        summaries = self._syn_summaries(half_open, host)
         previous = self._seen_conns or set()
         new_keys = [k for k in current if k not in previous]
         self.connections_new = len(new_keys)
@@ -311,6 +330,55 @@ class HostSensor:
                     network=NetworkInfo(transport="tcp", direction=direction, state=c.status, process=proc),
                     process=proc,
                     message=f"{direction} {src.ip}:{src.port} -> {dst.ip}:{dst.port} {c.status}",
+                )
+            )
+        return [*events, *summaries]
+
+    def _syn_summaries(self, half_open: dict[ConnKey, RawConn], host: HostInfo) -> list[Event]:
+        """One ``CONNECTION`` summary per local port with half-open entries that were not there last cycle (#216).
+
+        Bounded by the number of listening ports, so these do not count against ``max_connections``. A port whose
+        half-open entries are all old (a stuck connection) produces nothing, so it is not repeated every cycle.
+        """
+        new = [k for k in half_open if k not in self._seen_syn]
+        self._seen_syn = set(half_open)
+        self.syn_recv_new = len(new)
+        if not new:
+            return []
+        total_by_port: Counter[int] = Counter(k[2] for k in half_open)
+        by_port: dict[int, list[ConnKey]] = {}
+        for k in new:
+            by_port.setdefault(k[2], []).append(k)
+        ts = utcnow()
+        events: list[Event] = []
+        for lport, keys in sorted(by_port.items()):
+            per_source = Counter(k[3] for k in keys)
+            sample = [ip for ip, _ in sorted(per_source.items(), key=lambda kv: (-kv[1], kv[0]))]
+            local_ip = Counter(k[1] for k in keys).most_common(1)[0][0]
+            direction = "internal" if all(_is_loopback(ip) for ip in per_source) else "inbound"
+            labels = {
+                SUMMARY_LABEL: SUMMARY_KIND,
+                LABEL_NEW: str(len(keys)),
+                LABEL_TOTAL: str(total_by_port[lport]),
+                LABEL_SOURCES: str(len(per_source)),
+                LABEL_SAMPLE: ",".join(sample[:SAMPLE_SOURCES]),
+            }
+            events.append(
+                Event(
+                    timestamp=ts,
+                    kind=EventKind.CONNECTION,
+                    dataset="host.connections",
+                    sensor_id=self.sensor_id,
+                    host=host,
+                    source=None,  # half-open sources are spoofable: never an actor (see syn_summary)
+                    destination=Endpoint(ip=local_ip, port=lport),
+                    network=NetworkInfo(transport="tcp", direction=direction, state="SYN_RECV"),
+                    labels=labels,
+                    message=(
+                        f"{direction} {len(keys)} new half-open (SYN_RECV) connections from {len(per_source)} "
+                        f"source(s) to {local_ip}:{lport} ({total_by_port[lport]} half-open in total); "
+                        f"examples: {', '.join(sample[:3])}"
+                    ),
                 )
             )
         return events
