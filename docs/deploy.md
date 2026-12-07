@@ -626,3 +626,77 @@ uv run tokiwa retention status            # 空き容量・最後の実行結果
 | `server.ingest_burst_seconds` | 10 | バケットの大きさ（レート × 秒） |
 
 超えると 429 + `Retry-After`。トークンバケットは「借り入れ式」で、バケットが赤字でなければバッチ全体を受け付けて赤字にし、返済までの時間を `Retry-After` で返します（1 バッチが最大 5,000 件 / 32 MB でバーストより大きくても、永久に拒否されないため）。**既定で OFF** なのは、障害から復帰したエージェント / Gate が溜めたバッファ（最大 5 万件）を一気に送るためで、低すぎる値は復旧を 429 の連続にします。カウンタはワーカープロセスごと（複数ワーカーでは上限が緩く効く）。リクエストの本文は先に読み込まれるので、拒否しても受信コストは掛かります。
+
+## 14. 監視すべき指標と自己監視（#79）
+
+TOKIWA 自身の不調（センサーが黙った・LLM の予算が尽きた・トリアージが詰まった）は、プロセスが生きている限り `/health` には出ません。次の 3 段で見ます。
+
+| 入口 | 認証 | 用途 |
+|---|---|---|
+| `GET /api/v1/health` | なし | **liveness**。常に `{"status": "ok"}`（#93 / #177。Docker の HEALTHCHECK・LB 用。壊れた依存で再起動させない設計） |
+| `GET /api/v1/health/ready` | ログイン（JWT） | **readiness**。`checks` の `database_write` / `storage` / `ingest` / `llm_budget` / `triage_backlog` / `sensors_silent`。`degraded` になるのは前 3 つと、日次予算を使い切った `llm_budget` だけ。`triage_backlog` と `sensors_silent` は件数を載せるだけで `degraded` にしない（センサー 1 台の停止で `?strict=true` が 503 になって LB から外れることを避ける。通知は下のアラートが担う） |
+| `GET /api/v1/metrics` | **`metrics` スコープの API トークン** | Prometheus 形式。下の指標一覧 |
+
+### 14.1 自己監視アラート（`system.*`）
+
+`selfmon.check`（60 秒ごと、起動の 3 分後から）が内部アラートを作ります。いずれも送信元 IP・証拠イベントを持たない（対処の提案は作られず、LLM にも送られず、ルールベースの判定だけが付く）通常のアラートなので、既存の通知チャネル・重複抑制・誤検知フィードバックがそのまま使えます。
+
+| ルール | 条件 | 重大度 | 調整 |
+|---|---|---|---|
+| `system.sensor_silent` | 失効していない `ingest` / `gate` トークンで、一度でも使われ（`last_used`）、`selfmon.silence_minutes`（15 分）より長く使われていないもの。1 回の沈黙につき 1 件 | 中 | `selfmon.silence_minutes`（0 で無効）、`selfmon.silence_horizon_hours`（24。これより長く黙っているトークンは撤去済みセンサーとみなし、アップグレード直後に古いトークンが一斉にアラートにならないようにする）、`selfmon.silence_exclude`（トークン名の fnmatch か ID。意図して止めているセンサー） |
+| `system.llm_budget` | 直近 24 時間の LLM 費用が `llm.daily_budget_usd` の **50 / 80 / 100 %**（`selfmon.budget_thresholds`）を上向きに越えた | 50 % info、80 % 中、100 % 高 | 履歴は移動合計なので比率が行き来する。**しきい値 − `selfmon.budget_rearm_margin`（0.05）を下回るまで再武装しない**（行き来しても連発しない）。一度に複数を越えたら最も高い 1 件。mock プロバイダ・予算 0（`enforced=false`）では何もしない |
+| `system.llm_audit_gap` | LLM 呼び出しの監査行が書けない（DB 読み取り不可 / 諦めた行が増えた）。予算の計算元なので、予算の数字が実際より低い可能性がある | 中 | カウンタは**ワーカープロセスごと**（そのプロセスの台帳）なので、増えたときにそのプロセスが 1 件出す |
+| `system.triage_backlog` | 直近 24 時間のアラートで判定待ちが `selfmon.backlog_alert_count`（100）件以上、または最古が `selfmon.backlog_alert_age_minutes`（30 分）以上 | 中 | 両方がしきい値の `selfmon.backlog_rearm_ratio`（0.5）倍を下回るまで再武装しない。`triage.auto_triage` が off のときは見ない（スイープが無いと減らないため）。24 時間より古い残りも数えない（スイープが触らないため） |
+
+全部 `TODO(verify)` の初期値です（実運用のデータがまだ無い）。`selfmon.enabled=false` で全部止まります。
+
+**通知されるのは通知チャネルの最小重大度以上だけ**です（`notify.default_min_severity` の既定は `high`）。既定のままだと通知に届くのは 100 % の `system.llm_budget`（高）だけで、沈黙・80 %・滞留（中）はアラート一覧に出るだけです。センサーの沈黙などを通知したければ、チャネルの最小重大度を `medium` に下げてください（すると他の中アラートも届きます）。重大度の既定は変えていません。
+
+**沈黙の検知の前提と限界**
+
+- 「最後に聞こえた時刻」は DB の `api_tokens.last_used`（トークンが認証されるたびに更新）です。ワーカーのメモリではないので、複数ワーカー・再起動でも同じ値を見ます。
+- **ハートビート**: Gate はポリシーを 5 秒ごとに取得する（それ自体が通信）。Gate は既存の `sensor.gate_silent`（ポリシー取得の途絶。有効な対処があれば高）が報告するので、`gate_polls` に行があるトークンは `system.sensor_silent` から外れます（二重アラートを避ける）。エージェントは `agent.heartbeat_seconds`（60）の間、サーバーに何も受け付けられていなければ `POST /api/v1/ingest/heartbeat`（本文なし → 204）を送ります。専用の受け口にした理由: イベントとして送ると 1 エージェント 1 日 1440 件がイベント表・保持・検知器に乗り、`agent.health` を送ったことのないトークンでは `sensor.token_anomaly`（新しい dataset）が 1 回鳴るため。ホストセンサー（`PORT_SNAPSHOT` を 10 秒ごと）やログの統計（`log_stats_seconds`、60 秒）が出ているエージェントはそれ自体が生存の印なので、ハートビートは実際には送られません（ログだけで `log_stats_seconds: 0` の静かなサイトなどが対象）。古いサーバーは 404 を返し、エージェントは 1 時間おきに再確認します。
+- 本文は無視されます。センサーが何を言っても、アラートを**止める**材料にはなりません。トークンの持ち主なら別の場所からでも `last_used` を進められる（盗まれたトークンが本物の沈黙を隠す）ので、アラートの `details.last_used_ip` と `tokiwa token list` の `LAST_IP` を見てください。`--allowed-cidr` で縛ると防げます。
+- 1 つのトークンを複数のセンサーで共有していると区別できません（1 台でも生きていれば「生きている」）。センサーごとにトークンを分けてください。
+- ローテーション（`tokiwa token rotate`）の猶予期間中、旧トークンは使われなくなりますが、新トークンが使われていれば沈黙とは見なしません。
+- 429（`server.ingest_*_per_second`）で拒否した要求も `last_used` を進めます（巻き戻しで「沈黙」に見えないように）。503（DB 不調）は進められないことがあります。
+
+**複数ワーカー / レプリカ**: `@periodic` のジョブはジョブを有効にした**プロセスごと**に走ります（リーダー選出はありません。`tokiwa serve` は uvicorn 1 プロセスです）。複数プロセスにしても 1 つの沈黙・1 つのしきい値越えは 1 件になるよう、「報告済み」は DB（`settings_kv` の `selfmon.claim.*`）に持ちます。アラートと同じトランザクションで書くので、競合しても片方だけが勝ち、再起動でも・人間がアラートを解決済みにしても同じ沈黙は再通知されません。レプリカでジョブを動かしたくなければ `--no-jobs`。
+
+### 14.2 `/metrics`
+
+Prometheus のセッション Cookie は使えず、`read` スコープや管理者のログインを監視の設定に置きたくないので、**新しいスコープ `metrics`**（`GET /api/v1/metrics` だけが読める）を作りました。管理者が作ります（「管理者が作るトークン必須」の実装としての解釈です）。
+
+```bash
+cd backend
+uv run tokiwa token create prometheus --scope metrics     # 平文は一度だけ表示。Web UI の「設定 → API トークン」でも作れる
+```
+
+```yaml
+scrape_configs:
+  - job_name: tokiwa
+    metrics_path: /api/v1/metrics
+    authorization:
+      credentials_file: /etc/prometheus/tokiwa.token   # Authorization: Bearer tkw_...
+    static_configs:
+      - targets: ["tokiwa.example.internal:8788"]
+```
+
+| 指標 | 型 | 内容 |
+|---|---|---|
+| `tokiwa_ingest_batches_total{result}` / `tokiwa_ingest_events_total{result}` / `tokiwa_ingest_heartbeats_total` | counter | 受信したバッチ（accepted / throttled=429 / storage_error=503 / reserved_dataset=422）・イベント（accepted / duplicate）・ハートビート。**ワーカープロセスごと**で、起動時に 0 に戻る（`rate()` / `increase()` を使い、複数ワーカーでは合計する） |
+| `tokiwa_triage_backlog_alerts` / `tokiwa_triage_backlog_oldest_age_seconds` | gauge | 判定待ちのアラート数（直近 24 時間）と最古の経過秒 |
+| `tokiwa_llm_spent_usd` / `tokiwa_llm_budget_usd` / `tokiwa_llm_budget_ratio` / `tokiwa_llm_budget_enforced` | gauge | 直近 24 時間の費用・予算・比率（予算が効いていないとき ratio は出ない） |
+| `tokiwa_llm_audit_rows_pending` / `tokiwa_llm_audit_rows_dropped_total` / `tokiwa_llm_audit_db_ok` | gauge / counter | 書けていない監査行（このワーカー）・諦めた行・DB から費用が読めているか |
+| `tokiwa_notify_outbox_unreached{status}` | gauge | 通知の未達（pending / failed） |
+| `tokiwa_sensors_silent` / `tokiwa_sensor_last_seen_timestamp_seconds{token}` | gauge | 沈黙中のセンサー数と、トークン（**名前**）ごとの最終使用時刻。Prometheus 側で `time() - tokiwa_sensor_last_seen_timestamp_seconds > 900` のように独自に警報も作れる |
+| `tokiwa_retention_last_run_timestamp_seconds` | gauge | 保持ジョブ（パージ）の最後の実行完了時刻（ドライランは除く） |
+| `tokiwa_ready_check_ok{check}` / `tokiwa_ready` | gauge | `/health/ready` の各 check（1 = ok、0 = degraded）と全体 |
+| `tokiwa_scrape_error{section}` | gauge | 読めなかった節（DB 不調でも他の指標は返す） |
+
+ラベルの値はエスケープ済みで、トークンの値・ハッシュ・接頭辞は出ません。
+
+**予約された dataset**: `tokiwa.` で始まる dataset はどのトークンからも受け付けません（バッチごと 422。TOKIWA 自身の内部用）。自己監視のアラートはイベントを経由せずジョブが直接作るため、外から「偽の沈黙アラート」「偽の予算アラート」を作らせる経路は無い、という確認でもあります。
+
+**推奨アラート**（Prometheus / Alertmanager 側）: `tokiwa_ready == 0`、`tokiwa_sensors_silent > 0`、`tokiwa_llm_budget_ratio > 0.8`、`tokiwa_notify_outbox_unreached{status="failed"} > 0`、`time() - tokiwa_retention_last_run_timestamp_seconds > 7200`（保持ジョブが止まっている。`retention.interval_minutes` の 2 倍程度）、`rate(tokiwa_ingest_batches_total{result=~"storage_error|throttled"}[5m]) > 0`。TOKIWA が落ちていること自体は `up == 0`（スクレイプ失敗）で見ます。
+

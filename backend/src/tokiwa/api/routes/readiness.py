@@ -7,8 +7,12 @@ make Docker restart a server whose problem is a full disk, which a restart canno
 route with a token; ``?strict=true`` makes it answer 503 when degraded, for tools that only look at the status
 code (not for the container HEALTHCHECK).
 
-This module also imports :mod:`tokiwa.retention.jobs` so that the purge / capacity jobs are registered whenever the
-API is built (``runtime.SERVICE_PACKAGES`` is not extended).
+Audit #79 added ``llm_budget`` (degraded once the daily budget is used up), ``triage_backlog`` and ``sensors_silent``
+(numbers only, never degraded: one silent sensor must not make ``?strict=true`` answer 503; the ``system.*`` alerts
+carry that signal). :func:`collect_checks` is shared with ``GET /api/v1/metrics``.
+
+This module also imports :mod:`tokiwa.retention.jobs` and :mod:`tokiwa.selfmon.jobs` so that the purge / capacity /
+self-monitoring jobs are registered whenever the API is built (``runtime.SERVICE_PACKAGES`` is not extended).
 """
 
 from __future__ import annotations

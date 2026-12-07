@@ -126,6 +126,21 @@ async def test_the_alert_is_rule_triaged_and_proposes_nothing(db: None, mock_llm
         assert (await s.execute(select(func.count()).select_from(ResponseActionRow))).scalar_one() == 0
 
 
+async def test_the_alert_is_published_like_any_other_so_it_gets_notified(db: None) -> None:
+    from tokiwa.bus import bus
+
+    seen: list[str] = []
+
+    async def on_created(alert: object) -> None:
+        seen.append(getattr(alert, "rule_id", ""))
+
+    bus.subscribe("alert.created", on_created)
+    await make_token("web-agent", minutes_ago=30)
+    await jobs.check_silence(utcnow())
+    await bus.drain()
+    assert seen == ["system.sensor_silent"]
+
+
 async def test_gate_with_poll_rows_is_not_reported_twice(db: None) -> None:
     tid, _ = await make_token("edge-gate", ["ingest", "gate"], minutes_ago=30)
     async with session_scope() as s:
