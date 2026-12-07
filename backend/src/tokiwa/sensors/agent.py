@@ -164,6 +164,16 @@ class Agent:
             except Exception:
                 log.exception("could not assess the unread backlog of %s", src.name)
 
+    async def _heartbeat(self, shipper: Shipper) -> None:
+        """Audit #79: an empty request when nothing was sent for ``agent.heartbeat_seconds`` (never raises)."""
+        beat = getattr(shipper, "heartbeat", None)  # a test double may not have it
+        if beat is None or self.cfg.heartbeat_seconds <= 0:
+            return
+        try:
+            await beat(self.cfg.heartbeat_seconds)
+        except Exception:
+            log.exception("heartbeat failed")
+
     def _should_catch_up(self, shipper: Shipper, polls_in_row: int) -> bool:
         """Read again at once when a log still has unread data (#196).
 
@@ -210,6 +220,7 @@ class Agent:
                 if events:
                     shipper.submit(events)
                 await shipper.flush()
+                await self._heartbeat(shipper)
                 current = {k: ck.position for k, ck in snapshot.items()}
                 if pos_file is not None and shipper.pending == 0 and snapshot and current != saved:
                     # Everything read so far was delivered: safe to move the restart point (#122).

@@ -21,6 +21,12 @@ and dataset and frame an innocent address as an attacker (audit #40). This route
    token that exceeds its rate with 429 + ``Retry-After`` (#231), and a database that cannot take the write
    (full disk, lock timeout, lost connection) is answered with 503 + ``Retry-After`` instead of a 500 (#171). The
    shippers keep the events and wait.
+6. **reserves the ``tokiwa.`` dataset prefix** for TOKIWA's own telemetry (audit #79): no token, whatever its scope or
+   binding, may send it. Self-monitoring raises its ``system.*`` alerts directly (not through events), so nothing
+   legitimate uses the prefix today; refusing it keeps a future internal dataset from being forged from outside.
+   Answered with 422 (the shippers drop such a batch; 401 / 403 would make them keep and retry it forever).
+7. **``POST /heartbeat``**: an agent with nothing to send says "alive" with an empty request (204). It only moves the
+   token's ``last_used``, which is what ``system.sensor_silent`` reads; the body is ignored, never stored and capped.
 """
 
 from __future__ import annotations
@@ -30,16 +36,20 @@ import time
 from datetime import datetime
 from fnmatch import fnmatchcase
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
+from sqlalchemy import update
 
 from tokiwa.api.deps import IngestToken
 from tokiwa.audit import record_audit
 from tokiwa.config import get_settings
+from tokiwa.db.models.core import ApiTokenRow
+from tokiwa.db.session import session_scope
 from tokiwa.pipeline.service import process_events
 from tokiwa.respond import token_monitor
 from tokiwa.retention import ingest_guard
 from tokiwa.schemas.events import Event, EventKind, IngestBatch, IngestResult
 from tokiwa.schemas.system import ApiToken, ApiTokenScope
+from tokiwa.selfmon import counters
 from tokiwa.util import ensure_utc, utcnow
 
 log = logging.getLogger(__name__)
@@ -53,6 +63,8 @@ LABEL_TRUST = "ingest.trust"
 LABEL_CLAIMED_SENSOR = "ingest.claimed_sensor_id"
 TRUST_LOW = "low"
 GATE_ONLY_DATASET_PREFIXES = ("gate.", "deception.")
+RESERVED_DATASET_PREFIXES = ("tokiwa.",)  # TOKIWA's own telemetry: refused from every token (audit #79)
+HEARTBEAT_MAX_BODY_BYTES = 1024
 LABEL_ORIGINAL_TS = "ingest.original_timestamp"
 CLOCK_SKEW_TAG = "clock_skew"
 CLOCK_SKEW_AUDIT_INTERVAL_S = 600.0
@@ -73,6 +85,17 @@ def is_gate_only(event: Event) -> bool:
 # The agent's / Gate's own health report (audit #131 sensors/logtail.py, #55 gate/shipper.py) accompanies whatever a
 # token is bound to; refusing it would refuse the whole batch and stall the sender's shipper behind it.
 ALWAYS_ALLOWED_DATASETS = frozenset({"agent.health", "gate.health"})
+
+
+def check_reserved(events: list[Event]) -> None:
+    """Refuse the whole batch (422) when any event uses a dataset reserved for TOKIWA itself."""
+    for e in events:
+        if e.dataset.lower().startswith(RESERVED_DATASET_PREFIXES):
+            counters.inc(counters.INGEST_BATCHES_RESERVED)
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                f"dataset {e.dataset[:64]!r} is reserved for TOKIWA's own telemetry",
+            )
 
 
 def check_binding(events: list[Event], token: ApiToken) -> None:
@@ -178,12 +201,18 @@ def _check_rate_limit(token: ApiToken, events: int, nbytes: int) -> None:
 
 @router.post("/events", response_model=IngestResult)
 async def ingest_events(batch: IngestBatch, token: IngestToken, request: Request) -> IngestResult:
+    check_reserved(batch.events)
     check_binding(batch.events, token)
     server = get_settings().server
     if server.ingest_events_per_second > 0 or server.ingest_bytes_per_second > 0:
-        _check_rate_limit(
-            token, len(batch.events), len(await request.body())
-        )  # body: cached by FastAPI's parsing
+        try:
+            _check_rate_limit(
+                token, len(batch.events), len(await request.body())
+            )  # body: cached by FastAPI's parsing
+        except HTTPException:
+            counters.inc(counters.INGEST_BATCHES_THROTTLED)
+            await _note_alive(token)  # the sender is alive and being slowed down by us: not a silent sensor
+            raise
     now = utcnow()
     max_skew = get_settings().detection.max_future_skew_seconds
     clamped: list[tuple[Event, float]] = []
@@ -208,6 +237,8 @@ async def ingest_events(batch: IngestBatch, token: IngestToken, request: Request
         if not ingest_guard.is_storage_error(exc):
             raise
         ingest_guard.record(False)
+        counters.inc(counters.INGEST_BATCHES_STORAGE_ERROR)
+        await _note_alive(token)
         retry_after = server.ingest_retry_after_seconds
         log.error(
             "ingest: storage unavailable (%s); answering 503, Retry-After %ds (token %s, %d events)",
@@ -222,4 +253,42 @@ async def ingest_events(batch: IngestBatch, token: IngestToken, request: Request
             headers={"Retry-After": str(retry_after)},
         ) from None
     ingest_guard.record(True)
+    counters.inc(counters.INGEST_BATCHES_ACCEPTED)
+    counters.inc(counters.INGEST_EVENTS_ACCEPTED, result.accepted)
+    counters.inc(counters.INGEST_EVENTS_DUPLICATE, result.duplicates)
     return result
+
+
+async def _note_alive(token: ApiToken) -> None:
+    """Move ``last_used`` for a request the server is about to refuse (429 / 503).
+
+    ``last_used`` is set in the auth dependency's transaction, which is rolled back when the route raises: without
+    this a sender that is rate limited for a long time would look silent to ``system.sensor_silent``. Best effort and
+    a separate short transaction (with the storage failing it will fail too: logged at debug, never raised).
+    """
+    try:
+        async with session_scope() as session:
+            await session.execute(
+                update(ApiTokenRow)
+                .where(ApiTokenRow.id == token.id)
+                .values(last_used=utcnow())
+                .execution_options(synchronize_session=False)
+            )
+    except Exception:
+        log.debug("could not refresh last_used of token %s", token.name, exc_info=True)
+
+
+@router.post("/heartbeat", status_code=status.HTTP_204_NO_CONTENT)
+async def heartbeat(token: IngestToken, request: Request) -> Response:
+    """ "I am alive" from an agent with nothing else to send. The body (if any) is read up to a small cap and ignored.
+
+    The authentication dependency has already moved ``last_used`` (and ``last_used_ip``); that is the whole effect.
+    Not counted in the ingest failure statistics, not rate limited (it writes one row that every request writes).
+    """
+    seen = 0
+    async for chunk in request.stream():
+        seen += len(chunk)
+        if seen > HEARTBEAT_MAX_BODY_BYTES:
+            raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "heartbeat body must be empty or tiny")
+    counters.inc(counters.INGEST_HEARTBEATS)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -58,6 +58,7 @@ class ApiTokenScope(StrEnum):
     INGEST = "ingest"  # push events (agents, gate)
     GATE = "gate"  # pull gate policy
     READ = "read"  # read-only API automation
+    METRICS = "metrics"  # GET /api/v1/metrics only (Prometheus); created by an admin, grants nothing else (audit #79)
 
 
 class ApiToken(ORMModel):

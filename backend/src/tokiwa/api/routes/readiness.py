@@ -26,6 +26,9 @@ from tokiwa.db.models.core import SettingRow
 from tokiwa.db.session import session_scope
 from tokiwa.retention import capacity, ingest_guard, jobs
 from tokiwa.retention.purge import load_state, run_purge
+from tokiwa.selfmon import jobs as selfmon_jobs
+from tokiwa.selfmon.checks import backlog_exceeded, triage_backlog_status
+from tokiwa.selfmon.silence import silent_tokens
 from tokiwa.util import utcnow
 
 log = logging.getLogger(__name__)
@@ -34,7 +37,7 @@ router = APIRouter(prefix="/api/v1", tags=["system"])
 
 PROBE_KEY = "health.ready_probe"
 PROBE_TIMEOUT_S = 5.0
-_ = jobs  # imported for its @periodic / @on_startup registrations
+_ = (jobs, selfmon_jobs)  # imported for their @periodic / @on_startup registrations
 
 
 async def _write_probe() -> dict[str, Any]:
@@ -91,18 +94,76 @@ def _ingest_check() -> dict[str, Any]:
     }
 
 
+async def _llm_budget_check() -> dict[str, Any]:
+    """Degraded once the daily LLM budget is used up (triage then falls back to rules; detection is unaffected)."""
+    from tokiwa.llm.gateway import budget_status
+
+    try:
+        b = await budget_status()
+    except Exception:
+        log.exception("readiness: budget status failed")
+        return {"status": "unknown"}
+    return {
+        "status": "degraded" if b.exceeded else "ok",
+        "enforced": b.enforced,
+        "budget_usd": b.budget_usd,
+        "spent_usd": b.spent_usd,
+        "ratio": b.ratio,
+        "db_ok": b.db_ok,
+        "pending_audit_rows": b.pending_audit_rows,
+    }
+
+
+async def _triage_backlog_check() -> dict[str, Any]:
+    """Informational: how many alerts wait for a verdict. Never degraded (the alert system.triage_backlog is the signal)."""
+    settings = get_settings()
+    if not settings.triage.auto_triage:
+        return {"status": "ok", "auto_triage": False}
+    try:
+        b = await triage_backlog_status(utcnow())
+    except Exception:
+        log.exception("readiness: triage backlog failed")
+        return {"status": "unknown"}
+    return {
+        "status": "ok",
+        "auto_triage": True,
+        "count": b.count,
+        "oldest_age_seconds": None if b.oldest_age_seconds is None else round(b.oldest_age_seconds),
+        "over_threshold": backlog_exceeded(b, settings.selfmon),
+    }
+
+
+async def _sensors_silent_check() -> dict[str, Any]:
+    """Informational: how many sensor tokens are silent right now. Never degraded: one sensor down must not make
+    ``?strict=true`` answer 503 for a server that is taking telemetry fine (the alert system.sensor_silent is the signal)."""
+    try:
+        silent = await silent_tokens()
+    except Exception:
+        log.exception("readiness: silent sensors failed")
+        return {"status": "unknown"}
+    return {"status": "ok", "count": len(silent), "silence_minutes": get_settings().selfmon.silence_minutes}
+
+
+async def collect_checks() -> dict[str, dict[str, Any]]:
+    """Every readiness check (also read by ``GET /api/v1/metrics``)."""
+    state = await capacity.refresh_full()
+    return {
+        "database_write": await _write_probe(),
+        "storage": _disk_check(state),
+        "ingest": _ingest_check(),
+        "llm_budget": await _llm_budget_check(),
+        "triage_backlog": await _triage_backlog_check(),
+        "sensors_silent": await _sensors_silent_check(),
+    }
+
+
 @router.get("/health/ready")
 async def ready(
     user: CurrentUser,
     response: Response,
     strict: Annotated[bool, Query(description="answer 503 instead of 200 when degraded")] = False,
 ) -> dict[str, Any]:
-    state = await capacity.refresh_full()
-    checks = {
-        "database_write": await _write_probe(),
-        "storage": _disk_check(state),
-        "ingest": _ingest_check(),
-    }
+    checks = await collect_checks()
     degraded = any(c.get("status") == "degraded" for c in checks.values())
     if degraded and strict:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
