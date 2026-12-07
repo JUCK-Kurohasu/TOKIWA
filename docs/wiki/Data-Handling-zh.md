@@ -153,7 +153,7 @@ export TOKIWA_COPILOT__ENABLED=false           # 停用 Copilot
 
 - **自动删除默认启用**（`retention.*`，[配置参考](Configuration-zh)）。默认值（初步估计，请按环境调整）：
   事件 30 天、actor 会话 30 天、LLM 调用记录的正文（输入和响应）7 天、记录行本身 90 天、告警和已关闭的事件单（incident）180 天。
-  **审计日志、欺骗（Deception）的触发历史和查看日志默认不删除**（0 = 不限期）。
+  **审计日志、欺骗（Deception）的触发历史和读取访问记录默认不删除**（0 = 不限期）。
   未关闭的事件单、处于提议中或生效中的响应，以及作为欺骗触发证据的事件和告警，即使超过期限也不会删除。
 - **更新后旧数据会被删除**：启动后 60 分钟内不会删除，并在日志中输出计划删除的条数。事先确认请用 `tokiwa retention run --dry-run`。
 - 磁盘空闲空间变少时，会先以较短的保留期削减正文和 body；进一步减少时，新事件将不带原始 body 和 header 保存（标签 `storage_degraded`；[#171](https://github.com/JUCK-Kurohasu/TOKIWA/issues/171)）。

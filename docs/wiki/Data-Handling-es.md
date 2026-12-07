@@ -155,7 +155,7 @@ export TOKIWA_COPILOT__ENABLED=false           # desactivar el Copilot
 
 - **La eliminación automática está activada por defecto** (`retention.*`, [referencia de configuración](Configuration-es)). Valores por defecto (estimaciones iniciales; ajústelos a su entorno):
   eventos 30 días, sesiones de actor 30 días, registros de llamadas al LLM 7 días para los cuerpos (entrada y respuesta) y 90 días para la fila en sí, alertas e
-  incidentes cerrados 180 días. **El registro de auditoría, el historial de activaciones de Deception y el registro de consultas no se borran por defecto** (0 = sin límite).
+  incidentes cerrados 180 días. **El registro de auditoría, el historial de activaciones de Deception y el registro de lecturas no se borran por defecto** (0 = sin límite).
   Los incidentes abiertos, las respuestas propuestas o activas, y los eventos y alertas que sirven de evidencia de activaciones de Deception no se borran aunque haya pasado su plazo.
 - **Justo después de una actualización se borran datos antiguos**: durante los primeros 60 minutos tras el arranque no se borra nada y se registra en el log el número de filas previstas para borrar. Para comprobarlo antes, use `tokiwa retention run --dry-run`.
 - Cuando queda poco espacio libre en disco, primero se recortan los cuerpos con una retención más corta, y si baja aún más, los eventos nuevos se guardan sin el cuerpo en bruto ni las cabeceras (etiqueta `storage_degraded`; [#171](https://github.com/JUCK-Kurohasu/TOKIWA/issues/171)).

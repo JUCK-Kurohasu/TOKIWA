@@ -244,7 +244,7 @@ Data past its retention period is **deleted automatically by default** (#80). `0
 | `retention.llm_calls_body_days` / `retention.llm_calls_days` | 7 / 90 | Days after which the bodies of `llm_calls` are emptied / the row itself is deleted |
 | `retention.alerts_days` / `retention.incidents_days` | 180 / 180 | Alerts / closed incidents |
 | `retention.audit_days` | 0 | Audit log. **Not deleted by default**. Not shortened even when space is tight |
-| `retention.deception_trips_days` / `retention.access_log_days` | 0 / 0 | Trip history / view log (not deleted by default) |
+| `retention.deception_trips_days` / `retention.access_log_days` | 0 / 0 | Trip history / read access log (not deleted by default) |
 | `retention.interval_minutes` | 60 | Interval of the purge |
 | `retention.initial_delay_minutes` | 60 | Wait after process startup until the first purge. During this time it only logs the number of rows scheduled for deletion |
 | `retention.batch_size` / `retention.pause_ms` / `retention.max_run_seconds` | 1000 / 50 / 600 | Rows deleted at a time / wait between batches / time limit of one run |

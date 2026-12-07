@@ -154,7 +154,7 @@ export TOKIWA_COPILOT__ENABLED=false           # turn off the Copilot
 
 - **Automatic deletion is enabled by default** (`retention.*`, [Configuration reference](Configuration-en)). Default values (initial estimates; adjust them to your environment):
   events 30 days, actor sessions 30 days, LLM call records 7 days for the bodies (input and response) and 90 days for the row itself, alerts and
-  closed incidents 180 days. **The audit log, the Deception trip history and the view log are not deleted by default** (0 = unlimited).
+  closed incidents 180 days. **The audit log, the Deception trip history and the read access log are not deleted by default** (0 = unlimited).
   Open incidents, proposed or active responses, and the events and alerts that are the evidence for Deception trips are not deleted even past their period.
 - **Right after an update, old data is deleted**: for the first 60 minutes after startup nothing is deleted, and the number of rows scheduled for deletion is logged. To check beforehand, run `tokiwa retention run --dry-run`.
 - When free disk space runs low, bodies are trimmed first with a shorter retention, and when it drops further, new events are stored without the raw body and headers (tag `storage_degraded`; [#171](https://github.com/JUCK-Kurohasu/TOKIWA/issues/171)).

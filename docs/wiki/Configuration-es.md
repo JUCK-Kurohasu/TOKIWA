@@ -245,7 +245,7 @@ Los datos que superan su período de retención se **borran automáticamente por
 | `retention.llm_calls_body_days` / `retention.llm_calls_days` | 7 / 90 | Días tras los que se vacían los cuerpos de `llm_calls` / se borra la fila en sí |
 | `retention.alerts_days` / `retention.incidents_days` | 180 / 180 | Alertas / incidentes cerrados |
 | `retention.audit_days` | 0 | Registro de auditoría. **No se borra por defecto**. No se acorta ni siquiera cuando falta espacio |
-| `retention.deception_trips_days` / `retention.access_log_days` | 0 / 0 | Historial de activaciones / registro de consultas (no se borran por defecto) |
+| `retention.deception_trips_days` / `retention.access_log_days` | 0 / 0 | Historial de activaciones / registro de lecturas (no se borran por defecto) |
 | `retention.interval_minutes` | 60 | Intervalo de la purga |
 | `retention.initial_delay_minutes` | 60 | Espera tras el arranque del proceso hasta la primera purga. Durante este tiempo solo se registra en el log el número de filas previstas para borrar |
 | `retention.batch_size` / `retention.pause_ms` / `retention.max_run_seconds` | 1000 / 50 / 600 | Filas borradas cada vez / espera entre lotes / tiempo límite de una ejecución |

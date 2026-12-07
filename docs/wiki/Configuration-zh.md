@@ -241,7 +241,7 @@ deception:
 | `retention.llm_calls_body_days` / `retention.llm_calls_days` | 7 / 90 | 清空 `llm_calls` 正文的天数 / 删除记录行本身的天数 |
 | `retention.alerts_days` / `retention.incidents_days` | 180 / 180 | 告警 / 已关闭的事件单（incident） |
 | `retention.audit_days` | 0 | 审计日志。**默认不删除**。即使空间紧张也不会缩短 |
-| `retention.deception_trips_days` / `retention.access_log_days` | 0 / 0 | 触发（trip）历史 / 查看日志（默认不删除） |
+| `retention.deception_trips_days` / `retention.access_log_days` | 0 / 0 | 触发（trip）历史 / 读取访问记录（默认不删除） |
 | `retention.interval_minutes` | 60 | 清理的间隔 |
 | `retention.initial_delay_minutes` | 60 | 进程启动后到首次清理的等待时间。这段时间内只在日志中输出计划删除的条数 |
 | `retention.batch_size` / `retention.pause_ms` / `retention.max_run_seconds` | 1000 / 50 / 600 | 每次删除的行数 / 批次之间的等待 / 单次运行的时间上限 |
