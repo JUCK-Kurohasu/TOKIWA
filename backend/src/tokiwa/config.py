@@ -688,6 +688,24 @@ class AgentSettings(BaseModel):
     max_buffer_events: int = 50_000
     max_retries: int = 3
     verify_tls: bool = True
+    # Audit #171 / #231: 429 / 503 with a Retry-After header make the shipper wait that long (capped here) before
+    # the next send instead of its own exponential backoff. Without the header the backoff applies as before.
+    retry_after_max_seconds: float = Field(default=120.0, ge=0)
+    # Audit #189 (4) B: a batch the server answers with HTTP 5xx (not 502/503/504) in this many flush cycles in a
+    # row is split in halves to find the event it chokes on. That event is DROPPED (not spooled to disk) and reported
+    # in an agent.health event (id, kind, dataset, size; never its content), but only when other events were accepted
+    # in the same pass and a control request succeeded afterwards. A down server never causes a drop. 0 = never split.
+    poison_after_failures: int = Field(default=3, ge=0)
+    # Audit #196: every N seconds one agent.health event per log source with its totals (lines, parser errors,
+    # unparsed lines, lost bytes) and its lag (file size - read position). 0 = off.
+    log_stats_seconds: float = Field(default=60.0, ge=0)
+    # While a log still has unread data after a poll, the agent reads again without waiting for log_poll_seconds, at
+    # most this many polls in a row (then it waits once, so the host sensor and the shipper get their turn), and
+    # not while the shipper is backing off or holds more than half of max_buffer_events. 0 = always wait.
+    log_catchup_max_polls: int = Field(default=20, ge=0)
+    # Server side (detector sensor.log_lag): alert when a log source reports a lag of at least this many bytes
+    # in its periodic stats. 0 = off.
+    log_lag_alert_bytes: int = Field(default=64 * 1024 * 1024, ge=0)
     # --- server-side knobs for host telemetry (read by enrich/ports.py and detectors/net_port_scan.py) ---
     # First PORT_SNAPSHOT from an unknown host: "info" emits PORT_CHANGE(opened) marked initial (alerts at
     # info severity), "learn" silently records the listeners as the host's starting state.

@@ -98,6 +98,8 @@ class Agent:
                 batch_size=self.cfg.batch_size,
                 max_buffer=self.cfg.max_buffer_events,
                 max_retries=self.cfg.max_retries,
+                retry_after_max=self.cfg.retry_after_max_seconds,
+                poison_after_failures=self.cfg.poison_after_failures,
                 verify=self.cfg.verify_tls,
             )
         return self._shipper
