@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError
 
 from tokiwa import runtime
-from tokiwa.config import Settings, ServerSettings, reset_settings_cache
+from tokiwa.config import ServerSettings, Settings, reset_settings_cache
 from tokiwa.db.models.telemetry import EventRow
 from tokiwa.db.session import session_scope
 from tokiwa.pipeline.store import store_events
