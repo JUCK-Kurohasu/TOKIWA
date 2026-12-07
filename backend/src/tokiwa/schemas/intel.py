@@ -38,6 +38,9 @@ class AssetIn(BaseModel):
     owner: str | None = None
     tags: list[str] = Field(default_factory=list)
     notes: str | None = None
+    # Audit #217: refuse response actions (block_ip, rate_limit, tarpit, deceive, nftables_block) whose target overlaps
+    # this asset's ips. Off by default.
+    protected_from_block: bool = False
 
 
 class Asset(AssetIn, ORMModel):

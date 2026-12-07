@@ -28,7 +28,7 @@ import os
 import sys
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field, SecretStr, field_validator
@@ -444,6 +444,34 @@ class ResponseSettings(BaseModel):
     auto_approve_cooldown_minutes: int = 24 * 60
     default_ttl_minutes: int = 60
     max_ttl_minutes: int = 60 * 24 * 7
+    # Audit #129 (b): an address blocked again after an earlier block ran its course gets a longer TTL, decided when
+    # the proposal is made and written into its reason, so the approver sees it. ttl_escalation_steps_minutes[n-1]
+    # is the TTL floor of the n-th block of the same action type + target (the last step repeats); the first block
+    # keeps the requested / default TTL. The floor never shortens a longer TTL a person or a verdict asked for and
+    # is capped by max_ttl_minutes. A proposal that policy will auto-approve keeps its base TTL (a person never
+    # saw the longer one). Only blocks that ran and expired count; rejected / failed / reverted ones do not
+    # (a person or a setting said they were wrong). TODO(verify): the 1h -> 6h -> 24h ladder and the 30 days are
+    # starting values, tune them with real recidivism data.
+    ttl_escalation_enabled: bool = True
+    ttl_escalation_steps_minutes: list[Annotated[int, Field(ge=1)]] = Field(
+        default_factory=lambda: [60, 360, 1440], min_length=1
+    )
+    ttl_escalation_lookback_days: int = Field(default=30, ge=1)
+    # Audit #129 (a), opt-in: new evidence (another alert / incident) for the target of an *active* Gate action
+    # moves its expiry to at least now + default_ttl_minutes, never beyond executed_at + max_ttl_minutes. Written to
+    # the audit log (response.extend). nftables_block is not extended: its element carries its own kernel timeout.
+    extend_on_evidence: bool = False
+    # Audit #187: when a network proposal is made, other actor sessions / user agents / users who logged in
+    # successfully from the same address in this window are counted and stored with the proposal. Above any of the
+    # limits the proposal is not auto-approved (a person decides) and carries a warning: the address is probably
+    # shared (public VPN, Tor exit, cloud NAT) and not in shared_cidrs. 0 hours = no estimate, no check.
+    # TODO(verify): the limits are conservative starting values.
+    impact_window_hours: int = Field(default=24, ge=0)
+    impact_max_sessions: int = Field(default=10, ge=0)
+    impact_max_user_agents: int = Field(default=4, ge=0)
+    impact_max_login_users: int = Field(default=1, ge=0)
+    # Audit #202: window for "this address also reached us on a path that does not go through the Gate".
+    gate_coverage_window_hours: int = Field(default=24, ge=0)
     nftables_enabled: bool = False
     # nft binary used by the nftables_block executor (fixed argv template, never a shell).
     nftables_binary: str = "nft"
