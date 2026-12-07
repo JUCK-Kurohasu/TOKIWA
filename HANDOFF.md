@@ -3,7 +3,7 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-07（P3・P4・P5: 全レーン統合済み・draft PR #251、翻訳レーン実行中（下の最初の節）。監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理・PR JUCK-Kurohasu/TOKIWA#241・「簡単な Issue の片付け」PR JUCK-Kurohasu/TOKIWA#242・
+最終更新: 2026-12-07（P3・P4・P5: 全レーン（翻訳含む）統合済み・draft PR #251（下の最初の節）。監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理・PR JUCK-Kurohasu/TOKIWA#241・「簡単な Issue の片付け」PR JUCK-Kurohasu/TOKIWA#242・
 監査の残りの P1（Gate）・P2（Web 検知）と「判断だけで閉じられる」6 件の PR JUCK-Kurohasu/TOKIWA#243 は **すべて main にマージ済み**
 （#243 は 2026-12-05 02:43 UTC、main = `7c3bf0c`）。#243 のテストで固定した既知の穴 2 件を #247・#248 に切り出し済み（下の最初の節））
 状態: **第 1 波はすべて main にマージ済み**。GitHub Actions の CI 全ジョブ緑（#242 の head で確認）。
@@ -36,7 +36,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   L4 ホスト・IDS（#216 #217(2) #218）、L5a 保持・容量（#80 #171 #231）→ L5b 自己監視（#79）、L6 LLM 監査（#78）、L7 バックアップ（#204）。
 - **状態（2026-12-07 13 時台 UTC）**: L1・L2・L3・L4・L5a・L6+L7・L5b（#79）・UI は完了し、`claude/optimistic-lovelace-v7xlvq` に 1 本ずつマージ済み。
   draft PR JUCK-Kurohasu/TOKIWA#251（CI 全ジョブ緑: `abf636d` で確認。PostgreSQL の pytest を含む）。全体テストは統合の各段階で junit を確認
-  （L5a 後 3067 件、L2・L3 後 3155 件、すべて通過。L5b 後は実行中）。フロントは typecheck・lint・build・vitest 106 件が通過。
+  （L5a 後 3067 件、L2・L3 後 3155 件、L5b 後 3198 件、すべて通過）。フロントは typecheck・lint・build・vitest 106 件が通過。
   - 統合で直したこと: Alembic を一列に（`0003` = 通知 outbox（L1）、`0004` = 資産の `protected_from_block`（L2）。共通指示の `0003_<lane>` は
     `tests/core/test_migrations.py` の 4 桁数字検査に反するため各レーンが `0003` にしていた）。センサー状態 API（L4）に L3 のログソース統計を配線。
     `cli.py` の `_SUBCOMMANDS` の衝突（backup / retention）を解消。UI の「-0 秒」表示を修正。トークン作成ダイアログに `metrics` スコープ。
@@ -45,7 +45,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   - #79 の `/metrics` は新スコープ `metrics` のトークン必須（パス `/api/v1/metrics`）。「管理者トークン必須」の**解釈**であってユーザーの新しい判断ではない。
     エージェントのハートビートは専用の `POST /api/v1/ingest/heartbeat`（イベントにしない）。Gate は既存のポリシー取得と `sensor.gate_silent` で足りるので変更なし。
     重複防止は `settings_kv` の claim（ジョブは全プロセスで走る。リーダー選出なし）。
-  - 実行中: **翻訳レーン**（Wiki 9 ページ × 英・中・西）。
+  - 翻訳レーン（Wiki 9 ページ × 英・中・西）も統合済み。翻訳で見つかった日本語側の 3 か所（Troubleshooting の誤記・空白、Web-UI の文の位置）は 4 言語で修正。
   - **要判断（ユーザー）**: `notify.default_min_severity` の既定は `high` なので、既定のままだと自己監視のアラートで通知に届くのは予算 100%（high）だけ。
     沈黙・予算 80%・滞留（medium）はアラート一覧に出るだけ。候補: (a) このまま（docs に記載済み）、(b) `system.sensor_silent` を high に上げる、
     (c) `system.*` だけ最小重大度を無視して通知する設定を足す。
@@ -53,7 +53,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   - 推測のまま置いた値（実運用で要調整）: 再犯 TTL 60→360→1440 分、#187 影響しきい値 10/4/1、承認依頼のまとめ窓 60 秒、outbox 30 秒〜1 時間、
     保持期間（events 30 日など）、縮退 5%・逼迫 10%、沈黙 15 分、予算 50/80/100%（余白 5 ポイント）、滞留 100 件 / 30 分。
     L2 の「ログイン成功ユーザー数」はラベル `auth.outcome` / `auth.user` の仮規約（同梱センサーは出さない）。Zeek notice の `src` が攻撃側かどうか（L4）はソース未確認。
-  - 残り: 翻訳レーンの統合 → 全テスト → PR 本文の更新 → ready for review はユーザー判断。
+  - 残り: 上の「要判断」（自己監視の通知の重大度）→ ready for review / マージはユーザー判断。
 - **既定動作の変更（PR に必ず書く）**: #80 保持で古いデータが消える（監査ログ・トリップ・閲覧ログは消さない、初回は起動 60 分後）、#171 空き 5% 未満で生ボディを保存しない・
   保存失敗は 503、#129 再犯の TTL 延長、#187 影響大で自動承認が止まる、attacker_ip の無い IDS アラートは提案を作らない、#216 SYN_RECV はポート別サマリ、
   #218 `sensor.clock_skew` 既定有効、#79 readiness の `llm_budget`（予算超過で degraded。LB は `/health` を使う）・`tokiwa.` dataset の 422・エージェントのアイドル時ハートビート、#199 承認依頼の再送・#188 まとめ送り、#103 宛先 IP の固定、#78 予算に未書き込み分を計上、
