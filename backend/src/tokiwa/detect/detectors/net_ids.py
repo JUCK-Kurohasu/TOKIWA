@@ -8,6 +8,14 @@ Severity mapping (tunable in the tables below):
 
 ``rule_id`` is ``<engine>:<signature id or note>`` so dashboards can rank individual signatures, while the
 detector itself can still be toggled as one unit (``net.ids_alert``).
+
+Entities (issue #217): ``attacker_ip`` / ``victim_ip`` name the two sides explicitly, so a response proposal never has
+to guess from ``source_ip`` / ``dest_ip`` which one is ours. Suricata alerts are attributed by the sensor
+(``sensors/suricata.py``, audit #123: ``Event.source`` is already the attacking side, ``to_client`` swapped), so both
+are always set. A Zeek notice is different: ``src`` is only the attacker for the notices that say so (``_ZEEK_NOTES``,
+last column). For the others (software inventory, packet loss, invalid certificate of a server *we* contacted, ...)
+neither entity is set, and a consumer must treat "no ``attacker_ip``" as "nobody to act against". ``source_ip`` /
+``dest_ip`` / ``dest_port`` stay as they were (the raw sides of the record).
 """
 
 from __future__ import annotations
@@ -21,17 +29,23 @@ from tokiwa.util import short_hash
 
 _SURICATA_SEVERITY = {1: Severity.HIGH, 2: Severity.MEDIUM, 3: Severity.LOW}
 
-# note prefix -> (severity, category, mitre)
-_ZEEK_NOTES: list[tuple[str, Severity, AlertCategory, tuple[str, ...]]] = [
-    ("Scan::", Severity.MEDIUM, AlertCategory.SCAN, ("T1046",)),
-    ("SSH::Password_Guessing", Severity.HIGH, AlertCategory.CREDENTIAL_ATTACK, ("T1110",)),
-    ("FTP::Bruteforcing", Severity.HIGH, AlertCategory.CREDENTIAL_ATTACK, ("T1110",)),
-    ("HTTP::SQL_Injection", Severity.HIGH, AlertCategory.EXPLOIT_ATTEMPT, ("T1190",)),
-    ("SSL::Invalid_Server_Cert", Severity.LOW, AlertCategory.IDS, ()),
-    ("Weird::", Severity.LOW, AlertCategory.ANOMALY, ()),
-    ("CaptureLoss::", Severity.INFO, AlertCategory.OTHER, ()),
-    ("PacketFilter::", Severity.INFO, AlertCategory.OTHER, ()),
-    ("Software::", Severity.INFO, AlertCategory.OTHER, ()),
+# note prefix -> (severity, category, mitre, src_is_attacker)
+# ``src_is_attacker`` (issue #217): the notice's ``src`` is the offending side. TODO(verify): this follows Zeek's
+# policy scripts as remembered (Scan::*, SSH::Password_Guessing, FTP::Bruteforcing and HTTP::SQL_Injection_Attacker
+# set ``$src`` to the originator doing it) and was not checked against a Zeek source tree here. The *_Victim variant
+# of the SQL injection notice is excluded on purpose (its ``src`` is probably the attacked server). When unsure the
+# flag is False: a missing ``attacker_ip`` costs a proposal, a wrong one blocks an innocent address.
+_ZEEK_NOTES: list[tuple[str, Severity, AlertCategory, tuple[str, ...], bool]] = [
+    ("Scan::", Severity.MEDIUM, AlertCategory.SCAN, ("T1046",), True),
+    ("SSH::Password_Guessing", Severity.HIGH, AlertCategory.CREDENTIAL_ATTACK, ("T1110",), True),
+    ("FTP::Bruteforcing", Severity.HIGH, AlertCategory.CREDENTIAL_ATTACK, ("T1110",), True),
+    ("HTTP::SQL_Injection_Victim", Severity.HIGH, AlertCategory.EXPLOIT_ATTEMPT, ("T1190",), False),
+    ("HTTP::SQL_Injection", Severity.HIGH, AlertCategory.EXPLOIT_ATTEMPT, ("T1190",), True),
+    ("SSL::Invalid_Server_Cert", Severity.LOW, AlertCategory.IDS, (), False),
+    ("Weird::", Severity.LOW, AlertCategory.ANOMALY, (), False),
+    ("CaptureLoss::", Severity.INFO, AlertCategory.OTHER, (), False),
+    ("PacketFilter::", Severity.INFO, AlertCategory.OTHER, (), False),
+    ("Software::", Severity.INFO, AlertCategory.OTHER, (), False),
 ]
 
 # Suricata classtype text (alert.category) hints -> category
@@ -51,11 +65,22 @@ def _fp(*parts: object) -> str:
     return key if len(key) <= 128 else f"{parts[0]}|{short_hash(key, 32)}"
 
 
+def source_is_attacker(ids: IdsInfo) -> bool:
+    """Whether ``Event.source`` of this IDS event is the attacking side (see the module docstring)."""
+    if (ids.engine or "").lower() != "zeek":
+        return True  # Suricata: attributed by the sensor (audit #123)
+    note = ids.signature or ""
+    for prefix, _, _, _, attacker in _ZEEK_NOTES:
+        if note.startswith(prefix):
+            return attacker
+    return False  # an unknown notice: nobody to act against
+
+
 def classify(ids: IdsInfo) -> tuple[Severity, AlertCategory, tuple[str, ...]]:
     engine = (ids.engine or "").lower()
     if engine == "zeek":
         note = ids.signature or ""
-        for prefix, sev, cat, mitre in _ZEEK_NOTES:
+        for prefix, sev, cat, mitre, _ in _ZEEK_NOTES:
             if note.startswith(prefix):
                 return sev, cat, mitre
         return Severity.MEDIUM, AlertCategory.IDS, ()
@@ -95,6 +120,11 @@ class IdsAlertDetector(Detector):
             entities["dest_ip"] = event.destination.ip
         if event.destination and event.destination.port is not None:
             entities["dest_port"] = str(event.destination.port)
+        if source_is_attacker(ids):
+            if src:
+                entities["attacker_ip"] = src
+            if event.destination and event.destination.ip:
+                entities["victim_ip"] = event.destination.ip
         return [
             self.draft(
                 event,
