@@ -4,7 +4,7 @@
  * OWNER: frontend-intel.
  */
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Boxes, Pencil, Plus, Search, Trash2 } from "lucide-react";
+import { Boxes, Pencil, Plus, Search, ShieldCheck, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { api } from "@/api/client";
 import type { Asset, Page } from "@/api/types";
@@ -59,6 +59,8 @@ const strings = {
       "「{name}」を削除します。関連する脆弱性一致も参照できなくなる場合があります。この操作は取り消せません。",
     loadingAsset: "資産を読み込み中…",
     edit: "編集",
+    protectedBadge: "遮断から保護",
+    protectedTitle: "この資産のアドレスと重なる遮断は、提案・実行・Gate 配信で拒否されます",
   },
   en: {
     title: "Assets",
@@ -80,6 +82,9 @@ const strings = {
       'Delete "{name}". Related vulnerability matches may no longer be viewable. This cannot be undone.',
     loadingAsset: "Loading asset…",
     edit: "Edit",
+    protectedBadge: "Protected from blocking",
+    protectedTitle:
+      "Blocks that overlap this asset's addresses are refused at proposal, execution and Gate delivery",
   },
 };
 
@@ -206,6 +211,12 @@ function AssetsPage() {
                         >
                           {a.name}
                         </button>
+                        {a.protected_from_block && (
+                          <Badge tone="accent" className="mt-0.5" title={L.protectedTitle}>
+                            <ShieldCheck className="h-3 w-3" aria-hidden />
+                            {L.protectedBadge}
+                          </Badge>
+                        )}
                         {a.tags.length > 0 && (
                           <div className="mt-0.5 flex flex-wrap gap-1">
                             {a.tags.slice(0, 4).map((tag) => (
