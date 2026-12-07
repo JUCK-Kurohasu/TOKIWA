@@ -18,6 +18,7 @@ Docker イメージでは `tokiwa ...`（またはコンテナの引数として
 | `tokiwa sim` | ラボ用トラフィックシミュレータ |
 | `tokiwa eval` | 評価ハーネス |
 | `tokiwa data` | 特定の IP・セッションのデータの削除・書き出し |
+| `tokiwa backup` | SQLite DB と鍵ファイルのバックアップ・検証・復元 |
 
 > ⚠️ DB に直接アクセスするコマンド（`user`、`token`、`intel` など）は、サーバーと **同じ設定**（同じカレントディレクトリ、
 > または同じ `TOKIWA_DATABASE__URL`）で実行してください。既定の DB パス `./data/tokiwa.db` は相対パスです。
@@ -112,6 +113,15 @@ tokiwa db upgrade              # 未適用の移行を実行（先にバック�
 DB はスキーマの版を持ち、サーバーは古い版の DB では起動しません（バックアップを取ってから `db upgrade`）。版管理の導入前の DB は
 起動時に自動で最新版まで上げます。新しい TOKIWA が上げた DB では常に起動しません（ダウングレードは非対応）。`status` の終了コードは
 0（最新・空）/ 1（未適用・版管理前）/ 2（新しすぎる・欠落）。`tokiwa db revision -m "..."` は開発者向け（移行スクリプトの作成）。
+
+## tokiwa backup create / verify / restore
+
+`tokiwa backup create --out DIR [--keys-only]` は `DIR/tokiwa-backup-<UTC 時刻>/` に、SQLite の DB（オンラインバックアップ API。稼働中でも一貫。`-wal`/`-shm` なしの 1 ファイル）、`secret.key`、`deception.key`、あれば `gate-policy-signing.key`、`manifest.json`（作成時刻・バージョン・スキーマの版・ユーザー数・各ファイルの SHA-256）を作ります。作成後に `PRAGMA integrity_check` とユーザー数 > 0 を確認し、失敗したらバックアップを残しません。`tokiwa backup verify BACKUP_DIR` はマニフェストのハッシュ・`integrity_check`・ユーザー数を確かめるだけで何も変えません。`tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` は検証してから戻します。
+
+- **秘密が平文で入ります**（JWT 署名鍵・デセプションの鍵リング・Gate のポリシー署名鍵・パスワードと API トークンのハッシュを含む DB）。ファイル 600・ディレクトリ 700 で作り、CLI は中身を表示しませんが、TOKIWA は暗号化しません。ホストの外へ出す前に暗号化してください。マニフェストのハッシュは事故（途中で切れたコピーなど）の検出用で、改ざんの検出ではありません。
+- 復元は **サーバーを止めてから**。復元先の DB にユーザーがいる、または `-shm`/`-wal` が隣にある（動いている・落ちた）ときは `--force` なしでは拒否（終了コード 2）。`--force` でも、置き換える前の DB・鍵は `*.before-restore-<時刻>` に残します。鍵ファイルは 600 に直します。復元した DB が古い版なら `tokiwa db status` / `db upgrade`。
+- PostgreSQL 構成では DB を取らず、`--keys-only` を付けない限り `create` は拒否します（鍵だけのバックアップを完全なバックアップと取り違えないため）。DB は `pg_dump` / `pg_restore`（`docs/deploy.md` §7）。SQLite のバックアップを PostgreSQL 構成へ戻すことも拒否します（`--keys-only` で鍵だけ戻せます）。
+- 終了コード: 0 成功 / 1 エラー（検証失敗など） / 2 拒否（`--force` が要る・PostgreSQL・サーバー稼働の疑い）。
 
 ## tokiwa data purge / export
 
