@@ -11,6 +11,11 @@ is counted (``dropped_bytes``, reported in ``agent.health``). Audit #122: :meth:
 the last fully emitted line, which the agent saves after a successful send and :meth:`FileTailer.resume_from` uses
 after a restart, so lines written while the agent was down are read instead of skipped.
 
+Audit #196: a copytruncate that regrows past our read offset before the next poll is no longer missed. The tailer
+remembers a hash of the file's first bytes (:data:`positions.HEAD_BYTES`); a log only ever grows at its end, so a
+changed head on the same inode means the file was rewritten in place. The same fingerprint is saved with the
+position (:meth:`FileTailer.checkpoint`) and checked after a restart.
+
 All file I/O is blocking and meant to run via ``asyncio.to_thread`` (see :class:`LogSource`).
 """
 
@@ -26,6 +31,7 @@ from pathlib import Path
 from typing import BinaryIO, Literal
 
 from tokiwa.schemas.events import Event, EventKind
+from tokiwa.sensors import positions as _positions
 from tokiwa.sensors.normalize import ParseContext, ParseStats
 from tokiwa.util import short_hash, utcnow
 
@@ -58,7 +64,8 @@ class FileTailer:
         self.truncations = 0
         self.dropped_bytes = 0  # unread bytes lost to a copytruncate (#69)
         self._last_size = 0
-        self._resume: tuple[int, int, int] | None = None  # (dev, ino, offset) to continue from (#122)
+        self._resume: _positions.Checkpoint | None = None  # where to continue from after a restart (#122)
+        self._head: tuple[int, str] | None = None  # (length, hash) of the file's first bytes (#196)
         # A rotated-away file still being drained: (handle, identity, read position, partial line)
         self._old: tuple[BinaryIO, tuple[int, int], int, bytes] | None = None
 
@@ -89,8 +96,17 @@ class FileTailer:
         if self._fh is None:
             resume = self._resume
             self._resume = None
-            if resume is not None and resume[:2] == ident and st.st_size >= resume[2]:
-                self._open(seek_end=False, offset=resume[2])  # same file as before the restart (#122)
+            if resume is not None and resume.position[:2] == ident and st.st_size >= resume.offset:
+                self._open(seek_end=False, offset=resume.offset)  # same file as before the restart (#122)
+                if resume.head_len > 0:
+                    self._head = (resume.head_len, resume.head_hash)
+                    if self._head_changed():  # rewritten in place while stopped and regrown past the offset
+                        log.warning(
+                            "%s was rewritten while the agent was stopped (first bytes differ); reading it from "
+                            "the start",
+                            self.path,
+                        )
+                        self._restart_from_top(lost=0)
             else:
                 if resume is not None:
                     log.warning(
@@ -108,17 +124,12 @@ class FileTailer:
             if not self._drain_old(out):
                 return out
             self._open(seek_end=False)
-        elif st.st_size < self._pos:
+        elif st.st_size < self._pos or self._head_changed():
             lost = max(0, self._last_size - self._pos)
             log.warning(
                 "%s was truncated in place; reading from the start (%d unread bytes lost)", self.path, lost
             )
-            assert self._fh is not None
-            self._fh.seek(0)
-            self._pos = 0
-            self._buf = b""
-            self.truncations += 1
-            self.dropped_bytes += lost
+            self._restart_from_top(lost=lost)
         self._last_size = st.st_size
         if self._fh is not None:
             out.extend(self._read_available(final=False))
@@ -130,9 +141,37 @@ class FileTailer:
             return None
         return (*self._ident, self._pos - len(self._buf))
 
-    def resume_from(self, position: tuple[int, int, int]) -> None:
-        """Continue from a saved :meth:`position` when the file is still the same one (checked on first read)."""
-        self._resume = position
+    def checkpoint(self) -> _positions.Checkpoint | None:
+        """:meth:`position` plus the file size and head fingerprint, for the positions file (#196)."""
+        pos = self.position()
+        if pos is None:
+            return None
+        head_len, head = self._head if self._head is not None else (0, "")
+        return _positions.Checkpoint(*pos, size=self._last_size, head_len=head_len, head_hash=head)
+
+    def resume_from(self, position: tuple[int, int, int] | _positions.Checkpoint) -> None:
+        """Continue from a saved position when the file is still the same one (checked on first read)."""
+        self._resume = (
+            position if isinstance(position, _positions.Checkpoint) else _positions.Checkpoint(*position)
+        )
+
+    def pending_bytes(self) -> int:
+        """Bytes known to be unread after the last poll (a rotated file still draining, or more than one poll's worth)."""
+        pending = 0
+        if self._old is not None:
+            with contextlib.suppress(OSError):
+                pending += max(1, os.fstat(self._old[0].fileno()).st_size - self._old[2])
+        if self._fh is not None:
+            pending += max(0, self._last_size - self._pos)
+        return pending
+
+    def lag_bytes(self) -> int:
+        """File size minus the offset after the last emitted line (a partial last line counts as lag)."""
+        pos = self.position()
+        return max(0, self._last_size - pos[2]) if pos is not None else 0
+
+    def size_bytes(self) -> int:
+        return self._last_size
 
     def read_head(self, max_bytes: int = 65536) -> list[str]:
         """First lines of the current file (for formats with a header, e.g. Zeek TSV ``#fields``)."""
@@ -152,6 +191,41 @@ class FileTailer:
         self._close()
 
     # -- internals ------------------------------------------------------------------------------------
+    def _head_changed(self) -> bool:
+        """True when the first bytes of the open file are not what they were (rewritten in place).
+
+        The fingerprint covers the bytes that existed when it was taken and is extended while the file is shorter
+        than HEAD_BYTES; an append-only log never changes them."""
+        fh = self._fh
+        if fh is None:
+            return False
+        try:
+            if self._head is not None:
+                length, digest = self._head
+                fh.seek(0)
+                current = fh.read(length)
+                if len(current) < length or _positions.head_hash(current) != digest:
+                    return True
+                if length >= _positions.HEAD_BYTES:
+                    return False
+            fh.seek(0)
+            data = fh.read(_positions.HEAD_BYTES)
+        except OSError:
+            return False
+        if data and (self._head is None or len(data) > self._head[0]):
+            self._head = (len(data), _positions.head_hash(data))
+        return False
+
+    def _restart_from_top(self, *, lost: int) -> None:
+        assert self._fh is not None
+        self._fh.seek(0)
+        self._pos = 0
+        self._buf = b""
+        self._head = None
+        self.truncations += 1
+        self.dropped_bytes += lost
+        self._head_changed()  # fingerprint of the rewritten file
+
     def _drain_old(self, out: list[tuple[tuple[int, int, int], str]]) -> bool:
         """Read the rotated-away file; True once it is finished (and closed)."""
         assert self._old is not None
@@ -180,11 +254,13 @@ class FileTailer:
         self._fh = fh
         self._ident = (st.st_dev, st.st_ino)
         self._buf = b""
+        self._head = None
         if seek_end:
             self._pos = fh.seek(0, os.SEEK_END)
         else:
             self._pos = offset
         self._last_size = st.st_size
+        self._head_changed()  # take the head fingerprint now (a later copytruncate + regrowth must be noticed)
 
     def _close(self) -> None:
         if self._fh is not None:
@@ -194,6 +270,7 @@ class FileTailer:
         self._ident = None
         self._buf = b""
         self._pos = 0
+        self._head = None
 
     def _read_available(self, *, final: bool) -> list[tuple[tuple[int, int, int], str]]:
         assert self._fh is not None and self._ident is not None
@@ -259,6 +336,7 @@ class LogSource:
         parser: LineParser,
         *,
         report_seconds: float = HEALTH_REPORT_SECONDS,
+        stats_seconds: float = 0.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.tailer = tailer
@@ -266,6 +344,9 @@ class LogSource:
         self.lines = 0
         self.errors = 0
         self.report_seconds = report_seconds
+        self.stats_seconds = stats_seconds  # 0 = no periodic stats event
+        self._next_stats = 0.0
+        self._last_stats_lines = 0
         self._clock = clock
         self._next_report = 0.0
         self._reported = ParseStats()
@@ -360,6 +441,7 @@ class LogSource:
             host=ctx.host if ctx else None,
             message=message[:1000],
             labels={
+                "health.type": "parse",
                 "health.source": self.name[:512],
                 "health.parser": self.parser.name,
                 "health.unparsed": str(delta.unparsed + max(new_errors, 0)),
@@ -369,6 +451,93 @@ class LogSource:
                 "health.lines": str(self.lines),
                 "health.dropped_bytes": str(max(0, dropped)),
             },
+        )
+
+    def stats_event(self) -> Event | None:
+        """Periodic ``agent.health`` event (``health.type=stats``) with this source's totals and lag (#196).
+
+        Cumulative values since the agent started carry a ``_total`` suffix on purpose: ``sensor.log_parse_failures``
+        reads ``health.unparsed`` / ``health.bad_time`` / ``health.dropped_bytes`` of *parse* reports as new
+        problems, and these are not. ``health.lag_bytes`` = file size minus the offset after the last line read.
+        """
+        if self.stats_seconds <= 0:
+            return None
+        now = self._clock()
+        if now < self._next_stats:
+            return None
+        window = (
+            self.stats_seconds if self._next_stats == 0.0 else now - (self._next_stats - self.stats_seconds)
+        )
+        self._next_stats = now + self.stats_seconds
+        stats = self.stats
+        lag, size = self.tailer.lag_bytes(), self.tailer.size_bytes()
+        ctx = self.ctx
+        recent = self.lines - self._last_stats_lines
+        self._last_stats_lines = self.lines
+        return Event(
+            timestamp=utcnow(),
+            kind=EventKind.CUSTOM,
+            dataset=HEALTH_DATASET,
+            sensor_id=ctx.sensor_id if ctx else None,
+            host=ctx.host if ctx else None,
+            message=f"{self.name}: {self.lines} line(s), lag {lag} byte(s)"[:1000],
+            labels={
+                "health.type": "stats",
+                "health.source": self.name[:512],
+                "health.parser": self.parser.name,
+                "health.lines": str(self.lines),
+                "health.lines_window": str(recent),
+                "health.window_seconds": str(round(window)),
+                "health.errors_total": str(self.errors),
+                "health.unparsed_total": str(stats.unparsed),
+                "health.bad_time_total": str(stats.bad_time),
+                "health.dropped_bytes_total": str(self.tailer.dropped_bytes),
+                "health.lag_bytes": str(lag),
+                "health.size_bytes": str(size),
+                "health.rotations": str(self.tailer.rotations),
+                "health.truncations": str(self.tailer.truncations),
+            },
+        )
+
+    def startup_event(self, a: _positions.ResumeAssessment) -> Event:
+        """``agent.health`` event (``health.type=startup``): what was left unread since the previous stop (#200)."""
+        ctx = self.ctx
+        lost_unknown = a.missed_bytes is None and a.state in ("rotated", "truncated", "missing")
+        parts = [f"{a.unread_bytes} byte(s) to read"]
+        if a.skipped_bytes:
+            parts.append(f"{a.skipped_bytes} byte(s) of existing content skipped (log_start_at: end)")
+        if a.missed_bytes:
+            parts.append(
+                f"at least {a.missed_bytes} byte(s) could not be read (file {a.state} while stopped)"
+            )
+        elif lost_unknown:
+            parts.append(f"file {a.state} while stopped; bytes lost unknown")
+        message = f"{self.name}: " + "; ".join(parts)
+        if a.missed_bytes or lost_unknown:
+            log.warning("log source %s", message)
+        else:
+            log.info("log source %s", message)
+        labels = {
+            "health.type": "startup",
+            "health.source": self.name[:512],
+            "health.parser": self.parser.name,
+            "health.resume_state": a.state,
+            "health.unread_bytes": str(a.unread_bytes),
+            "health.skipped_bytes": str(a.skipped_bytes),
+            "health.missed_known": "false" if a.missed_bytes is None else "true",
+            "health.missed_bytes": str(a.missed_bytes or 0),
+        }
+        if a.rotated_path is not None:
+            labels["health.rotated_path"] = a.rotated_path[:512]
+            labels["health.rotated_unread_bytes"] = str(a.rotated_unread_bytes or 0)
+        return Event(
+            timestamp=utcnow(),
+            kind=EventKind.CUSTOM,
+            dataset=HEALTH_DATASET,
+            sensor_id=ctx.sensor_id if ctx else None,
+            host=ctx.host if ctx else None,
+            message=message[:1000],
+            labels=labels,
         )
 
     def close(self) -> None:
