@@ -73,3 +73,15 @@ async def test_ids_detector_attributes_the_attacker_not_our_server(
     drafts = await IdsAlertDetector().process(alerts[1], DetectionContext(settings))
     assert drafts and drafts[0].source_ip == ATTACKER
     assert drafts[0].entities.get("source_ip") in (None, ATTACKER)
+
+
+async def test_to_client_alert_names_the_flow_initiator_as_attacker(
+    alerts: list[Event], settings: Settings
+) -> None:
+    """Issue #217: parser (#123 swap) -> detector -> ``attacker_ip`` / ``victim_ip``; our own server is the victim."""
+    for ev in (alerts[1], alerts[2], alerts[3]):
+        d = (await IdsAlertDetector().process(ev, DetectionContext(settings)))[0]
+        assert d.entities["attacker_ip"] == ATTACKER and d.entities["victim_ip"] == SERVER
+    # ET Client_Endpoint: the packet source (a malicious server) is the attacker, our client the victim.
+    d = (await IdsAlertDetector().process(alerts[0], DetectionContext(settings)))[0]
+    assert d.entities["attacker_ip"] == "142.11.240.191" and d.entities["victim_ip"] == "192.168.100.237"

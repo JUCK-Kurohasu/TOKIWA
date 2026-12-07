@@ -159,3 +159,42 @@ async def test_ids_alert_rule_id_and_blocked_tag(settings: Settings) -> None:
     assert z.rule_id == "zeek:Scan::Address_Scan" and z.mitre == ["T1046"]
     empty = Event(kind=EventKind.IDS_ALERT, dataset="x", ids=IdsInfo(engine="suricata"))
     assert await det.process(empty, DetectionContext(settings)) == []
+
+
+async def test_ids_alert_names_attacker_and_victim(settings: Settings) -> None:
+    """Issue #217: ``attacker_ip`` / ``victim_ip`` are explicit entities next to the raw source/dest ones."""
+    det = IdsAlertDetector()
+    for event in (_ids("suricata", "ET X", sid=1, severity=1), _ids("zeek", "Scan::Port_Scan")):
+        d = (await det.process(event, DetectionContext(settings)))[0]
+        assert d.entities["attacker_ip"] == "198.51.100.23" and d.entities["victim_ip"] == "10.0.0.5"
+        assert d.entities["source_ip"] == "198.51.100.23" and d.entities["dest_ip"] == "10.0.0.5"
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "Software::Vulnerable_Version",
+        "CaptureLoss::Too_Much_Loss",
+        "PacketFilter::Dropped_Packets",
+        "SSL::Invalid_Server_Cert",
+        "Weird::Activity",
+        "HTTP::SQL_Injection_Victim",
+        "Custom::Thing",
+    ],
+)
+async def test_zeek_notice_without_attacking_side_has_no_attacker_entity(
+    settings: Settings, note: str
+) -> None:
+    """A notice whose ``src`` is our own host / client must never become a block target via ``attacker_ip``."""
+    d = (await IdsAlertDetector().process(_ids("zeek", note), DetectionContext(settings)))[0]
+    assert "attacker_ip" not in d.entities and "victim_ip" not in d.entities
+    assert d.entities["source_ip"] == "198.51.100.23"  # the raw record side is still shown
+
+
+@pytest.mark.parametrize(
+    "note",
+    ["Scan::Address_Scan", "SSH::Password_Guessing", "FTP::Bruteforcing", "HTTP::SQL_Injection_Attacker"],
+)
+async def test_zeek_attacker_notices_name_the_source(settings: Settings, note: str) -> None:
+    d = (await IdsAlertDetector().process(_ids("zeek", note), DetectionContext(settings)))[0]
+    assert d.entities["attacker_ip"] == "198.51.100.23" and d.entities["victim_ip"] == "10.0.0.5"

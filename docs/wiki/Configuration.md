@@ -122,6 +122,10 @@ deception:
 | `prefix_rotation_observe_only` | true | 観察モード。しきい値は実測ではないので、既定では `net.prefix_rotation` のアラートはすべて info（インシデントを作らず、提案も LLM トリアージも走らない。アラート自体は残る）。`details.severity_if_enforced` に「有効なら low / medium」を残し、タグ `observe_only` が付く。数値が合うと分かったら `false`（low / medium）にする |
 | `ai_agent_threshold` | 0.7 | AI エージェントと判定する AI スコアのしきい値 |
 | `max_future_skew_seconds` | 120 | センサーの時計が進んでいても許す秒数。これより未来の時刻のイベントは受信時刻に置き換え、タグ `clock_skew` とラベル `ingest.original_timestamp`（元の時刻）を付ける（監査ログ `ingest.clock_skew` はトークンごとに 10 分に 1 回）。過去の時刻（遅延・再送）はそのまま |
+| `sensor_clock_window_seconds` | 600 | センサー・データセットごとの時計のずれ（イベント時刻 − 受信時刻）の最大値を取る窓。`GET /api/v1/sensors/status` と検知 `sensor.clock_skew` が使います。メモリ内でワーカーごと、再起動で空になります |
+| `sensor_clock_alert_enabled` | true | 時計のずれの検知 `sensor.clock_skew` を使うか |
+| `sensor_clock_alert_after_seconds` | 300 | ずれが `max_future_skew_seconds` を超え続けてからアラートを出すまでの秒数（サーバーの時計） |
+| `sensor_clock_alert_behind` | true | 遅れ方向（時計が遅い、または配送が遅れている。サーバーからは区別できない）も低重大度で出すか。進み方向は確実なので常に出ます |
 | `token_monitor_enabled` / `token_monitor_window_seconds` | true / 300 | 取り込みトークンごとの振る舞いの監視（監査 #40）。ウィンドウごとに件数・dataset・センサー ID を数え、いつもと違えばアラート `sensor.token_anomaly`（送信元 IP なし = 対処の提案にはつながらない） |
 | `token_monitor_warmup_windows` | 12 | この数のウィンドウを見てから判定を始める（それまでは学習のみ）。状態はメモリ上で、再起動で学習し直す |
 | `token_monitor_spike_factor` / `token_monitor_min_events` | 10 / 1000 | 1 ウィンドウの件数が平均のこの倍以上、かつこの件数以上で「量の急増」（medium）。止まっていたエージェントが溜まった分を送ったときも鳴るので、まずエージェントを確認する。初めての dataset（Gate スコープの無いトークンの `gate.*` / `deception.*` は high）・初めてのセンサー ID も medium で報告 |

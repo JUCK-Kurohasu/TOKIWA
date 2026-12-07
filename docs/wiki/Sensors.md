@@ -183,7 +183,7 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
 
 | 収集対象 | オプション | 内容 |
 |---|---|---|
-| ホスト | `--host-sensor`（既定 ON）、`--connections`（既定 ON）、`--interval` | 待ち受けポートの一覧と変化、新しい TCP 接続 |
+| ホスト | `--host-sensor`（既定 ON）、`--connections`（既定 ON）、`--interval` | 待ち受けポートの一覧と変化、新しい確立済み TCP 接続、半開き（SYN_RECV）接続の件数サマリ |
 | nginx | `--nginx <path>`（複数可） | JSON 形式のアクセスログ（形式はリポジトリの `lab/nginx/tokiwa-json.conf`） |
 | Caddy | `--caddy <path>` | JSON アクセスログ |
 | Suricata | `--suricata <path>` | `eve.json` |
@@ -214,6 +214,15 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
 - **新しい接続の上限**: 1 周期の新しい接続が `agent.max_connections_per_cycle`（既定 1000）を超えると、確立済み・外向き・
   プロセスの分かる接続から先に送り、残りは捨てずに次の周期へ回します。超過はポートのスナップショットのラベル
   `connections_truncated` と検知 `sensor.connections_truncated`（中）で分かります（大量のダミー接続で C2 を隠す手口への対策）。
+- **半開き接続（SYN_RECV）は件数サマリ**: 半開き接続は 1 件ずつのイベントにせず、周期ごと・ローカルポートごとに 1 件の
+  `CONNECTION` イベント（`dataset: host.connections`、`network.state: SYN_RECV`）にまとめます。ラベルは新しく現れた件数
+  `syn_recv_new`、そのポートの半開き全体 `syn_recv_total`、送信元の異なり数 `syn_recv_sources`、送信元の例 `syn_recv_sample`
+  （多い順に最大 8 件）で、`connection_summary=syn_recv` が目印です。**`source` は空**です（半開き接続の送信元は詐称できるため、
+  相関・提案の対象にしません）。SYN フラッドで上の上限を使い切ったり大量のイベントを送ったりしなくなりますが、フラッドの送信元を
+  1 件ずつは記録しません（件数と例だけ）。ポートスキャン検知（`net.port_scan`）はサマリの「送信元の例」を 1 ポートへの接触として数えます。
+  そのポートの同じ周期の半開き送信元が例より多いと、その中のスキャナーは数えられません。
+  **既定動作の変更**: 以前は半開き接続も 1 件ずつの `CONNECTION` イベントでした。また、半開きで一度見えた接続が確立しても報告されない
+  不具合も、半開きと確立済みを別々に追うことで直りました。
 - **nginx のログ書式**: `log_format ... escape=json` を使ってください（`lab/nginx/tokiwa-json.conf`）。`escape=json` が無いと
   `"` が `\x22` と書かれて JSON として不正になります。エージェントは復号して取り込みますが、警告を出します。
 - **ログの時刻**: オフセット付き（ISO 8601 の `+09:00` / `Z`、`$time_local` など）が確実です。オフセットの無い時刻（独自書式、
@@ -226,6 +235,29 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   例: ATTACK_RESPONSE）のアラートでは、接続を始めた側を攻撃者（送信元）にします。ルールの `target` があればそれを優先し、
   ET の `metadata.attack_target` が `Client_Endpoint` なら入れ替えません。判断はラベル `suricata.direction` /
   `suricata.attribution` / `suricata.swapped` に、元の向きは `raw` に残ります。
+- **IDS アラートの攻撃側・被攻撃側**: 検知 `net.ids_alert` のアラートは、エンティティ `attacker_ip`（攻撃側）と `victim_ip`
+  （被攻撃側）を分けて持ちます（従来の `source_ip` / `dest_ip` / `dest_port` も残ります）。Suricata は上の向きの判定を使った結果です。
+  Zeek の notice は `src` が攻撃側だと分かっているもの（`Scan::*`、`SSH::Password_Guessing`、`FTP::Bruteforcing`、
+  `HTTP::SQL_Injection_Attacker`）にだけ付けます。`Software::`・`CaptureLoss::`・`SSL::Invalid_Server_Cert`・`Weird::`・
+  未知の notice は、`src` が自組織のホストやクライアントのことがあるので **どちらも付けません**（`attacker_ip` が無い＝対処の対象が無い）。
+
+## センサーの時計のずれ
+
+サーバーは受信のたびに、センサー・データセットごとに「イベント時刻 − 受信時刻」を測り、直近 `detection.sensor_clock_window_seconds`（既定 600 秒）の
+最大値をずれの推定値にします。`GET /api/v1/sensors/status`（ログイン必須。UI は後続）でセンサーごとの値・状態・いつから超えているか・
+受信時に時刻を置き換えた件数を返します。
+
+- **正の値**（進み）は、時計がその値**以上**進んでいる確実な下限です（時計のずれから配送の遅れを引いた値）。
+  `detection.max_future_skew_seconds`（既定 120 秒）を超えた時刻は受信時刻に置き換えられ、タグ `clock_skew` が付きます。
+- **負の値**（遅れ）は、時計が遅れているか、配送が遅れているかのどちらかで、サーバーからは区別できません（エージェント停止後の遅れの取り戻し、
+  ログを先頭から読んだ場合、Zeek の `conn` / Suricata の `flow` のように接続の開始時刻が付く記録も同じに見えます）。窓内で最も新しいイベントの遅れを使うので、
+  新しいイベントが 1 件届けばこの値は小さくなります。
+- 推定値は**メモリ内の値で、ワーカーごと、再起動で空**です（`observing_since` 以降のみ）。`sensor_id` は、トークンを縛っていなければ送る側が決めるため、追跡する数には上限があります。
+- データセットごとに追うので、設定を誤った 1 つのログ（例: オフセットの無い JST のログを UTC と読んでいる）が、ほかのデータセットで
+  打ち消されずに見えます。ずれがちょうど整数時間のときは、時計の狂いより **タイムゾーン設定**（`agent.log_timezone`）を疑ってください。
+- ずれが `max_future_skew_seconds` を `detection.sensor_clock_alert_after_seconds`（既定 300 秒）超え続けると、検知 `sensor.clock_skew` が
+  出ます（進み = 中・確度 0.8、遅れ = 低・確度 0.3。`sensor_clock_alert_behind: false` で遅れ方向は止められます）。送信元 IP は付けないので、
+  対処は提案されません。設定は[設定リファレンス](Configuration)の `detection` を参照してください。
 
 ## 取り込み API（直接送信・LLM アプリ連携）
 
