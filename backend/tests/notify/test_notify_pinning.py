@@ -40,7 +40,16 @@ INTERNAL = "127.0.0.1"
 
 @pytest.fixture(autouse=True)
 def _no_env_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
-    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "NO_PROXY", "no_proxy"):
+    for key in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ):
         monkeypatch.delenv(key, raising=False)
 
 
@@ -135,9 +144,7 @@ async def test_plain_http_keeps_the_host_header_with_port(monkeypatch: pytest.Mo
     monkeypatch.setattr(outbound, "_resolve", RebindingDNS())
     backend = RecordingBackend()
     _install_backend(monkeypatch, backend)
-    await post_json(
-        "http://hooks.example.com:8080/x", {}, allowed_hosts=[], block_private=True, timeout=5.0
-    )
+    await post_json("http://hooks.example.com:8080/x", {}, allowed_hosts=[], block_private=True, timeout=5.0)
     assert backend.connected == [(PUBLIC, 8080)]
     assert "host: hooks.example.com:8080" in b"".join(backend.written).decode("latin-1").lower()
     assert backend.tls_server_names == []
@@ -234,7 +241,8 @@ async def test_real_tcp_goes_to_the_pinned_address_with_the_original_host_header
 
 
 @pytest.mark.parametrize(
-    ("code", "retryable"), [(429, True), (408, True), (500, True), (503, True), (400, False), (404, False), (401, False)]
+    ("code", "retryable"),
+    [(429, True), (408, True), (500, True), (503, True), (400, False), (404, False), (401, False)],
 )
 async def test_http_status_retryability(code: int, retryable: bool) -> None:
     with respx.mock() as mock:
@@ -242,7 +250,9 @@ async def test_http_status_retryability(code: int, retryable: bool) -> None:
             return_value=httpx.Response(code, headers={"retry-after": "120"})
         )
         with pytest.raises(DeliveryError) as ei:
-            await post_json("https://hooks.example.com/x", {}, allowed_hosts=[], block_private=True, timeout=5.0)
+            await post_json(
+                "https://hooks.example.com/x", {}, allowed_hosts=[], block_private=True, timeout=5.0
+            )
     assert ei.value.retryable is retryable
     assert ei.value.retry_after == (120.0 if code in (429, 503) else None)
 
@@ -251,7 +261,9 @@ async def test_timeout_is_retryable() -> None:
     with respx.mock() as mock:
         mock.post("https://hooks.example.com/x").mock(side_effect=httpx.ConnectTimeout("t"))
         with pytest.raises(DeliveryError) as ei:
-            await post_json("https://hooks.example.com/x", {}, allowed_hosts=[], block_private=True, timeout=5.0)
+            await post_json(
+                "https://hooks.example.com/x", {}, allowed_hosts=[], block_private=True, timeout=5.0
+            )
     assert ei.value.retryable
 
 
