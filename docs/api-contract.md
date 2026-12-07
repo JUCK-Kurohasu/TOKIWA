@@ -41,7 +41,7 @@ users / tokens の変更はすべて `audit_log` に記録（パスワード・�
 
 ## 取り込み（`routes/ingest.py` 実装済）
 | POST | /ingest/events | token:ingest | `IngestBatch` → `IngestResult`。トークンに `allowed_datasets` があり範囲外の dataset を含むバッチは **丸ごと 403**（Gate の送信側は 403 を恒久エラーとしてバッチを破棄する）。`Retry-After` 付きの **429**（`server.ingest_events_per_second` 等を設定し、トークンが上限超過。#231）と **503**（DB が書き込めない: ディスク満杯・ロック・接続断。#171）は送信側が保持して再送する（既定 OFF の 429 を除き、保存できなかったバッチが 200 になることはない） |
-| POST | /ingest/heartbeat | token:ingest | 本文なし（あっても 1 KiB まで・無視）→ **204**。トークンの `last_used` / `last_used_ip` を進めるだけ（保存・検知・ingest 失敗率の対象外）。送るものが無いエージェントが `agent.heartbeat_seconds`（60 秒）ごとに送り、`system.sensor_silent` が「静かな」センサーと「止まった」センサーを区別できるようにする（#79）。シッパーのバックオフ・`Retry-After` 中は送らない。古いサーバーは 404（エージェントは 1 時間後に再試行）。`/ingest/events` は dataset が **`tokiwa.` で始まるイベントを含むバッチを丸ごと 422**（TOKIWA 自身の内部 dataset 用の予約。401/403 だとシッパーが保持して再送し続けるため 422）。`last_used` は 429 / 503 で拒否したリクエストでも進める（429 の巻き戻しで「沈黙」に見えないように） |
+| POST | /ingest/heartbeat | token:ingest | 本文なし（あっても 1 KiB まで・無視）→ **204**。トークンの `last_used` / `last_used_ip` を進めるだけ（保存・検知・ingest 失敗率の対象外）。送るものが無いエージェントが `agent.heartbeat_seconds`（60 秒）ごとに送り、`system.sensor_silent` が「静かな」センサーと「止まった」センサーを区別できるようにする（#79）。シッパーのバックオフ・`Retry-After` 中は送らない。古いサーバーは 404（エージェントは 1 時間後に再試行）。`/ingest/events` は dataset が **`tokiwa.` で始まるイベントを含むバッチを丸ごと 422**（TOKIWA 自身の内部 dataset 用の予約。401/403 だとシッパーが保持して再送し続けるため 422）。`last_used` は 429 で拒否したリクエストでも進める（巻き戻しで「沈黙」に見えないように。トークンごとに 60 秒に 1 回まで。503 では進めない: DB のロック待ちが 1 件増えて 503 + `Retry-After` が送信側のタイムアウトになるのを避けるため） |
 
 出所の記録（監査 #40）: サーバーは全イベントの `labels` に `ingest.token_id` / `ingest.token`（送ってきたトークンの id / 名前）を
 付ける。クライアントが送った `ingest.*` ラベルは先に捨てる。トークンに `allowed_sensor_ids` があれば `sensor_id` をその中に強制し、

@@ -634,7 +634,7 @@ TOKIWA 自身の不調（センサーが黙った・LLM の予算が尽きた・
 | 入口 | 認証 | 用途 |
 |---|---|---|
 | `GET /api/v1/health` | なし | **liveness**。常に `{"status": "ok"}`（#93 / #177。Docker の HEALTHCHECK・LB 用。壊れた依存で再起動させない設計） |
-| `GET /api/v1/health/ready` | ログイン（JWT） | **readiness**。`checks` の `database_write` / `storage` / `ingest` / `llm_budget` / `triage_backlog` / `sensors_silent`。`degraded` になるのは前 3 つと、日次予算を使い切った `llm_budget` だけ。`triage_backlog` と `sensors_silent` は件数を載せるだけで `degraded` にしない（センサー 1 台の停止で `?strict=true` が 503 になって LB から外れることを避ける。通知は下のアラートが担う） |
+| `GET /api/v1/health/ready` | ログイン（JWT） | **readiness**。`checks` の `database_write` / `storage` / `ingest` / `llm_budget` / `triage_backlog` / `sensors_silent`。`degraded` になるのは前 3 つと、日次予算を使い切った `llm_budget` だけ（**注意**: LB のヘルスチェックを `/health/ready?strict=true` に向けていると、LLM の予算が尽きた時点でそのインスタンスが外されます。LLM が止まっても ingest は動くので、LB には liveness の `/health` を使い、`strict=true` は監視ツール向けにしてください）。`triage_backlog` と `sensors_silent` は件数を載せるだけで `degraded` にしない（センサー 1 台の停止で `?strict=true` が 503 になって LB から外れることを避ける。通知は下のアラートが担う） |
 | `GET /api/v1/metrics` | **`metrics` スコープの API トークン** | Prometheus 形式。下の指標一覧 |
 
 ### 14.1 自己監視アラート（`system.*`）
@@ -659,7 +659,7 @@ TOKIWA 自身の不調（センサーが黙った・LLM の予算が尽きた・
 - 本文は無視されます。センサーが何を言っても、アラートを**止める**材料にはなりません。トークンの持ち主なら別の場所からでも `last_used` を進められる（盗まれたトークンが本物の沈黙を隠す）ので、アラートの `details.last_used_ip` と `tokiwa token list` の `LAST_IP` を見てください。`--allowed-cidr` で縛ると防げます。
 - 1 つのトークンを複数のセンサーで共有していると区別できません（1 台でも生きていれば「生きている」）。センサーごとにトークンを分けてください。
 - ローテーション（`tokiwa token rotate`）の猶予期間中、旧トークンは使われなくなりますが、新トークンが使われていれば沈黙とは見なしません。
-- 429（`server.ingest_*_per_second`）で拒否した要求も `last_used` を進めます（巻き戻しで「沈黙」に見えないように）。503（DB 不調）は進められないことがあります。
+- 429（`server.ingest_*_per_second`）で拒否した要求も `last_used` を進めます（巻き戻しで「沈黙」に見えないように。トークンごとに 60 秒に 1 回まで）。503（DB 不調）では進めません（ロック待ちの書き込みを増やすと 503 + `Retry-After` が送信側のタイムアウトになるため）。DB が長く不調だった場合も `selfmon.silence_minutes` を超えて使われなかったように見えます。3 分の猶予は**プロセス起動時だけ**なので、再起動なしで DB 不調から復旧した直後の最初の実行では、センサーが再送する前に誤報が出ることがあります（1 度出ても、センサーが戻れば次の沈黙で改めて出るだけです）。
 
 **複数ワーカー / レプリカ**: `@periodic` のジョブはジョブを有効にした**プロセスごと**に走ります（リーダー選出はありません。`tokiwa serve` は uvicorn 1 プロセスです）。複数プロセスにしても 1 つの沈黙・1 つのしきい値越えは 1 件になるよう、「報告済み」は DB（`settings_kv` の `selfmon.claim.*`）に持ちます。アラートと同じトランザクションで書くので、競合しても片方だけが勝ち、再起動でも・人間がアラートを解決済みにしても同じ沈黙は再通知されません。レプリカでジョブを動かしたくなければ `--no-jobs`。
 

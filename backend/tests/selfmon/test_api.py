@@ -91,6 +91,21 @@ async def test_metrics_need_a_token_with_the_metrics_scope(
     assert (await client.get(METRICS, headers={"X-Tokiwa-Token": bad})).status_code == 401
 
 
+async def test_a_metrics_token_can_read_the_metrics_and_nothing_else(client: httpx.AsyncClient) -> None:
+    _, prom = await make_token("prom", ["metrics"])
+    headers = {"X-Tokiwa-Token": prom}
+    assert (await client.post(BATCH, headers=headers, json={"events": [_event(1)]})).status_code == 403
+    assert (await client.post(HEARTBEAT, headers=headers)).status_code == 403
+    assert (await client.get("/api/v1/gate/policy", headers=headers)).status_code == 403
+    for path in (
+        "/api/v1/alerts",
+        "/api/v1/tokens",
+        "/api/v1/health/ready",
+    ):  # user routes want a login, not a token
+        assert (await client.get(path, headers=headers)).status_code in (401, 403), path
+    assert (await client.get(METRICS, headers=headers)).status_code == 200
+
+
 async def test_an_admin_can_create_a_metrics_token_over_the_api(
     client: httpx.AsyncClient, admin_headers: dict[str, str]
 ) -> None:
@@ -225,3 +240,8 @@ async def test_a_rate_limited_sender_is_not_silent(
         minutes=40
     )  # the 429 rolled back the dependency's write
     assert counters.get(counters.INGEST_BATCHES_THROTTLED) == 1
+    # a flood of rejected requests does not become a flood of writes: one refresh per token per minute
+    await set_token(tid, last_used=old)
+    again = await client.post(BATCH, headers=headers, json={"events": [_event(101)]})
+    assert again.status_code == 429
+    assert await _last_used(tid) == old

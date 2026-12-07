@@ -71,6 +71,8 @@ CLOCK_SKEW_AUDIT_INTERVAL_S = 600.0
 _last_skew_audit: dict[str, float] = {}  # token id -> monotonic time of the last audit entry
 _last_limit_log: dict[str, float] = {}  # token id -> monotonic time of the last "rate limited" log line
 RATE_LIMIT_LOG_INTERVAL_S = 60.0
+ALIVE_TOUCH_INTERVAL_S = 60.0
+_last_alive_touch: dict[str, float] = {}  # token id -> monotonic time of the last last_used refresh for a 429
 
 
 def dataset_allowed(dataset: str, patterns: list[str]) -> bool:
@@ -238,7 +240,6 @@ async def ingest_events(batch: IngestBatch, token: IngestToken, request: Request
             raise
         ingest_guard.record(False)
         counters.inc(counters.INGEST_BATCHES_STORAGE_ERROR)
-        await _note_alive(token)
         retry_after = server.ingest_retry_after_seconds
         log.error(
             "ingest: storage unavailable (%s); answering 503, Retry-After %ds (token %s, %d events)",
@@ -260,12 +261,22 @@ async def ingest_events(batch: IngestBatch, token: IngestToken, request: Request
 
 
 async def _note_alive(token: ApiToken) -> None:
-    """Move ``last_used`` for a request the server is about to refuse (429 / 503).
+    """Move ``last_used`` for a request the server refuses with 429.
 
     ``last_used`` is set in the auth dependency's transaction, which is rolled back when the route raises: without
-    this a sender that is rate limited for a long time would look silent to ``system.sensor_silent``. Best effort and
-    a separate short transaction (with the storage failing it will fail too: logged at debug, never raised).
+    this a sender that is rate limited for a long time would look silent to ``system.sensor_silent``. At most one
+    write per token per ``ALIVE_TOUCH_INTERVAL_S`` (per worker; it only saves writes, it decides nothing), because
+    the server is shedding load when this runs. Deliberately *not* done for the 503 below: that path includes SQLite
+    lock timeouts, and a second write waiting for the same lock would turn "503 + Retry-After" (#171) into a client
+    timeout. A 503 may therefore leave ``last_used`` as it was (documented). Best effort, never raises.
     """
+    now = time.monotonic()
+    if now - _last_alive_touch.get(token.id, -ALIVE_TOUCH_INTERVAL_S) < ALIVE_TOUCH_INTERVAL_S:
+        return
+    _last_alive_touch[token.id] = now
+    if len(_last_alive_touch) > 4096:  # bounded: forget the oldest half
+        for k in sorted(_last_alive_touch, key=_last_alive_touch.__getitem__)[:2048]:
+            del _last_alive_touch[k]
     try:
         async with session_scope() as session:
             await session.execute(
