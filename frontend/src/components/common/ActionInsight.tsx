@@ -35,6 +35,8 @@ const strings = {
       "{n} 回目の遮断のため、TTL を {ttl} に延長しています（基本 {base}）。過去 {d} 日に同じ対象への遮断が {p} 回あります。",
     ttlAuto:
       "{n} 回目の遮断ですが、自動承認のため TTL は延長していません（基本 {base} のまま）。過去 {d} 日に同じ対象への遮断が {p} 回あります。",
+    ttlAutoPending:
+      "{n} 回目の遮断ですが、段階延長は適用されていません（提案の時点で自動承認の対象として扱われたため。現在は承認待ちで、TTL は基本の {base} です）。",
     ttlExplicit: "{n} 回目の遮断です。人が TTL を指定したため、延長していません（{base}）。",
     ttlNotLonger: "{n} 回目の遮断です。基本 TTL（{base}）が段階より長いため、延長していません。",
     impactTitle: "影響見積もり",
@@ -54,8 +56,8 @@ const strings = {
     xffTitle: "X-Forwarded-For 由来の送信元",
     xffBody:
       "この提案の根拠のうち {n} 件（証拠 {of} 件中）は、送信元アドレスを X-Forwarded-For ヘッダから取っています。ヘッダは送信側が自由に書けるため、詐称されている可能性があります。実際の接続元と違うアドレスを遮断しても、攻撃元には効かず、無関係なアドレスを遮断する恐れがあります。",
-    xffPeers: "実際の TCP 接続元（Gate が記録）",
-    xffPeersHint: "この値もテレメトリのラベルから読んだもので、送信元によっては信用できません。",
+    xffPeers: "TCP 接続元として記録された値（gate.peer_ip ラベル）",
+    xffPeersHint: "この値もテレメトリのラベルから読んだもので、送信側が書き換えられる場合は信用できません。",
     nonGateTitle: "この経路は Gate を通らないので遮断されません",
     nonGateBody:
       "直近 {h} 時間に、この対象は Gate を通らないデータセットにも現れています。この対処は Gate を通る通信にだけ効きます（提案時点の集計）。",
@@ -83,6 +85,8 @@ const strings = {
       "Block #{n} of this target: the TTL is extended to {ttl} (base {base}). {p} earlier block(s) in the last {d} days.",
     ttlAuto:
       "Block #{n} of this target, but it is auto-approved, so the TTL is not extended (stays at the base {base}). {p} earlier block(s) in the last {d} days.",
+    ttlAutoPending:
+      "Block #{n} of this target, but the escalation was not applied (the proposal was treated as auto-approvable when it was made; it is now waiting for approval, with the base TTL of {base}).",
     ttlExplicit: "Block #{n} of this target. A person chose the TTL, so it is not extended ({base}).",
     ttlNotLonger:
       "Block #{n} of this target. The base TTL ({base}) is already longer than the step, so it is not extended.",
@@ -104,8 +108,9 @@ const strings = {
     xffTitle: "Source taken from X-Forwarded-For",
     xffBody:
       "{n} of this proposal's evidence event(s) ({of} in total) took their source address from the X-Forwarded-For header. The sender can write that header freely, so it may be forged. Blocking an address that is not the real client would not stop the attacker and may block an unrelated address.",
-    xffPeers: "Actual TCP peer (recorded by the Gate)",
-    xffPeersHint: "This value is also read from a telemetry label and is not trustworthy for every sender.",
+    xffPeers: "Recorded as the TCP peer (gate.peer_ip label)",
+    xffPeersHint:
+      "This value is also read from a telemetry label and cannot be trusted where the sender can set labels.",
     nonGateTitle: "This path does not go through the Gate, so it is not blocked",
     nonGateBody:
       "In the last {h} hours this target also appeared in datasets that do not go through the Gate. This action only affects traffic that passes the Gate (snapshot at proposal time).",
@@ -153,7 +158,7 @@ export function ActionCautionBadges({ action }: { action: ResponseAction }) {
   );
 }
 
-function TtlLine({ ttl }: { ttl: NonNullable<ActionInsight["ttl"]> }) {
+function TtlLine({ ttl, waiting }: { ttl: NonNullable<ActionInsight["ttl"]>; waiting: boolean }) {
   const L = useLocal(strings);
   const base = formatTtl(ttl.baseMinutes);
   const common = { n: ttl.nth, base, d: ttl.lookbackDays, p: ttl.nth - 1 };
@@ -165,7 +170,8 @@ function TtlLine({ ttl }: { ttl: NonNullable<ActionInsight["ttl"]> }) {
         : fmt(L.ttlAppliedNoStep, { ...common, ttl: formatTtl(ttl.ttlMinutes) });
       break;
     case "auto_approved":
-      text = fmt(L.ttlAuto, common);
+      // Still waiting for a person (e.g. a blocker withheld the auto-approval): do not say it was auto-approved.
+      text = fmt(waiting ? L.ttlAutoPending : L.ttlAuto, common);
       break;
     case "explicit_ttl":
       text = fmt(L.ttlExplicit, common);
@@ -270,7 +276,7 @@ export function ActionInsightPanel({ action, className }: { action: ResponseActi
   if (!hasInsight(i)) return null;
   return (
     <div className={cn("space-y-2.5 rounded-md border border-line bg-surface-2/40 p-3", className)}>
-      {i.ttl && <TtlLine ttl={i.ttl} />}
+      {i.ttl && <TtlLine ttl={i.ttl} waiting={action.status === "proposed"} />}
       {i.impact && <ImpactBlock impact={i.impact} high={i.highImpact} />}
       {i.xff && (
         <Notice
@@ -280,7 +286,7 @@ export function ActionInsightPanel({ action, className }: { action: ResponseActi
         >
           <p>{fmt(L.xffBody, { n: i.xff.events, of: i.xff.of_events })}</p>
           {i.xff.peer_ips.length > 0 && (
-            <p className="mt-1" title={L.xffPeersHint}>
+            <p className="mt-1">
               {L.xffPeers}:{" "}
               {i.xff.peer_ips.map((ip, k) => (
                 <span key={`${ip}-${k}`}>
@@ -290,6 +296,7 @@ export function ActionInsightPanel({ action, className }: { action: ResponseActi
                   </Mono>
                 </span>
               ))}
+              <span className="block text-[11px]">{L.xffPeersHint}</span>
             </p>
           )}
         </Notice>

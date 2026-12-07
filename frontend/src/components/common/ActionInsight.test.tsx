@@ -4,8 +4,14 @@ import type { ResponseAction } from "@/api/types";
 import { ActionCautionBadges, ActionInsightDetails, ActionInsightPanel } from "./ActionInsight";
 import { hasCaution, hasInsight, readActionInsight } from "./responseInsight";
 
-function act(result: Record<string, unknown>): ResponseAction {
-  return { id: "a1", action_type: "block_ip", target: "203.0.113.9", result } as unknown as ResponseAction;
+function act(result: Record<string, unknown>, status = "active"): ResponseAction {
+  return {
+    id: "a1",
+    action_type: "block_ip",
+    target: "203.0.113.9",
+    status,
+    result,
+  } as unknown as ResponseAction;
 }
 
 const IMPACT = {
@@ -81,6 +87,10 @@ describe("response insight reader (#129 / #186 / #187 / #202)", () => {
     });
     const html2 = renderToStaticMarkup(<ActionInsightPanel action={auto} />);
     expect(html2).toContain("自動承認のため TTL は延長していません");
+    // still waiting for a person (an auto-approval blocker applied): never claim it was auto-approved
+    const waiting = renderToStaticMarkup(<ActionInsightPanel action={act(auto.result, "proposed")} />);
+    expect(waiting).toContain("現在は承認待ち");
+    expect(waiting).not.toContain("自動承認のため TTL は延長していません");
     // not an escalation, so no badge
     expect(renderToStaticMarkup(<ActionCautionBadges action={auto} />)).toBe("");
   });
@@ -135,6 +145,8 @@ describe("response insight reader (#129 / #186 / #187 / #202)", () => {
     expect(html).toContain("X-Forwarded-For 由来の送信元");
     expect(html).toContain("詐称されている可能性があります");
     expect(html).toContain("198.51.100.7");
+    expect(html).toContain("TCP 接続元として記録された値");
+    expect(html).toContain("信用できません");
     expect(renderToStaticMarkup(<ActionCautionBadges action={a} />)).toContain("X-Forwarded-For 由来");
   });
 
