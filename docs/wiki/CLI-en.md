@@ -18,6 +18,7 @@ Use `--help` to see the latest options for each command.
 | `tokiwa sim` | Lab traffic simulator |
 | `tokiwa eval` | Evaluation harness |
 | `tokiwa data` | Delete / export the data of a given IP or session |
+| `tokiwa backup` | Back up, verify and restore the SQLite DB and key files |
 
 > ⚠️ Run commands that access the DB directly (`user`, `token`, `intel`, and so on) with the **same configuration** as the server (the same current directory,
 > or the same `TOKIWA_DATABASE__URL`). The default DB path `./data/tokiwa.db` is a relative path.
@@ -109,6 +110,15 @@ tokiwa db upgrade              # run pending migrations (back up first)
 
 The database carries a schema revision and the server refuses to start on an older one (back up, then `db upgrade`). A database from before schema versioning is brought up to date automatically at startup. A database migrated by a newer TOKIWA always refuses (no downgrades). `status` exits 0 (current / empty), 1 (pending / unversioned) or 2 (too new / missing parts). `tokiwa db revision -m "..."` is for developers (creates a migration script).
 
+## tokiwa backup create / verify / restore
+
+`tokiwa backup create --out DIR [--keys-only]` writes, into `DIR/tokiwa-backup-<UTC time>/`, the SQLite DB (via the online backup API, so it is consistent even while running; a single file with no `-wal`/`-shm`), `secret.key`, `deception.key`, `gate-policy-signing.key` if present, and `manifest.json` (creation time, version, schema revision, user count, and the SHA-256 of each file). After creating it, it checks `PRAGMA integrity_check` and that the user count is > 0; on failure it leaves no backup behind. `tokiwa backup verify BACKUP_DIR` only checks the manifest hashes, `integrity_check` and the user count, and changes nothing. `tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` verifies first, then restores.
+
+- **Secrets are included in plaintext** (the DB contains the JWT signing key, the Deception key ring, the Gate policy-signing key, and the password and API-token hashes). Files are created with mode 600 and directories with 700, and the CLI does not print their contents, but TOKIWA does not encrypt them. Encrypt the backup before it leaves the host. The manifest hashes are for detecting accidents (such as a truncated copy), not for detecting tampering.
+- Restore **only after stopping the server**. It refuses without `--force` (exit code 2) when the target DB has users, or when `-shm`/`-wal` sit next to it (running or crashed). Even with `--force`, the DB and keys being replaced are kept as `*.before-restore-<time>`. Key files are fixed to mode 600. If the restored DB is an older revision, run `tokiwa db status` / `db upgrade`.
+- With a PostgreSQL setup, no DB is taken, and `create` refuses unless you pass `--keys-only` (so a keys-only backup is not mistaken for a full one). Use `pg_dump` / `pg_restore` for the DB (`docs/deploy.md` §7). Restoring a SQLite backup into a PostgreSQL setup is also refused (`--keys-only` restores only the keys).
+- Exit codes: 0 success / 1 error (such as a failed verification) / 2 refused (`--force` required, PostgreSQL, or the server seems to be running).
+
 ## tokiwa data purge / export
 
 ```bash
@@ -123,6 +133,10 @@ lose only the prompt and response text (cost records stay). LLM records are matc
 boundaries (`10.0.0.1` does not match `10.0.0.15`). `export` writes JSONL (one `{"table": ..., "row": {...}}` per line); an
 `--out` file gets mode 600. Both are recorded in the audit log with actor `cli`. Incident summaries, Copilot conversations
 and backups are not covered.
+
+## tokiwa retention run / status / vacuum
+
+For checking and manually running the automatic deletion by retention period (`retention.*` in the [Configuration reference](Configuration-en)). `tokiwa retention run --dry-run` only shows how many rows would be deleted and changes nothing (`--pressure` also shows the result with the shorter retention used when disk space is tight). Without `--dry-run` it deletes right now, without the wait after startup (open incidents, proposed or active responses, evidence of Deception trips, and the audit log are not deleted; it is recorded in the audit log with actor `retention`). `tokiwa retention status` shows the free space and the result of the last run; `tokiwa retention vacuum --yes` returns SQLite space to the OS (it needs free space as large as the DB, and locks writes while it runs; without `--yes` it only checks). The first deletion of the periodic job is deferred so that it does not hit right after an update.
 
 ## tokiwa gate run
 
