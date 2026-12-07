@@ -94,6 +94,9 @@ deception:
 | `server.security_headers` | `true` | 全応答に CSP・`X-Frame-Options: DENY`・`nosniff`・`Referrer-Policy: no-referrer` を付ける。プロキシで独自ポリシーを付ける場合やカスタム UI で CSP が合わない場合のみ `false` |
 | `server.expose_docs` | 自動 | API ドキュメント（`/api/docs`・`/api/openapi.json`）を認証なしで公開するか。未設定なら `env=prod` では公開せず、それ以外では公開する。`true` / `false` を書けばそれが優先 |
 | `server.max_ingest_body_bytes` | 33554432（32 MiB） | `/api/v1/ingest/` のボディ上限。超えたバッチは 413 になり、Gate / エージェントはそのバッチを**破棄**する。`batch_size` を大きくする場合は合わせて上げる |
+| `server.ingest_events_per_second` / `server.ingest_bytes_per_second` | 0 / 0（無制限） | **トークンごと**の ingest の上限（events/秒・bytes/秒。トークンバケット、ワーカーごと）。超えると 429 + `Retry-After`。既定 OFF（障害復帰後のエージェント / Gate がバッファを一気に送るため）。バッチが 1 回でバーストを超えても、赤字で受け付けて返済時間を待たせる（#231） |
+| `server.ingest_burst_seconds` | 10 | 上のバケットの大きさ（レート × 秒） |
+| `server.ingest_retry_after_seconds` | 30 | DB が書き込めないとき ingest が返す 503 の `Retry-After`（秒）。Gate は 429 / 503 の `Retry-After`（上限 300 秒）を読んで待つ（#171） |
 | `auth.login_max_failures` | 5 | 同じユーザー名 × 送信元 IP のログイン失敗がこの回数に達すると、一時的に拒否（429）。0 で無効 |
 | `auth.login_max_failures_per_ip` | 30 | 1 つの送信元 IP からの失敗（ユーザー名を問わない。パスワードスプレー対策）の上限。0 で無効 |
 | `auth.login_lockout_minutes` | 15 | 上の 2 つを数える時間窓（分）。古い失敗が窓から外れると解除 |
@@ -122,6 +125,10 @@ deception:
 | `prefix_rotation_observe_only` | true | 観察モード。しきい値は実測ではないので、既定では `net.prefix_rotation` のアラートはすべて info（インシデントを作らず、提案も LLM トリアージも走らない。アラート自体は残る）。`details.severity_if_enforced` に「有効なら low / medium」を残し、タグ `observe_only` が付く。数値が合うと分かったら `false`（low / medium）にする |
 | `ai_agent_threshold` | 0.7 | AI エージェントと判定する AI スコアのしきい値 |
 | `max_future_skew_seconds` | 120 | センサーの時計が進んでいても許す秒数。これより未来の時刻のイベントは受信時刻に置き換え、タグ `clock_skew` とラベル `ingest.original_timestamp`（元の時刻）を付ける（監査ログ `ingest.clock_skew` はトークンごとに 10 分に 1 回）。過去の時刻（遅延・再送）はそのまま |
+| `sensor_clock_window_seconds` | 600 | センサー・データセットごとの時計のずれ（イベント時刻 − 受信時刻）の最大値を取る窓。`GET /api/v1/sensors/status` と検知 `sensor.clock_skew` が使います。メモリ内でワーカーごと、再起動で空になります |
+| `sensor_clock_alert_enabled` | true | 時計のずれの検知 `sensor.clock_skew` を使うか |
+| `sensor_clock_alert_after_seconds` | 300 | ずれが `max_future_skew_seconds` を超え続けてからアラートを出すまでの秒数（サーバーの時計） |
+| `sensor_clock_alert_behind` | true | 遅れ方向（時計が遅い、または配送が遅れている。サーバーからは区別できない）も低重大度で出すか。進み方向は確実なので常に出ます |
 | `token_monitor_enabled` / `token_monitor_window_seconds` | true / 300 | 取り込みトークンごとの振る舞いの監視（監査 #40）。ウィンドウごとに件数・dataset・センサー ID を数え、いつもと違えばアラート `sensor.token_anomaly`（送信元 IP なし = 対処の提案にはつながらない） |
 | `token_monitor_warmup_windows` | 12 | この数のウィンドウを見てから判定を始める（それまでは学習のみ）。状態はメモリ上で、再起動で学習し直す |
 | `token_monitor_spike_factor` / `token_monitor_min_events` | 10 / 1000 | 1 ウィンドウの件数が平均のこの倍以上、かつこの件数以上で「量の急増」（medium）。止まっていたエージェントが溜まった分を送ったときも鳴るので、まずエージェントを確認する。初めての dataset（Gate スコープの無いトークンの `gate.*` / `deception.*` は high）・初めてのセンサー ID も medium で報告 |
@@ -215,7 +222,56 @@ deception:
 | `agent.max_connections_per_cycle` | 1000 | 1 周期に送る新しい接続の上限（超過分は次の周期へ） |
 | `agent.log_timezone` | なし | オフセットの無いログ時刻のタイムゾーン（`Asia/Tokyo`・`+09:00`・`UTC`）。未設定は UTC とみなして警告 |
 | `agent.health_report_seconds` | 300 | 読めなかった行・時刻を報告する最短間隔（`agent.health` イベント） |
-| `agent.persist_positions` / `agent.positions_file` | true / なし（`<server.data_dir>/agent-positions-<sensor_id>.json`） | ログをどこまで読んだかを送信成功後に保存し、再起動後はその続きから読む（停止中の行を読み落とさない） |
+| `agent.persist_positions` / `agent.positions_file` | true / なし（`<server.data_dir>/agent-positions-<sensor_id>.json`） | ログをどこまで読んだかを送信成功後に保存し、再起動後はその続きから読む（停止中の行を読み落とさない）。ファイルの大きさと先頭 4 KiB のハッシュも保存する（古い形式のファイルもそのまま読める） |
+| `agent.retry_after_max_seconds` | 120 | サーバーが 429 / 503 に付けた `Retry-After`（秒または HTTP-date）を待つ時間の上限。ヘッダが無ければ従来どおり指数バックオフ |
+| `agent.poison_after_failures` | 3 | 同じバッチが 5xx（502/503/504 を除く）で何周期続けて失敗したら二分割して原因の 1 件を探すか。見つけた「毒イベント」は**破棄**し（ディスクには退避しない）、`agent.health` で ID・種別・dataset・大きさだけ報告する。0 で分割しない |
+| `agent.log_stats_seconds` | 60 | ログソースごとの行数・エラー数・欠落バイト数・遅れを `agent.health`（`health.type=stats`）で送る間隔。0 で送らない |
+| `agent.heartbeat_seconds` | 60 | 何も送るものが無いまま（サーバーに何も受け付けられないまま）この秒数が経つと、本文なしの `POST /api/v1/ingest/heartbeat` を送ってサーバーに生存を知らせる（`system.sensor_silent` が「静かな」センサーと「止まった」センサーを区別するため）。送信が止まっている間（失敗・`Retry-After` 中）は送らない。0 で送らない。古いサーバーは 404 で、1 時間おきに再確認 |
+| `agent.log_catchup_max_polls` | 20 | ログに読み残しがあるとき、`log_poll_seconds` を待たずに続けて読む回数の上限（送信が詰まっている間は待つ）。0 で常に待つ |
+| `agent.log_lag_alert_bytes` | 67108864（64 MiB） | ログの遅れ（ファイルの大きさ − 読み取り位置）がこの値以上と報告されたら検知 `sensor.log_lag` を出す（サーバー側）。0 で無効 |
+
+### データの保持・容量（`retention.*`）
+
+保持期間を過ぎたデータは**既定で自動削除**されます（#80）。`0` は無期限。詳しい説明・サイジング・初回の注意は [デプロイ・運用ガイド](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) の「13. サイジングと保持」にあります（既定値は最初の見積もりで、運用に合わせて調整してください）。
+
+| キー | 既定 | 説明 |
+|---|---|---|
+| `retention.enabled` | true | 定期パージ全体のスイッチ |
+| `retention.events_days` | 30 | イベントの保持日数（`timestamp` と `ingested_at` の両方が古いものを削除） |
+| `retention.events_body_days` | 0 | この日数より古いイベントの生ボディ・ヘッダ・`raw` を空にする（0 で無効。行は残す） |
+| `retention.actor_sessions_days` | 30 | アクターセッション |
+| `retention.llm_calls_body_days` / `retention.llm_calls_days` | 7 / 90 | `llm_calls` の本文を空にする日数 / 行そのものを消す日数 |
+| `retention.alerts_days` / `retention.incidents_days` | 180 / 180 | アラート / クローズ済みインシデント |
+| `retention.audit_days` | 0 | 監査ログ。**既定で消さない**。容量逼迫でも短縮されない |
+| `retention.deception_trips_days` / `retention.access_log_days` | 0 / 0 | トリップ履歴 / 閲覧ログ（既定で消さない） |
+| `retention.interval_minutes` | 60 | パージの間隔 |
+| `retention.initial_delay_minutes` | 60 | プロセス起動後、最初のパージまでの待ち。この間は削除予定の件数をログに出すだけ |
+| `retention.batch_size` / `retention.pause_ms` / `retention.max_run_seconds` | 1000 / 50 / 600 | 1 回に削除する行数 / バッチ間の待ち / 1 回の実行の上限時間 |
+| `retention.pressure_free_percent` | 10 | 空きがこれを下回ると `retention.pressure_*` の短い保持に切り替える（本文・ボディから先に削る） |
+| `retention.pressure_events_days` / `retention.pressure_events_body_days` / `retention.pressure_actor_sessions_days` | 7 / 1 / 7 | 容量逼迫時のイベント・イベント本文・セッション |
+| `retention.pressure_llm_calls_body_days` / `retention.pressure_llm_calls_days` | 1 / 30 | 容量逼迫時の `llm_calls` |
+| `retention.max_db_mb` | 0（無効） | DB サイズの上限（MiB）。PostgreSQL ではアプリからディスクの空きが見えないので、これか `disk_path` を設定する |
+| `retention.disk_path` | なし | 空きを測るパス（既定は SQLite ファイルのあるディレクトリ） |
+| `retention.degraded_free_percent` | 5 | 空きがこれを下回ると**縮退モード**: 新しいイベントを生ボディ・ヘッダ・`raw` なしで保存し、タグ `storage_degraded` を付ける（検知とアラートは続く。0 で無効） |
+| `retention.ready_ingest_window_seconds` / `retention.ready_ingest_min_requests` / `retention.ready_ingest_failure_ratio` | 300 / 5 / 0.2 | `GET /api/v1/health/ready` が ingest 失敗率を見る時間窓・最小リクエスト数・しきい値 |
+
+開いているインシデント・提案中や有効な対処・デセプションのトリップの証拠は、どの設定でも削除されません。
+
+### 自己監視（`selfmon.*`）
+
+TOKIWA 自身の不調（センサーの沈黙・LLM 予算・トリアージ滞留）を内部アラート `system.*` にします（#79）。詳しい説明・限界・Prometheus の設定は [デプロイ・運用ガイド](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) の「14. 監視すべき指標と自己監視」にあります。既定値は最初の見積もり（実運用のデータはまだ無い）です。なお通知されるのは通知チャネルの最小重大度以上だけで、`notify.default_min_severity` の既定（`high`）だと中のアラートは一覧に出るだけです。
+
+| キー | 既定 | 説明 |
+|---|---|---|
+| `selfmon.enabled` | true | 自己監視ジョブ全体のスイッチ（起動の 3 分後から `selfmon.check_interval_seconds` ごと） |
+| `selfmon.check_interval_seconds` | 60 | ジョブの間隔（下限 10） |
+| `selfmon.silence_minutes` | 15 | 一度でも使われた `ingest` / `gate` トークンがこの時間使われなければ `system.sensor_silent`（中）。0 で無効 |
+| `selfmon.silence_horizon_hours` | 24 | これより長く黙っているトークンは撤去済みとみなして報告しない（0 で無制限） |
+| `selfmon.silence_exclude` | なし | 沈黙を報告しないトークン（名前の fnmatch か ID の一覧） |
+| `selfmon.budget_thresholds` | [0.5, 0.8, 1.0] | `llm.daily_budget_usd` に対する直近 24 時間の費用の比率。上向きに越えたとき `system.llm_budget`（50 % info・80 % 中・100 % 高）を 1 件。空で無効 |
+| `selfmon.budget_rearm_margin` | 0.05 | 報告済みのしきい値は「しきい値 − この値」を下回るまで再武装しない（比率が行き来しても連発しない） |
+| `selfmon.backlog_alert_count` / `selfmon.backlog_alert_age_minutes` | 100 / 30 | 判定待ちのアラートがこの件数以上、または最古がこの分数以上で `system.triage_backlog`（中）。0 でその条件を無効 |
+| `selfmon.backlog_rearm_ratio` | 0.5 | 両方がしきい値のこの倍を下回るまで再武装しない |
 
 ### 通知（`notify.*`）・コパイロット（`copilot.*`）
 
@@ -233,6 +289,11 @@ deception:
 | `notify.smtp_password_envs` | `[]` | メールの `password_env` に使える追加の環境変数名（既定で使えるのは `TOKIWA_NOTIFY_SMTP_*` / `TOKIWA_SMTP_PASSWORD*`） |
 | `notify.smtp_allowed_hosts` / `notify.smtp_block_private` | `[]` / false | SMTP の送信先の制限（社内リレーを考え、プライベート宛ての拒否は既定 OFF） |
 | `notify.smtp_allow_plaintext_auth` | false | TLS なしの SMTP 認証を許可する |
+| `notify.outbox_enabled` | true | 届かなかった承認依頼を DB に残して再送する（false で従来どおり警告ログだけ） |
+| `notify.outbox_give_up_hours` | 24 | 再送を諦めて `failed` にするまでの時間 |
+| `notify.outbox_initial_backoff_seconds` / `notify.outbox_max_backoff_seconds` | 30 / 3600 | 再送間隔の初期値（以後 2 倍ずつ、±20 % のゆらぎ）と上限 |
+| `notify.outbox_retention_days` | 30 | 送信済み・諦めた・取り消した行を消すまでの日数 |
+| `notify.proposal_group_seconds` | 60 | 同じキャンペーン（なければインシデント）の承認依頼を、最初の 1 件の後この秒数のあいだまとめて 1 通で送る（0 でまとめない。既定値は暫定） |
 | `copilot.enabled` | true | コパイロット |
 | `copilot.tier` | `deep` | 使うモデルのティア |
 | `copilot.max_tool_iterations` | 8 | 1 回の質問でツールを使う最大回数 |

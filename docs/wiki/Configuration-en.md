@@ -95,6 +95,9 @@ deception:
 | `server.security_headers` | `true` | Add CSP, `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: no-referrer` to every response. Set `false` only if a proxy sets its own policy or a customised UI does not fit the CSP |
 | `server.expose_docs` | automatic | Whether to serve the API docs (`/api/docs`, `/api/openapi.json`) without authentication. If unset, they are not served when `env=prod` and are served otherwise. Writing `true` / `false` takes precedence |
 | `server.max_ingest_body_bytes` | 33554432 (32 MiB) | Body limit for `/api/v1/ingest/`. A batch above it gets 413 and the Gate / agent **drops** that batch; raise it together with a larger `batch_size` |
+| `server.ingest_events_per_second` / `server.ingest_bytes_per_second` | 0 / 0 (unlimited) | Ingest cap **per token** (events/second, bytes/second; token bucket, per worker). Above it: 429 + `Retry-After`. Off by default (because agents / Gates recovering from an outage send their buffer all at once). Even if one batch exceeds the burst, it is accepted into deficit and the sender is made to wait out the repayment time (#231) |
+| `server.ingest_burst_seconds` | 10 | Size of the bucket above (rate × seconds) |
+| `server.ingest_retry_after_seconds` | 30 | `Retry-After` (seconds) of the 503 that ingest returns when the DB cannot be written. The Gate reads the `Retry-After` of a 429 / 503 (up to 300 seconds) and waits (#171) |
 | `auth.login_max_failures` | 5 | After this many failed logins for the same user name + source IP, further attempts are refused for a while (429). 0 disables |
 | `auth.login_max_failures_per_ip` | 30 | Limit on failures from one source IP across all user names (password spraying). 0 disables |
 | `auth.login_lockout_minutes` | 15 | Window (minutes) for both limits above; the lock lifts when old failures leave the window |
@@ -123,6 +126,10 @@ See [LLM setup & cost](LLM-en). Main items: `provider`, `anthropic_api_key` (or 
 | `prefix_rotation_observe_only` | true | Observation mode. The thresholds are not measured, so by default every `net.prefix_rotation` alert is info (opens no incident; no proposal and no LLM triage; the alert itself is kept). `details.severity_if_enforced` records low / medium as it would have been, and the tag `observe_only` is added. Set `false` (low / medium) once the numbers are known to fit |
 | `ai_agent_threshold` | 0.7 | AI score threshold for classifying a session as an AI agent |
 | `max_future_skew_seconds` | 120 | How far a sensor clock may run ahead. Events dated further in the future get the receive time instead, the tag `clock_skew` and the label `ingest.original_timestamp` (the original time); the audit entry `ingest.clock_skew` is written at most once per token every 10 minutes. Past timestamps (late or re-sent events) are kept |
+| `sensor_clock_window_seconds` | 600 | The window over which the maximum of each sensor-and-dataset clock skew (event time − receive time) is taken. Used by `GET /api/v1/sensors/status` and the detection `sensor.clock_skew`. In memory, per worker, and empty after a restart |
+| `sensor_clock_alert_enabled` | true | Whether to use the clock-skew detection `sensor.clock_skew` |
+| `sensor_clock_alert_after_seconds` | 300 | Seconds from when the skew keeps exceeding `max_future_skew_seconds` until the alert is raised (the server's clock) |
+| `sensor_clock_alert_behind` | true | Whether to also raise the behind direction (the clock is behind or delivery is delayed; the server cannot tell which) at low severity. The ahead direction is certain, so it is always raised |
 | `token_monitor_enabled` / `token_monitor_window_seconds` | true / 300 | Per-ingest-token behaviour monitor (audit #40). Counts events, datasets and sensor ids per window and raises `sensor.token_anomaly` when a token behaves unlike itself (no source IP, so no response is proposed) |
 | `token_monitor_warmup_windows` | 12 | Windows to observe before judging (learning only until then). State is in memory and relearnt after a restart |
 | `token_monitor_spike_factor` / `token_monitor_min_events` | 10 / 1000 | A window with at least this many times the average and at least this many events is a "volume spike" (medium). An agent catching up after an outage also triggers it, so check the agent first. A first-time dataset (high for `gate.*` / `deception.*` from a token without the gate scope) and a first-time sensor id are reported as medium |
@@ -216,7 +223,56 @@ See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-I
 | `agent.max_connections_per_cycle` | 1000 | New connections sent per cycle (the overflow goes to the next cycle) |
 | `agent.log_timezone` | none | Time zone of log timestamps without an offset (`Asia/Tokyo`, `+09:00`, `UTC`). Unset: read as UTC with a warning |
 | `agent.health_report_seconds` | 300 | Minimum interval for reporting unreadable lines / timestamps (`agent.health` event) |
-| `agent.persist_positions` / `agent.positions_file` | true / none (`<server.data_dir>/agent-positions-<sensor_id>.json`) | Save how far each log was read after a successful send and continue from there after a restart (no lines lost while stopped) |
+| `agent.persist_positions` / `agent.positions_file` | true / none (`<server.data_dir>/agent-positions-<sensor_id>.json`) | Save how far each log was read after a successful send and continue from there after a restart (no lines lost while stopped). It also saves the file size and the hash of the first 4 KiB (a file in the old format is still read as is) |
+| `agent.retry_after_max_seconds` | 120 | Upper limit of how long to wait for the `Retry-After` (seconds or an HTTP-date) that the server attaches to a 429 / 503. Without the header, exponential backoff as before |
+| `agent.poison_after_failures` | 3 | After how many cycles in a row the same batch fails with a 5xx (other than 502/503/504) it is split in two to look for the one responsible. The "poison event" found is **discarded** (it is not set aside on disk), and only its ID, type, dataset and size are reported in `agent.health`. 0 = do not split |
+| `agent.log_stats_seconds` | 60 | Interval at which per-log-source line counts, error counts, missed bytes and lag are sent as `agent.health` (`health.type=stats`). 0 = do not send |
+| `agent.heartbeat_seconds` | 60 | When this many seconds pass with nothing to send (nothing accepted by the server), a body-less `POST /api/v1/ingest/heartbeat` is sent to tell the server it is alive (so that `system.sensor_silent` can tell a "quiet" sensor from a "stopped" one). Not sent while sending is stalled (failures, during `Retry-After`). 0 = do not send. An old server answers 404, and it checks again hourly |
+| `agent.log_catchup_max_polls` | 20 | When a log has unread data, the maximum number of times to keep reading without waiting for `log_poll_seconds` (it waits while sending is backed up). 0 = always wait |
+| `agent.log_lag_alert_bytes` | 67108864 (64 MiB) | When the log lag (file size − read position) is reported at or above this value, the detection `sensor.log_lag` is raised (server side). 0 = disabled |
+
+### Data retention and capacity (`retention.*`)
+
+Data past its retention period is **deleted automatically by default** (#80). `0` means unlimited. A detailed explanation, sizing and notes on the first run are in "13. Sizing and retention" of the [Deployment and operations guide](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) (the defaults are initial estimates; adjust them to your operation).
+
+| Key | Default | Description |
+|---|---|---|
+| `retention.enabled` | true | Switch for the whole periodic purge |
+| `retention.events_days` | 30 | Days to keep events (those whose `timestamp` and `ingested_at` are both old are deleted) |
+| `retention.events_body_days` | 0 | Empty the raw body, headers and `raw` of events older than this many days (0 = disabled; the row stays) |
+| `retention.actor_sessions_days` | 30 | Actor sessions |
+| `retention.llm_calls_body_days` / `retention.llm_calls_days` | 7 / 90 | Days after which the bodies of `llm_calls` are emptied / the row itself is deleted |
+| `retention.alerts_days` / `retention.incidents_days` | 180 / 180 | Alerts / closed incidents |
+| `retention.audit_days` | 0 | Audit log. **Not deleted by default**. Not shortened even when space is tight |
+| `retention.deception_trips_days` / `retention.access_log_days` | 0 / 0 | Trip history / read access log (not deleted by default) |
+| `retention.interval_minutes` | 60 | Interval of the purge |
+| `retention.initial_delay_minutes` | 60 | Wait after process startup until the first purge. During this time it only logs the number of rows scheduled for deletion |
+| `retention.batch_size` / `retention.pause_ms` / `retention.max_run_seconds` | 1000 / 50 / 600 | Rows deleted at a time / wait between batches / time limit of one run |
+| `retention.pressure_free_percent` | 10 | When free space falls below this, switch to the short retention of `retention.pressure_*` (bodies are trimmed first) |
+| `retention.pressure_events_days` / `retention.pressure_events_body_days` / `retention.pressure_actor_sessions_days` | 7 / 1 / 7 | Events, event bodies and sessions when space is tight |
+| `retention.pressure_llm_calls_body_days` / `retention.pressure_llm_calls_days` | 1 / 30 | `llm_calls` when space is tight |
+| `retention.max_db_mb` | 0 (disabled) | Upper limit of the DB size (MiB). With PostgreSQL the app cannot see free disk space, so set this or `disk_path` |
+| `retention.disk_path` | none | Path whose free space is measured (default: the directory of the SQLite file) |
+| `retention.degraded_free_percent` | 5 | When free space falls below this, **degraded mode**: new events are stored without the raw body, headers and `raw`, and get the tag `storage_degraded` (detection and alerts continue; 0 = disabled) |
+| `retention.ready_ingest_window_seconds` / `retention.ready_ingest_min_requests` / `retention.ready_ingest_failure_ratio` | 300 / 5 / 0.2 | The time window, minimum number of requests and threshold with which `GET /api/v1/health/ready` looks at the ingest failure rate |
+
+Evidence for open incidents, proposed or active responses, and Deception trips is not deleted under any setting.
+
+### Self-monitoring (`selfmon.*`)
+
+Problems of TOKIWA itself (a silent sensor, the LLM budget, a triage backlog) become internal alerts `system.*` (#79). A detailed explanation, the limits and the Prometheus settings are in "14. Metrics to watch and self-monitoring" of the [Deployment and operations guide](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md). The defaults are initial estimates (there is no real operating data yet). Note that only alerts at or above the notification channel's minimum severity are notified; with the default of `notify.default_min_severity` (`high`), medium alerts only appear in the list.
+
+| Key | Default | Description |
+|---|---|---|
+| `selfmon.enabled` | true | Switch for the whole self-monitoring job (every `selfmon.check_interval_seconds`, starting 3 minutes after startup) |
+| `selfmon.check_interval_seconds` | 60 | Interval of the job (minimum 10) |
+| `selfmon.silence_minutes` | 15 | `system.sensor_silent` (medium) if an `ingest` / `gate` token that has been used at least once is not used for this long. 0 = disabled |
+| `selfmon.silence_horizon_hours` | 24 | A token silent for longer than this is regarded as removed and is not reported (0 = unlimited) |
+| `selfmon.silence_exclude` | none | Tokens whose silence is not reported (a list of name fnmatch patterns or IDs) |
+| `selfmon.budget_thresholds` | [0.5, 0.8, 1.0] | Ratios of the last 24 hours' cost to `llm.daily_budget_usd`. One `system.llm_budget` (50 % info, 80 % medium, 100 % high) when one is crossed upward. Empty = disabled |
+| `selfmon.budget_rearm_margin` | 0.05 | A threshold that has been reported is not re-armed until the ratio falls below "threshold − this value" (so it does not fire repeatedly when the ratio goes back and forth) |
+| `selfmon.backlog_alert_count` / `selfmon.backlog_alert_age_minutes` | 100 / 30 | `system.triage_backlog` (medium) when the alerts awaiting judgment reach this number, or the oldest reaches this many minutes. 0 disables that condition |
+| `selfmon.backlog_rearm_ratio` | 0.5 | Not re-armed until both fall below this multiple of their thresholds |
 
 ### Notifications (`notify.*`) and Copilot (`copilot.*`)
 
@@ -234,6 +290,11 @@ See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-I
 | `notify.smtp_password_envs` | `[]` | Extra environment variable names allowed as an email `password_env` (`TOKIWA_NOTIFY_SMTP_*` / `TOKIWA_SMTP_PASSWORD*` are allowed by default) |
 | `notify.smtp_allowed_hosts` / `notify.smtp_block_private` | `[]` / false | SMTP destination restrictions (refusing private addresses is off by default because internal relays are common) |
 | `notify.smtp_allow_plaintext_auth` | false | Allow SMTP authentication without TLS |
+| `notify.outbox_enabled` | true | Keep approval requests that did not arrive in the DB and resend them (false = only a warning log as before) |
+| `notify.outbox_give_up_hours` | 24 | Time until it gives up resending and marks the row `failed` |
+| `notify.outbox_initial_backoff_seconds` / `notify.outbox_max_backoff_seconds` | 30 / 3600 | Initial resend interval (doubled each time after that, with ±20 % jitter) and its upper limit |
+| `notify.outbox_retention_days` | 30 | Days until sent, given-up and cancelled rows are deleted |
+| `notify.proposal_group_seconds` | 60 | For this many seconds after the first one, approval requests of the same campaign (or incident if there is none) are sent together in one message (0 = no grouping; the default is provisional) |
 | `copilot.enabled` | true | Copilot |
 | `copilot.tier` | `deep` | Model tier to use |
 | `copilot.max_tool_iterations` | 8 | Maximum number of tool uses per question |

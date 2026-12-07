@@ -25,7 +25,7 @@ from pydantic import BaseModel, Field
 from tokiwa.config import NotifySettings, get_settings
 from tokiwa.schemas.alerts import Alert, Incident
 from tokiwa.schemas.common import Severity
-from tokiwa.schemas.response import ActionProposer, ResponseAction
+from tokiwa.schemas.response import ActionProposer, ActionStatus, ResponseAction
 
 NotificationKind = Literal["alert", "incident", "action", "test", "digest"]
 
@@ -47,6 +47,9 @@ class Notification(BaseModel):
     fields: dict[str, str] = Field(default_factory=dict)
     # Machine-readable payload for generic webhooks (ids, scores ...).
     data: dict[str, Any] = Field(default_factory=dict)
+    # Issue #199: a channel that does not accept it (429 / timeout / 5xx ...) leaves it in the notification outbox to
+    # be retried. Only for messages a person has to act on (approval requests), not for alert / incident traffic.
+    reliable: bool = False
 
 
 def clean(value: object, limit: int = 300) -> str:
@@ -261,6 +264,7 @@ def render_action(
         severity=ACTION_SEVERITY,
         url=ui_link(f"/response?action={action.id}", s),
         dedup_key=f"action:{t}:{action.target}",
+        reliable=pending,
         fields={
             "action": t,
             "target": target,
@@ -277,6 +281,61 @@ def render_action(
             "incident_id": action.incident_id,
             "alert_id": action.alert_id,
         },
+    )
+
+
+_GROUP_TARGETS_SHOWN = 10
+_GROUP_IDS_IN_DATA = 50
+
+
+def render_action_group(
+    actions: list[ResponseAction],
+    *,
+    scope: Literal["campaign", "incident"],
+    scope_id: str,
+    settings: NotifySettings | None = None,
+) -> Notification:
+    """One message for several approval requests of the same campaign / incident (issue #188).
+
+    Built from validated fields only (action type, target, id): no reason / LLM text. Each proposal is still its own
+    row in the UI, so the message only says how many there are and lists some targets. IP / CIDR targets are hidden
+    like everywhere else when ``notify.include_source_ip`` is off.
+    """
+    s = settings or get_settings().notify
+    n = len(actions)
+    shown_actions = actions[:_GROUP_TARGETS_SHOWN]
+    shown = ", ".join(f"{a.action_type.value} {clean(_target(a.target, s), 80)}" for a in shown_actions)
+    more = n - len(shown_actions)
+    tail_ja = f" ほか {more} 件" if more > 0 else ""
+    tail_en = f" and {more} more" if more > 0 else ""
+    scope_ja = "キャンペーン" if scope == "campaign" else "インシデント"
+    ja = (
+        f"同じ{scope_ja}で新たに {n} 件の承認依頼があります（対象の一部: {shown}{tail_ja}）。\n"
+        "承認するまで実行されません。1 件ずつ画面で確認・承認してください。"
+    )
+    en = (
+        f"{n} more approval requests for the same {scope} (some targets: {shown}{tail_en}).\n"
+        "Nothing runs until a human approves; review each one in the UI."
+    )
+    return Notification(
+        kind="action",
+        title=_title(
+            f"[TOKIWA] 承認依頼 {n} 件（同じ{scope_ja}）",
+            f"[TOKIWA] {n} approval requests (same {scope})",
+            s,
+        ),
+        text=_body(ja, en, s),
+        severity=ACTION_SEVERITY,
+        url=ui_link("/response", s),
+        dedup_key=None,  # the grouping window already limits how often this goes out
+        fields={"count": str(n), "scope": scope, "targets": clean(shown, 300)},
+        data={
+            "action_ids": [a.id for a in actions[:_GROUP_IDS_IN_DATA]],
+            "count": n,
+            "group": {"scope": scope, "id": scope_id},
+            "status": ActionStatus.PROPOSED.value,
+        },
+        reliable=True,
     )
 
 

@@ -95,7 +95,7 @@ docker run -d --name tokiwa-agent --pid host --network host -e TOKIWA_HEALTHCHEC
 
 ## Switching to PostgreSQL
 
-SQLite is meant for labs and small deployments. If your event volume is large, use PostgreSQL. Set the following in `.env` and run `make up`.
+**PostgreSQL is recommended for production** (the `postgres` profile of the bundled compose; if you set nothing, you get SQLite). SQLite serializes writes, so under load write conflicts (`database is locked`) occur and **LLM audit records can go missing** (TOKIWA keeps the failed rows in memory and retries them, and counts their cost toward the daily budget, but it can hold only up to a limit, and they are lost if the process dies; see "Missing audit records and budget" in [LLM setup & cost](LLM-en)). SQLite is meant for labs, small deployments and a single process. Set the following in `.env` and run `make up`.
 
 ```bash
 COMPOSE_PROFILES=postgres
@@ -160,6 +160,8 @@ If you add authentication such as SSO at the proxy, note that `/api/v1/ingest/ev
 are authenticated with API tokens. Either exclude these paths, or point the sensors directly at :8788 over the internal network.
 
 ## Backup and restore
+
+With a SQLite setup, `tokiwa backup create --out DIR` takes the DB (a consistent copy through the online backup API), `secret.key`, `deception.key`, `gate-policy-signing.key` (if present) and a manifest (revision, SHA-256) in one command, and checks `integrity_check` and the user count. Verify with `tokiwa backup verify DIR` and restore with `tokiwa backup restore DIR` (**after stopping the server**. A DB that has users is not overwritten without `--force`, and even when it is overwritten, the original files are kept as `*.before-restore-*`). For details, see "tokiwa backup" in [CLI](CLI-en) and `docs/deploy.md` §7. **This backup contains the JWT signing key, the Deception key ring, and the password and token hashes in plaintext.** Files are created with mode 600 and directories with 700, but TOKIWA does not encrypt them, so encrypt the backup before it leaves the host. With a PostgreSQL setup the DB is not taken (refused unless you pass `--keys-only`); use `pg_dump`. What follows is the procedure for doing the same by hand.
 
 There are two things to keep: the **DB** and the **signing key `secret.key`** (both in `/data`). If you lose `secret.key`,
 logged-in sessions become invalid (API tokens are not affected, because they are stored as hashes in the DB).

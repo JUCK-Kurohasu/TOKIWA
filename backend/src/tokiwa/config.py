@@ -28,7 +28,7 @@ import os
 import sys
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field, SecretStr, field_validator
@@ -63,6 +63,18 @@ class ServerSettings(BaseModel):
     # CSP / X-Frame-Options / nosniff / Referrer-Policy on every response (tokiwa.api.middleware). Turn off only
     # if a reverse proxy sets its own policy or a customised UI needs a different CSP.
     security_headers: bool = True
+    # Per-token ingest rate limit (#231), a token bucket per API token and per worker process. 0 = off (the default:
+    # an agent or Gate that comes back after an outage sends its whole buffer, up to 50,000 events, at once, and a
+    # limit that is too low turns that recovery into a long 429 loop). A batch is admitted while the bucket is not
+    # in debt and may take it below zero, so a batch larger than the burst still passes eventually (the Retry-After
+    # then covers the debt) instead of being refused for ever. ``ingest_burst_seconds`` = bucket size in seconds
+    # of the rate.
+    ingest_events_per_second: float = Field(default=0.0, ge=0)
+    ingest_bytes_per_second: int = Field(default=0, ge=0)
+    ingest_burst_seconds: float = Field(default=10.0, gt=0, le=3600)
+    # Retry-After (seconds) sent with the 503 that ingest answers when the database cannot take the batch (#171):
+    # the shippers keep the events and wait this long (Gate: tokiwa.gate.shipper, capped at 300 s).
+    ingest_retry_after_seconds: int = Field(default=30, ge=1, le=3600)
 
     @field_validator("secret_key", mode="before")
     @classmethod
@@ -157,6 +169,14 @@ class LLMSettings(BaseModel):
     # PUT /llm/config return 409, so e.g. TOKIWA_LLM__PROVIDER=mock really pins "nothing leaves this host" (#172).
     # Only settable from env / YAML (never from the UI).
     allow_ui_override: bool = True
+    # Audit rows that could not be written (e.g. SQLite "database is locked") wait in an in-memory buffer and are
+    # retried in the background; their cost counts against the daily budget meanwhile (#78). A row holds up to
+    # ~200 KB of prompt / response text, so the buffer's worst case is audit_buffer_max x 200 KB. When it is full the
+    # oldest pending row is given up on (counted, never silent). Retries wait audit_retry_base_seconds, then
+    # double each time (capped at 5 minutes); after audit_retry_attempts failed retries the row is given up on.
+    audit_buffer_max: int = Field(default=500, ge=1, le=100_000)
+    audit_retry_attempts: int = Field(default=10, ge=1, le=100)
+    audit_retry_base_seconds: float = Field(default=2.0, ge=0.0, le=3600.0)
 
 
 class WebDetectionSettings(BaseModel):
@@ -358,6 +378,18 @@ class DetectionSettings(BaseModel):
     # ingest time (tag ``clock_skew``, original kept in label ``ingest.original_timestamp``), and the session
     # tracker never lets event time move its clock further ahead of the wall clock (audit #19).
     max_future_skew_seconds: float = Field(default=120.0, ge=0)
+    # Per-sensor clock offset (issue #218; enricher ``sensor_clock``, ``GET /api/v1/sensors/status``, detector
+    # ``sensor.clock_skew``). Per sensor and dataset the server keeps the largest ``event time - receive time`` seen in
+    # the last ``sensor_clock_window_seconds`` (in memory, per worker, empty after a restart). A positive value is a
+    # clock running ahead by at least that much (certain); a negative one is a clock running behind *or* delivery
+    # delayed by at least that much (the two cannot be told apart from the server side: after an outage, a backlog
+    # replay or a Zeek/Suricata record stamped with the connection start looks the same). The alert opens when the
+    # estimate has stayed beyond ``max_future_skew_seconds`` for ``sensor_clock_alert_after_seconds`` (server clock);
+    # the "behind" direction is a separate, low-severity alert and can be switched off. No source IP is attached.
+    sensor_clock_window_seconds: float = Field(default=600.0, ge=30.0, le=86_400.0)
+    sensor_clock_alert_enabled: bool = True
+    sensor_clock_alert_after_seconds: float = Field(default=300.0, ge=0.0, le=86_400.0)
+    sensor_clock_alert_behind: bool = True
     # Per-token ingest monitor (audit #40 (4)): a stolen or misused ingest token shows up as a token suddenly sending
     # far more than usual, or a dataset / sensor id it never sent before. In-memory (per worker, reset on restart);
     # a token is judged only after warmup windows. Alerts carry no source IP (nothing is proposed from them).
@@ -444,6 +476,34 @@ class ResponseSettings(BaseModel):
     auto_approve_cooldown_minutes: int = 24 * 60
     default_ttl_minutes: int = 60
     max_ttl_minutes: int = 60 * 24 * 7
+    # Audit #129 (b): an address blocked again after an earlier block ran its course gets a longer TTL, decided when
+    # the proposal is made and written into its reason, so the approver sees it. ttl_escalation_steps_minutes[n-1]
+    # is the TTL floor of the n-th block of the same action type + target (the last step repeats); the first block
+    # keeps the requested / default TTL. The floor never shortens a longer TTL a person or a verdict asked for and
+    # is capped by max_ttl_minutes. A proposal that policy will auto-approve keeps its base TTL (a person never
+    # saw the longer one). Only blocks that ran and expired count; rejected / failed / reverted ones do not
+    # (a person or a setting said they were wrong). TODO(verify): the 1h -> 6h -> 24h ladder and the 30 days are
+    # starting values, tune them with real recidivism data.
+    ttl_escalation_enabled: bool = True
+    ttl_escalation_steps_minutes: list[Annotated[int, Field(ge=1)]] = Field(
+        default_factory=lambda: [60, 360, 1440], min_length=1
+    )
+    ttl_escalation_lookback_days: int = Field(default=30, ge=1)
+    # Audit #129 (a), opt-in: new evidence (another alert / incident) for the target of an *active* Gate action
+    # moves its expiry to at least now + default_ttl_minutes, never beyond executed_at + max_ttl_minutes. Written to
+    # the audit log (response.extend). nftables_block is not extended: its element carries its own kernel timeout.
+    extend_on_evidence: bool = False
+    # Audit #187: when a network proposal is made, other actor sessions / user agents / users who logged in
+    # successfully from the same address in this window are counted and stored with the proposal. Above any of the
+    # limits the proposal is not auto-approved (a person decides) and carries a warning: the address is probably
+    # shared (public VPN, Tor exit, cloud NAT) and not in shared_cidrs. 0 hours = no estimate, no check.
+    # TODO(verify): the limits are conservative starting values.
+    impact_window_hours: int = Field(default=24, ge=0)
+    impact_max_sessions: int = Field(default=10, ge=0)
+    impact_max_user_agents: int = Field(default=4, ge=0)
+    impact_max_login_users: int = Field(default=1, ge=0)
+    # Audit #202: window for "this address also reached us on a path that does not go through the Gate".
+    gate_coverage_window_hours: int = Field(default=24, ge=0)
     nftables_enabled: bool = False
     # nft binary used by the nftables_block executor (fixed argv template, never a shell).
     nftables_binary: str = "nft"
@@ -657,7 +717,8 @@ class AgentSettings(BaseModel):
     caddy_json_logs: list[Path] = Field(default_factory=list)
     suricata_eve_logs: list[Path] = Field(default_factory=list)
     zeek_log_dirs: list[Path] = Field(default_factory=list)
-    # Collect ESTABLISHED / SYN_RECV connections (new ones since the previous poll -> CONNECTION events).
+    # Collect ESTABLISHED connections (new ones since the previous poll -> CONNECTION events). SYN_RECV (half-open) is not
+    # reported per connection: it becomes a per-port count summary (labels.connection_summary=syn_recv).
     connections: bool = True
     max_connections_per_cycle: int = 1000
     # Skip unconnected UDP sockets on ephemeral ports (client sockets; would make PORT_CHANGE noisy).
@@ -688,6 +749,28 @@ class AgentSettings(BaseModel):
     max_buffer_events: int = 50_000
     max_retries: int = 3
     verify_tls: bool = True
+    # Audit #171 / #231: 429 / 503 with a Retry-After header make the shipper wait that long (capped here) before
+    # the next send instead of its own exponential backoff. Without the header the backoff applies as before.
+    retry_after_max_seconds: float = Field(default=120.0, ge=0)
+    # Audit #189 (4) B: a batch the server answers with HTTP 5xx (not 502/503/504) in this many flush cycles in a
+    # row is split in halves to find the event it chokes on. That event is DROPPED (not spooled to disk) and reported
+    # in an agent.health event (id, kind, dataset, size; never its content), but only when other events were accepted
+    # in the same pass and a control request succeeded afterwards. A down server never causes a drop. 0 = never split.
+    poison_after_failures: int = Field(default=3, ge=0)
+    # Audit #196: every N seconds one agent.health event per log source with its totals (lines, parser errors,
+    # unparsed lines, lost bytes) and its lag (file size - read position). 0 = off.
+    log_stats_seconds: float = Field(default=60.0, ge=0)
+    # Audit #79: when nothing else was sent to the server for this many seconds (a quiet log, log_stats_seconds 0, no host
+    # sensor) the agent sends an empty POST /api/v1/ingest/heartbeat so the server can tell "quiet" from "dead"
+    # (system.sensor_silent). Skipped while the shipper backs off. 0 = off. An older server answers 404: retried hourly.
+    heartbeat_seconds: float = Field(default=60.0, ge=0)
+    # While a log still has unread data after a poll, the agent reads again without waiting for log_poll_seconds, at
+    # most this many polls in a row (then it waits once, so the host sensor and the shipper get their turn), and
+    # not while the shipper is backing off or holds more than half of max_buffer_events. 0 = always wait.
+    log_catchup_max_polls: int = Field(default=20, ge=0)
+    # Server side (detector sensor.log_lag): alert when a log source reports a lag of at least this many bytes
+    # in its periodic stats. 0 = off.
+    log_lag_alert_bytes: int = Field(default=64 * 1024 * 1024, ge=0)
     # --- server-side knobs for host telemetry (read by enrich/ports.py and detectors/net_port_scan.py) ---
     # First PORT_SNAPSHOT from an unknown host: "info" emits PORT_CHANGE(opened) marked initial (alerts at
     # info severity), "learn" silently records the listeners as the host's starting state.
@@ -743,11 +826,28 @@ class NotifySettings(BaseModel):
     # Allowed SMTP hosts ("example.com" exact, ".example.com" suffix). Empty = any host.
     smtp_allowed_hosts: list[str] = Field(default_factory=list)
     # Refuse SMTP hosts resolving to private / loopback / link-local addresses. Off by default: internal mail
-    # relays are common. Not pinned to the checked address (DNS rebinding is a residual risk, as for webhooks).
+    # relays are common. When on, the connection goes to the address that was checked (#230), like webhooks (#103).
     smtp_block_private: bool = False
     # Allow SMTP AUTH without TLS (starttls=false and ssl=false). Off: the password would cross the network in
     # clear text.
     smtp_allow_plaintext_auth: bool = False
+    # --- reliable delivery of approval requests (issue #199) ---
+    # An approval request (action.proposed) that no channel accepted (429 / timeout / 5xx ...) is kept in the
+    # database (notify_outbox) and retried with exponential back-off and jitter, so a person is not left without the
+    # request just because Slack was down for a minute. Only the channel id and the already masked text are stored.
+    outbox_enabled: bool = True
+    # Stop retrying after this many hours and record the notification as ``failed`` (listed at /api/v1/notify/outbox).
+    outbox_give_up_hours: float = Field(default=24.0, gt=0)
+    # Delay before the first retry; doubled for each further attempt (+-20 % jitter), capped by the maximum.
+    outbox_initial_backoff_seconds: float = Field(default=30.0, gt=0)
+    outbox_max_backoff_seconds: float = Field(default=3600.0, gt=0)
+    # Delivered / given-up rows are deleted after this many days.
+    outbox_retention_days: int = Field(default=30, ge=1)
+    # --- grouping of approval requests (issue #188) ---
+    # The first approval request of a campaign (incident when there is no campaign) goes out at once; further ones
+    # within this many seconds are sent together as one message ("N approval requests ..."). 0 = one message each.
+    # Every proposal stays individually visible and approvable in the UI. TODO(verify): the default (60 s) is a guess.
+    proposal_group_seconds: int = Field(default=60, ge=0)
 
 
 class CopilotSettings(BaseModel):
@@ -763,6 +863,108 @@ class CopilotSettings(BaseModel):
     min_role: Literal["viewer", "analyst", "admin"] = "analyst"
     # Per-user messages per minute (0 = unlimited).
     messages_per_minute: int = 6
+
+
+class RetentionSettings(BaseModel):
+    """Data retention, capacity guard and degraded storage (audit #80, #171; owned by tokiwa.retention).
+
+    Days: 0 = keep for ever. The periodic purge never deletes the audit log unless ``audit_days`` is set, and never
+    deletes what an open incident, a pending / active response action or a deception trip relies on
+    (tokiwa.retention.protect). TODO(verify): the defaults below are first guesses from the audit's size
+    measurements (docs/deploy.md section 13), not tuned values.
+    """
+
+    enabled: bool = True
+    # Purge job cadence, and how long after the *process start* the first purge waits. After an update that
+    # introduces retention the first run can delete a lot: the delay leaves time to read the startup log line (it
+    # lists what would go) and to run `tokiwa retention run --dry-run`. 0 = no delay.
+    interval_minutes: float = Field(default=60.0, ge=1.0)
+    initial_delay_minutes: float = Field(default=60.0, ge=0.0)
+    # Rows per transaction, the pause between transactions (lets ingest take the SQLite write lock) and the time
+    # one run may use (what is left goes to the next run).
+    batch_size: int = Field(default=1000, ge=50, le=10_000)
+    pause_ms: int = Field(default=50, ge=0, le=5000)
+    max_run_seconds: float = Field(default=600.0, ge=5.0)
+    # --- normal retention (days) ---
+    events_days: int = Field(default=30, ge=0)
+    # Blank ``raw`` and ``http.request_body`` / headers of events older than this (the event row stays). 0 = off.
+    events_body_days: int = Field(default=0, ge=0)
+    actor_sessions_days: int = Field(default=30, ge=0)
+    # llm_calls: the prompt / response text is by far the biggest part of the database (~10 KB per row), the cost
+    # and usage columns are small and feed the budget view.
+    llm_calls_body_days: int = Field(default=7, ge=0)
+    llm_calls_days: int = Field(default=90, ge=0)
+    alerts_days: int = Field(default=180, ge=0)
+    incidents_days: int = Field(default=180, ge=0)
+    # Never deleted by default. If you set them: the audit log is the record of who did what.
+    audit_days: int = Field(default=0, ge=0)
+    deception_trips_days: int = Field(default=0, ge=0)
+    access_log_days: int = Field(default=0, ge=0)
+    # --- capacity (#80 C) ---
+    # Below this free-space percentage of the volume that holds the database, the purge uses the ``pressure_*``
+    # retention instead (bodies first). SQLite: the volume of the database file (+ pages SQLite itself has free).
+    # PostgreSQL: the app cannot see the server's disk, so set ``max_db_mb`` (pg_database_size) or point
+    # ``disk_path`` at a mounted path that shares the data volume.
+    pressure_free_percent: float = Field(default=10.0, ge=0.0, le=100.0)
+    pressure_events_days: int = Field(default=7, ge=0)
+    pressure_events_body_days: int = Field(default=1, ge=0)
+    pressure_actor_sessions_days: int = Field(default=7, ge=0)
+    pressure_llm_calls_body_days: int = Field(default=1, ge=0)
+    pressure_llm_calls_days: int = Field(default=30, ge=0)
+    # Upper limit for the database size in MiB (0 = off). Pressure when the size exceeds 100 - pressure_free_percent
+    # of it, degraded storage when it exceeds 100 - degraded_free_percent.
+    max_db_mb: int = Field(default=0, ge=0)
+    # Volume to measure instead of the database file's directory (needed for PostgreSQL).
+    disk_path: Path | None = None
+    # --- degraded storage (#171 b) ---
+    # Below this free percentage new events are stored without their large fields (raw record, request body,
+    # headers, LLM-app prompt) and tagged ``storage_degraded``; detection and alerts are unaffected. 0 = never.
+    degraded_free_percent: float = Field(default=5.0, ge=0.0, le=100.0)
+    # --- readiness (#171 a): GET /api/v1/health/ready ---
+    ready_ingest_window_seconds: float = Field(default=300.0, ge=10.0)
+    ready_ingest_min_requests: int = Field(default=5, ge=1)
+    ready_ingest_failure_ratio: float = Field(default=0.2, gt=0.0, le=1.0)
+
+
+class SelfMonitorSettings(BaseModel):
+    """TOKIWA watching itself: silent sensors, LLM budget, triage backlog (audit #79; owned by tokiwa.selfmon).
+
+    The findings are internal alerts (``system.*``, no source IP) built by a periodic job from state kept in the
+    database, so several workers / replicas agree and one episode is one alert. TODO(verify): every default below
+    is a first guess (no field data yet), not a tuned value.
+    """
+
+    enabled: bool = True
+    check_interval_seconds: float = Field(default=60.0, ge=10.0)
+    # --- system.sensor_silent ---
+    # An ingest / gate token that was used before and has not been used for this long is silent. 0 = off. Agents send a
+    # heartbeat every agent.heartbeat_seconds (60) when they have nothing else to send, a Gate polls every 5 s, so
+    # 15 minutes is generous: it also covers a server that was down for a while.
+    silence_minutes: float = Field(default=15.0, ge=0)
+    # A token silent for longer than this is a decommissioned sensor, not an incident (and nothing is raised for the
+    # tokens left over from before this feature existed). 0 = no limit.
+    silence_horizon_hours: float = Field(default=24.0, ge=0)
+    # Token names (fnmatch patterns) or ids that are never reported as silent (a sensor that is switched off on purpose).
+    silence_exclude: list[str] = Field(default_factory=list)
+    # --- system.llm_budget (notification thresholds of the daily budget, ratio of llm.daily_budget_usd) ---
+    # Each threshold is reported once when the 24 h spend crosses it upward and is re-armed when the ratio falls below
+    # (threshold - budget_rearm_margin): the 24 h window moves, so the ratio goes up and down. Severity: >= 1.0 high,
+    # >= 0.8 medium, below that info. Empty = off.
+    budget_thresholds: list[float] = Field(default_factory=lambda: [0.5, 0.8, 1.0])
+    budget_rearm_margin: float = Field(default=0.05, ge=0.0, le=0.5)
+    # --- system.triage_backlog (alerts without a verdict; only when triage.auto_triage is on) ---
+    # Raised when the backlog reaches this many alerts OR the oldest waits this long. 0 = that condition is off.
+    # Re-armed when both are below backlog_rearm_ratio times their thresholds.
+    backlog_alert_count: int = Field(default=100, ge=0)
+    backlog_alert_age_minutes: float = Field(default=30.0, ge=0)
+    backlog_rearm_ratio: float = Field(default=0.5, ge=0.0, le=1.0)
+
+    @field_validator("budget_thresholds")
+    @classmethod
+    def _thresholds(cls, v: list[float]) -> list[float]:
+        if any(not 0 < t <= 10 for t in v):
+            raise ValueError("budget_thresholds must be ratios greater than 0 (1.0 = 100 %)")
+        return sorted(set(v))
 
 
 class Settings(BaseSettings):
@@ -787,6 +989,8 @@ class Settings(BaseSettings):
     agent: AgentSettings = Field(default_factory=AgentSettings)
     notify: NotifySettings = Field(default_factory=NotifySettings)
     copilot: CopilotSettings = Field(default_factory=CopilotSettings)
+    retention: RetentionSettings = Field(default_factory=RetentionSettings)
+    selfmon: SelfMonitorSettings = Field(default_factory=SelfMonitorSettings)
 
     def api_docs_exposed(self) -> bool:
         """``server.expose_docs`` when set, otherwise off in production and on elsewhere (audit #232)."""

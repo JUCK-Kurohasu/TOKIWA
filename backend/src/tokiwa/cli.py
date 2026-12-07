@@ -15,6 +15,8 @@ Sub-command groups are provided by modules (created by their owners) and attache
     tokiwa data purge|export     subject-level delete / export      (tokiwa.data_cli)
     tokiwa config show           effective settings, secrets masked (tokiwa.config_cli)
     tokiwa db status|upgrade     schema revision / migrations       (tokiwa.db_cli)
+    tokiwa retention run|status|vacuum  retention purge / capacity   (tokiwa.retention.cli)
+    tokiwa backup create|verify|restore  DB + key files backup        (tokiwa.backup_cli)
 """
 
 from __future__ import annotations
@@ -50,6 +52,8 @@ _SUBCOMMANDS = {
     "data": "tokiwa.data_cli",
     "config": "tokiwa.config_cli",
     "db": "tokiwa.db_cli",
+    "backup": "tokiwa.backup_cli",
+    "retention": "tokiwa.retention.cli",
 }
 for _name, _mod in _SUBCOMMANDS.items():
     try:
@@ -310,7 +314,8 @@ def token_create(
     name: str,
     scope: list[str] = typer.Option(
         ["ingest"],
-        help="ingest / gate / read (repeatable). Default: ingest only. A Gate needs --scope ingest --scope gate",
+        help="ingest / gate / read / metrics (repeatable). Default: ingest only. A Gate needs --scope ingest --scope gate; "
+        "Prometheus needs --scope metrics (GET /api/v1/metrics, nothing else)",
     ),
     sensor_id: list[str] = typer.Option(
         [], "--sensor-id", help="Bind to these sensor ids (repeatable; events are forced to one of them)"

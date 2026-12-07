@@ -72,6 +72,23 @@ Docker で `tokiwa.yaml` をマウントしているのに `config: ...: is a di
 入れ替えます。センサーの再起動直後に溜まった分を送っただけでも「量の急増」になります。`--sensor-id` / `--dataset` / `--allowed-cidr` で
 トークンを縛ると、そもそも受け付けなくなります。
 
+**アラート「… has not been heard from for N min」（`system.sensor_silent`）が出た**
+`ingest` / `gate` トークンが、使われた実績があるのに `selfmon.silence_minutes`（既定 15 分）を超えて使われていません。そのトークンを持つ
+エージェントや Gate が止まった、サーバーまでの経路が切れた、別のトークンに替えた、のどれかです。トークン名はアラートの本文、最後の接続元は
+`details.last_used_ip`（と `tokiwa token list` の `LAST_IP`）にあります。意図して止めたセンサーならトークンを失効させるか `selfmon.silence_exclude` に
+入れます。誤報の典型: サーバーを長く止めた直後（起動の 3 分後までは見ません）、トークンを複数のセンサーで共有している（1 台でも動いていれば
+「生きている」ので逆に見逃す）、古いエージェントがハートビートを送れない（ハートビートに対応した版にアップグレードしていない。ログだけの静かなサイトだと黙って見える）。
+
+**アラート「LLM budget at …」（`system.llm_budget`）・「Triage backlog …」（`system.triage_backlog`）が出た**
+`llm.daily_budget_usd` に対する直近 24 時間の費用が 50 / 80 / 100 % を越えた（100 % では LLM の呼び出しが拒否され、トリアージはルールベースの判定に
+なる。検知は止まらない）、または判定待ちのアラートが溜まっています。LLM 画面の費用・`triage.min_severity_for_llm`・アラートの急増を確認してください。
+`system.llm_audit_gap` は呼び出しの監査行が DB に書けていない（予算の数字が実際より低い）ことを表すので、`/api/v1/health/ready` と DB の空きを見ます。
+通知に届くのは通知チャネルの最小重大度以上だけです（既定 `high`）。しきい値などは `selfmon.*`（[設定リファレンス](Configuration)）。
+
+**Prometheus から `/api/v1/metrics` が 401 / 403 になる**
+管理者が作った **`metrics` スコープのトークン**が必要です（`tokiwa token create prometheus --scope metrics`、または UI の **設定 → API トークン**）。
+ログイン用の JWT・`ingest` / `read` スコープのトークンでは読めません（401 / 403）。`metrics_path` は `/api/v1/metrics`、トークンは `Authorization: Bearer` で渡します。
+
 **すべてのアクセスが同じ IP（ロードバランサの IP）に見える**
 Gate がロードバランサの背後にある場合は、`--trust-forwarded-for`（`TOKIWA_GATE__TRUST_FORWARDED_FOR=true`）を設定します。 前段の LB のアドレスを `gate.trusted_proxies`（`TOKIWA_GATE__TRUSTED_PROXIES='["10.0.0.0/8"]'`）に列挙してください。列挙しないと、Gate に直接届くクライアントも送信元 IP を名乗れます。
 **信頼できるロードバランサの背後でだけ** 使ってください。そうでない環境では、送信元 IP を偽装されます。
@@ -95,6 +112,13 @@ Gate v0.1 は WebSocket に対応していません（501 を返します）。W
 ポリシーによる提案は作りません（監査 #40。普通の取り込みトークンでも任意の送信元 IP を書けるため）。監査ログの
 `response.propose_dropped_low_trust` に記録されます。Gate には `--scope ingest --scope gate` のトークンを使ってください。人が提案する
 ことはできますが、自動承認はされません。
+
+**承認依頼の通知が Slack などに届かない**
+承認依頼は、チャネルが 429・タイムアウト・5xx を返しても、送信キューに残して再送します（最大 `notify.outbox_give_up_hours` = 24 時間）。
+管理者は API `GET /api/v1/notify/outbox` で、再送中（`pending`）と諦めた（`failed`）通知を、チャネル・最後のエラーつきで確認できます。
+`failed` の `last_error` が `HTTP 404` / `HTTP 401` ならチャネルの URL やトークンを直してください（再送しても直りません）。
+`destination refused` は送信先の制限（`notify.allowed_hosts` / `notify.block_private_destinations`）に当たっています。承認待ちの提案は通知が
+届かなくても画面の「対処」ページに出ています。同じキャンペーンの承認依頼は `notify.proposal_group_seconds` の間まとめて 1 通になります。
 
 **承認待ちの対処が多すぎる**
 同じ種類・同じ対象の提案は 1 つにまとめられますが、送信元ごとには作られます。LLM に回す最低重大度
@@ -157,6 +181,15 @@ docker compose -f lab/compose.yaml down -v && docker compose -f lab/compose.yaml
 
 外部の PostgreSQL を使っている場合は、データベースを削除して作り直します。再起動後に UI を開くとセットアップ画面になります。
 ブラウザに残った古いログイン情報は、署名鍵が変わるので無効になります（気になる場合はサイトデータを削除）。
+
+**古いデータが消えた / 消えそうで心配**
+保持期間（`retention.*`）を過ぎたデータは既定で自動削除されます。起動後 60 分（`retention.initial_delay_minutes`）は削除せず、削除予定の件数を起動ログに WARNING で出します。事前確認は `tokiwa retention run --dry-run`、止めるなら `retention.enabled=false`、延ばすなら `retention.events_days` など（0 = 無期限）。開いているインシデントなどの証拠と監査ログは消えません。詳しくは [デプロイ・運用ガイド](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) の「13. サイジングと保持」。
+
+**ディスクが満杯に近い / DB が大きい**
+`GET /api/v1/health/ready`（ログイン必須）と `tokiwa retention status` で空きを確認します。空きが 5% を下回ると新しいイベントは生ボディ・ヘッダなしで保存され（タグ `storage_degraded`）、10% を下回るとパージが短い保持に切り替わります。SQLite は削除してもファイルが縮まないので、止められるときに `tokiwa retention vacuum --yes`。PostgreSQL は `retention.max_db_mb` を設定し、`VACUUM FULL` / `pg_repack` で領域を返します。
+
+**Gate / エージェントのログに HTTP 503 や 429（`Retry-After`）が出る**
+503 は DB が書き込めない（ディスク満杯・ロック待ち・接続断）とき、429 は `server.ingest_events_per_second` / `ingest_bytes_per_second` を設定していて超えたときです。送信側はイベントを保持して `Retry-After` の時間（上限 300 秒）待ってから再送します。503 が続くときは上の「ディスクが満杯」を確認してください。
 
 **アップグレード後にエラーが出る**
 v0.1 にはスキーマの自動移行がありません。リリースノートや `HANDOFF.md` でスキーマの変更を確認し、

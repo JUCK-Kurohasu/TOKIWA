@@ -11,6 +11,8 @@ import type { EventKind, Page, TkEvent } from "@/api/types";
 import { Mono, PageHeader } from "@/components/common";
 import { DataState, RowsSkeleton } from "@/components/common/DataState";
 import { EventDrawer, endpointText, isAiTag, KindBadge } from "@/components/common/EventInspector";
+import { EventNoteBadges } from "@/components/common/EventNotes";
+import { readSynSummary, synSummaryLine } from "@/components/common/eventNotes";
 import { HttpStatusBadge } from "@/components/common/HttpStatusBadge";
 import { escapeInvisible } from "@/components/common/invisible";
 import { LiveDot } from "@/components/common/LiveDot";
@@ -22,7 +24,7 @@ import { retryUnlessClientError } from "@/hooks/useApi";
 import { useLiveStream } from "@/hooks/useLiveStream";
 import { useSearchState } from "@/hooks/useSearchState";
 import { formatNumber } from "@/lib/format";
-import { useLang, useLocal } from "@/lib/i18n";
+import { type Lang, useLang, useLocal } from "@/lib/i18n";
 import { type DisplayTz, zoneName } from "@/lib/timezone";
 import { cn } from "@/lib/utils";
 import type { AppRoute } from "@/routes";
@@ -162,7 +164,12 @@ const rangeLabels: { ja: Record<Range, string>; en: Record<Range, string> } = {
 };
 
 /** One-line human summary of an event for the table. */
-function summarize(ev: TkEvent): { text: string; status?: number | null; method?: string | null } {
+function summarize(
+  ev: TkEvent,
+  lang: Lang,
+): { text: string; status?: number | null; method?: string | null } {
+  const syn = readSynSummary(ev);
+  if (syn) return { text: synSummaryLine(syn, lang) };
   if (ev.http) {
     const path = `${ev.http.path ?? ""}${ev.http.query ? `?${ev.http.query}` : ""}`;
     return { text: path || "/", status: ev.http.status, method: ev.http.method };
@@ -465,7 +472,7 @@ function EventsPage() {
               </THead>
               <TBody>
                 {events.data?.items.map((ev) => {
-                  const s = summarize(ev);
+                  const s = summarize(ev, lang);
                   const aiTags = (ev.tags ?? []).filter(isAiTag);
                   const isSel = ev.id === selected;
                   return (
@@ -521,6 +528,7 @@ function EventsPage() {
                           </span>
                           {ev.http && <HttpStatusBadge status={s.status} className="shrink-0" />}
                           <InvisibleCharsBadge value={ev} compact />
+                          <EventNoteBadges event={ev} />
                           {aiTags.slice(0, 2).map((t) => (
                             <Badge key={t} tone="ai" className="shrink-0 font-mono">
                               {t}

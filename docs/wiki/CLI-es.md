@@ -18,6 +18,7 @@ Las opciones actualizadas de cada comando pueden consultarse con `--help`.
 | `tokiwa sim` | Simulador de tráfico para el laboratorio |
 | `tokiwa eval` | Arnés de evaluación |
 | `tokiwa data` | Borrar / exportar los datos de una IP o sesión |
+| `tokiwa backup` | Copia de seguridad, verificación y restauración de la BD SQLite y los archivos de claves |
 
 > ⚠️ Ejecute los comandos que acceden directamente a la base de datos (`user`, `token`, `intel`, etc.) con **la misma configuración** que el servidor (el mismo directorio actual
 > o el mismo `TOKIWA_DATABASE__URL`). La ruta por defecto de la base de datos, `./data/tokiwa.db`, es relativa.
@@ -111,6 +112,15 @@ tokiwa db upgrade              # ejecuta las migraciones pendientes (haga antes 
 
 La base de datos lleva una revisión del esquema y el servidor no arranca con una antigua (copia de seguridad y luego `db upgrade`). Una base de datos anterior al versionado del esquema se actualiza automáticamente al arrancar. Una base migrada por un TOKIWA más nuevo siempre se rechaza (no hay downgrade). `status` sale con 0 (al día / vacía), 1 (pendiente / sin versionar) o 2 (demasiado nueva / partes ausentes). `tokiwa db revision -m "..."` es para desarrolladores (crea un script de migración).
 
+## tokiwa backup create / verify / restore
+
+`tokiwa backup create --out DIR [--keys-only]` crea en `DIR/tokiwa-backup-<hora UTC>/` la BD SQLite (con la API de copia en línea, así que es consistente incluso en ejecución; un único archivo sin `-wal`/`-shm`), `secret.key`, `deception.key`, `gate-policy-signing.key` si existe, y `manifest.json` (hora de creación, versión, revisión del esquema, número de usuarios y el SHA-256 de cada archivo). Tras crearla comprueba `PRAGMA integrity_check` y que el número de usuarios sea > 0; si falla, no deja ninguna copia. `tokiwa backup verify BACKUP_DIR` solo comprueba los hashes del manifiesto, `integrity_check` y el número de usuarios, y no cambia nada. `tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` verifica primero y luego restaura.
+
+- **Los secretos van en texto plano** (la BD contiene la clave de firma JWT, el anillo de claves de Deception, la clave de firma de políticas de Gate y los hashes de contraseñas y tokens de API). Los archivos se crean con permisos 600 y los directorios con 700, y la CLI no muestra su contenido, pero TOKIWA no los cifra. Cifre la copia antes de sacarla del host. Los hashes del manifiesto sirven para detectar accidentes (como una copia truncada), no para detectar manipulación.
+- Restaure **solo tras detener el servidor**. Sin `--force` se rechaza (código de salida 2) si la BD de destino tiene usuarios o si hay `-shm`/`-wal` a su lado (en ejecución o tras una caída). Incluso con `--force`, la BD y las claves que se reemplazan se conservan como `*.before-restore-<hora>`. Los archivos de claves se dejan con permisos 600. Si la BD restaurada es de una revisión antigua, ejecute `tokiwa db status` / `db upgrade`.
+- En una configuración con PostgreSQL no se toma la BD, y `create` se rechaza salvo que se indique `--keys-only` (para no confundir una copia solo de claves con una completa). Para la BD use `pg_dump` / `pg_restore` (`docs/deploy.md` §7). Restaurar una copia SQLite en una configuración PostgreSQL también se rechaza (`--keys-only` restaura solo las claves).
+- Códigos de salida: 0 éxito / 1 error (por ejemplo, fallo de verificación) / 2 rechazo (hace falta `--force`, PostgreSQL, o se sospecha que el servidor está en ejecución).
+
 ## tokiwa data purge / export
 
 ```bash
@@ -125,6 +135,10 @@ incidentes la referencian); en `llm_calls` solo se vacían el prompt y la respue
 LLM se comparan con la IP / el ID de sesión respetando límites de palabra (`10.0.0.1` no coincide con `10.0.0.15`). `export`
 escribe JSONL (un `{"table": ..., "row": {...}}` por línea); el archivo de `--out` tiene permisos 600. Ambos quedan en el
 registro de auditoría con el actor `cli`. No cubre resúmenes de incidentes, conversaciones del copiloto ni copias de seguridad.
+
+## tokiwa retention run / status / vacuum
+
+Sirve para comprobar y ejecutar manualmente el borrado automático por período de retención (`retention.*` en la [referencia de configuración](Configuration-es)). `tokiwa retention run --dry-run` solo muestra cuántos registros se borrarían y no cambia nada (`--pressure` muestra también el resultado con la retención más corta que se usa cuando queda poco espacio en disco). Sin `--dry-run` borra ahora mismo, sin la espera posterior al arranque (no se borran los incidentes abiertos, las respuestas propuestas o activas, las evidencias de los disparos de Deception ni el registro de auditoría; queda registrado en el registro de auditoría con el actor `retention`). `tokiwa retention status` muestra el espacio libre y el resultado de la última ejecución; `tokiwa retention vacuum --yes` devuelve al SO el espacio de SQLite (necesita un espacio libre del tamaño de la BD y bloquea las escrituras mientras se ejecuta; sin `--yes` solo comprueba). El primer borrado del trabajo periódico se retrasa para que no ocurra justo después de una actualización.
 
 ## tokiwa gate run
 

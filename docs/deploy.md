@@ -223,6 +223,11 @@ docker image prune -f      # 古いイメージの掃除（任意）
 
 ## 7. バックアップとリストア
 
+> **本番は PostgreSQL を推奨**（§8。同梱の compose に `postgres` プロファイルがある。既定のままでは SQLite）。SQLite は
+> 書き込みが 1 つずつ直列になるため、負荷や同時書き込みの下で `database is locked` が起き、**LLM の監査記録（`llm_calls`）の書き込みが
+> 失敗して欠けうる**（監査 #78 で再現）。TOKIWA は失敗した行をメモリに溜めて再試行し、その費用を日次予算に含める（下記）が、
+> 溜められるのは上限までで、プロセスが落ちれば溜めた分は消える。SQLite はラボ〜小規模・単一プロセス向け。
+
 `secret.key` を失うと発行済みのログインセッション（JWT）が無効になる（API トークンは DB 内のハッシュなので影響なし）。
 `deception.key`（デセプションの鍵リング、監査 #68）を失うと、デコイ内の派生値（偽 AWS シークレット・DB パスワード・
 デコイ内のカナリア値）が変わり、**既に攻撃者の手に渡った値が検知されなくなる**（警告は出ない）。どちらも DB と一緒に保存すること。
@@ -237,6 +242,59 @@ docker image prune -f      # 古いイメージの掃除（任意）
 - `deception.key` は 1 行 1 鍵（16 進）で、**先頭が現用**（新しい値の描画に使う）、**全行が照合対象**。入れ替えるときは
   新しい鍵（`python -c "import secrets; print(secrets.token_hex(32))"`）を先頭に足し、古い行は残す。古い鍵をいつ消すか
   （配布済みの値をいつまで検知したいか）は運用判断。
+
+### `tokiwa backup` / `tokiwa backup restore`（SQLite、監査 #204）
+
+DB・鍵ファイル・マニフェストを 1 コマンドで取り、検証して戻せる（下の手動手順と同じ内容）。
+
+```bash
+# Docker（コンテナ内の /data/backups に作ってホストへ取り出す。tokiwa サービスは動いたままでよい）
+C="docker compose -f deploy/compose.yaml"
+$C exec tokiwa tokiwa backup create --out /data/backups
+$C cp tokiwa:/data/backups ./backups-incoming          # 取り出したらコンテナ内の /data/backups は消す（下の注意）
+$C exec tokiwa rm -rf /data/backups
+
+# Docker を使わない構成（uv run）: サーバーと同じ設定・同じカレントディレクトリで実行する
+cd backend
+uv run tokiwa backup create --out ~/tokiwa-backups     # ~/tokiwa-backups/tokiwa-backup-<UTC 時刻>/ ができる
+uv run tokiwa backup verify ~/tokiwa-backups/tokiwa-backup-20261207T010203Z
+```
+
+- 含まれるもの: `tokiwa.db`（SQLite のオンラインバックアップ API による一貫したコピー。稼働中でよい。`-wal`/`-shm` の無い 1 ファイル）、
+  `secret.key`、`deception.key`、あれば `gate-policy-signing.key`、`manifest.json`（作成時刻・TOKIWA のバージョン・スキーマの版・
+  ユーザー数・各ファイルの SHA-256 とサイズ）。作成後に `PRAGMA integrity_check` とユーザー数 > 0 を確認し、失敗したらバックアップを残さず
+  終了コード 1 で終わる。
+- **⚠ このバックアップには秘密が平文で入っている**: JWT 署名鍵・デセプションの鍵リング・Gate のポリシー署名鍵、およびパスワードと
+  API トークンのハッシュを含む DB。読める人はログインを偽造でき、デコイを見分けられる。ファイルは 600・ディレクトリは 700 で作るが、
+  **TOKIWA は暗号化しない**。持ち出す前に暗号化し（age・gpg・暗号化ボリュームなど）、管理者だけが読める場所に置くこと。
+  同じボリューム（`/data`）に置いたままではボリュームごと失うと戻せないので、必ずホスト外へ移す。CLI は秘密の中身を表示・記録しない。
+- マニフェストの SHA-256 は **事故（途中で切れたコピー・ビット化け）** の検出用で、改ざんの検出ではない（ディレクトリを書き換えられる人は
+  マニフェストも書き換えられる）。改ざんが心配なら暗号化の際に署名もつける。
+- `tokiwa backup verify DIR` はマニフェストのハッシュ・`integrity_check`・ユーザー数を確かめるだけで何も変えない。
+- **リストア（`tokiwa backup restore DIR`）は必ずサーバーを止めてから**。稼働中に戻すと DB が壊れる。
+
+  ```bash
+  $C stop tokiwa
+  $C cp ./backups-incoming/tokiwa-backup-YYYYMMDDTHHMMSSZ tokiwa:/data/restore-src
+  $C run --rm --user 0 --entrypoint chown tokiwa -R 10001:10001 /data/restore-src   # cp したファイルの所有者は root になる（下の注）
+  $C run --rm --no-deps tokiwa backup restore /data/restore-src
+  $C run --rm --no-deps tokiwa db status                 # 古いバックアップなら未適用の移行が出る → db upgrade（先にもう一度バックアップ）
+  $C run --rm --entrypoint rm tokiwa -rf /data/restore-src   # 秘密を含むコピーを /data に残さない
+  $C start tokiwa
+  ```
+
+  復元先の DB にユーザーがいる、または DB の隣に `-shm`/`-wal` がある（サーバーが動いている・落ちた）ときは **`--force` なしでは拒否**する
+  （終了コード 2）。`--force` を付けても、置き換える前の DB と鍵は `*.before-restore-<時刻>` として残す（削除しない）。
+  マニフェストと `integrity_check` が通らないバックアップは何も変えずに拒否する。鍵ファイルは 600 に直す。空の DB に戻す場合
+  （`<data_dir>/installed` があるのに DB が空で起動できないとき、#160）は `--force` なしで戻せる。
+  「空」の判定はユーザー数（ユーザーがいれば空でない）。ユーザーがいなくてアラートだけ入っている DB は「空」と判定されるが、
+  置き換える前のファイルは `*.before-restore-*` に残る。
+- **PostgreSQL 構成では DB をバックアップしない**: `tokiwa backup create` は `--keys-only` を付けない限り終了コード 2 で拒否する
+  （鍵だけのバックアップを完全なバックアップと取り違えないため。マニフェストに `database.included: false` と書く）。
+  DB は下の `pg_dump` を使い、鍵は `tokiwa backup create --out DIR --keys-only` で取る。SQLite のバックアップを PostgreSQL 構成へ戻そうとすると拒否する
+  （`--keys-only` で鍵だけ戻せる）。
+- バックアップに含まれない物: `installed` マーカー（DB にユーザーがいれば起動時に作り直される）、
+  Gate・エージェントのスプール / 位置ファイル（センサー側の一時データ）、`.env`・`tokiwa.yaml`（設定。別に保管する）。
 
 ### SQLite（既定）
 
@@ -279,7 +337,9 @@ $C exec -T postgres pg_restore -U tokiwa -d tokiwa --clean --if-exists < backups
 $C start tokiwa
 ```
 
-`secret.key` と `deception.key` は PostgreSQL 構成でも `/data`（tokiwa-data ボリューム）にあるので別途保存する。
+`secret.key` と `deception.key`（と `gate-policy-signing.key`）は PostgreSQL 構成でも `/data`（tokiwa-data ボリューム）にあるので別途保存する。
+`tokiwa backup create --out DIR --keys-only` が鍵だけを同じ形式（権限 600・マニフェストつき）で取る。**`pg_dump` のダンプにも鍵のバックアップにも秘密が入る**ので、どちらも暗号化して保管する。
+Docker を使わない構成の `pg_dump` / `pg_restore` は、接続先を `-h` / `-U` / `-d` で指定して同じ形式で実行する（パスワードは `PGPASSFILE`（権限 600）か `PGPASSWORD` で渡し、コマンドラインに書かない）。
 
 ## 8. PostgreSQL への切替
 
@@ -465,3 +525,178 @@ Actions はコミット SHA で固定（更新時はタグと SHA を併記）�
 | ログイン後すぐ 401 | `secret.key`/`TOKIWA_SERVER__SECRET_KEY` が変わった。バックアップから戻すか再ログイン |
 | SSE が途切れる/遅れる | リバースプロキシのバッファリング・タイムアウト（§9） |
 | 設定が効かない（既定値のまま） | 起動ログの `config:` WARNING と `tokiwa config show --changed`（§5） |
+
+## 13. サイジングと保持（retention・容量・縮退）
+
+TOKIWA は古いデータを**既定で自動的に削除**します（監査 #80）。ディスク満杯への備え（#171）とトークン単位のレート制限（#231）もここにまとめます。数値は監査での実測で、**環境によって変わります**（`TODO(verify)`: 既定の保持日数は最初の見積もりで、運用で調整する前提です）。
+
+### 13.1 サイジングの目安（実測）
+
+| 項目 | 目安 | 備考 |
+|---|---|---|
+| イベント 1 件（通常） | 約 2.6 KB | 10 万件で約 260 MB |
+| イベント 1 件（IP ローテーション攻撃時） | 約 13 KB | 10 万件で約 1.3 GB。アラート・セッション・キャンペーン情報が増えるため |
+| `llm_calls` 1 行 | 約 10 KB | `request_redacted` / `response_text` を各 10 万文字まで保存。DB サイズの最大要因 |
+| 監査ログ 1 行 | 小さい | 既定では削除しない |
+
+ディスク見積もりは「1 日のイベント数 × 保持日数 × 2.6〜13 KB」に `llm_calls`（1 日の呼び出し数 × 10 KB × 7 日 + 行は 90 日）を足し、WAL・インデックス分に 1.5 倍程度の余裕を見てください（推測。実運用の DB サイズで確認すること）。
+
+### 13.2 保持期間（`retention.*`、`0` = 無期限）
+
+| キー | 既定 | 内容 |
+|---|---|---|
+| `enabled` | `true` | パージ全体のスイッチ |
+| `events_days` | 30 | イベント行。判定は `timestamp` **と** `ingested_at` の両方が古いこと（障害後にセンサーが再送した古いイベントを即削除しない） |
+| `events_body_days` | 0（無効） | この日数より古いイベントの `raw` / リクエストボディ / ヘッダを空にする（行は残す） |
+| `actor_sessions_days` | 30 | アクターセッション |
+| `llm_calls_body_days` | 7 | `llm_calls` の本文（`request_redacted` / `response_text`）を空にする。コスト・トークン数の行は残る |
+| `llm_calls_days` | 90 | `llm_calls` の行そのもの |
+| `alerts_days` | 180 | アラート（最終検知から） |
+| `incidents_days` | 180 | クローズ済みインシデント（最終更新から） |
+| `audit_days` | 0 | **監査ログ。既定で消さない**。設定した場合だけ削除（容量逼迫時の短縮の対象には**ならない**） |
+| `deception_trips_days` | 0 | デセプションのトリップ履歴 |
+| `access_log_days` | 0 | 閲覧ログ |
+| `interval_minutes` | 60 | パージの実行間隔 |
+| `initial_delay_minutes` | 60 | **プロセス起動後、最初のパージまでの待ち時間**（13.4） |
+| `batch_size` / `pause_ms` / `max_run_seconds` | 1000 / 50 / 600 | 1 トランザクションの行数、バッチ間の待ち、1 回の実行の上限時間（超えた分は次回） |
+
+環境変数は `TOKIWA_RETENTION__EVENTS_DAYS=14` の形式（設定ファイルでは `retention:` セクション）。
+
+**絶対に消さないもの**（テストで固定。通常時も容量逼迫時も同じ）:
+
+- 監査ログ（`audit_days` を明示した場合を除く）
+- 開いているインシデント（`open` / `investigating` / `contained`）と、そのアラート・アラートの証拠イベント・セッション
+- 提案中・承認済み・有効（`proposed` / `approved` / `active`）な対処と、それが指すインシデント・アラート（と、その証拠イベント）
+- デセプションのトリップが参照するイベントと、それを証拠に持つ `deception.trip` アラート
+- 上記に紐づく LLM 呼び出し（`related` の alert / incident / action）
+
+保持期間を過ぎた**未確認の通常アラート**は、上のどれにも当たらなければ `alerts_days` で消えます（意図した仕様ですが、確認前に消えてほしくない場合は `alerts_days` を延ばしてください）。インシデントを消すと、残ったアラート・セッションの `incident_id` は外れます（対処履歴 `response_actions` の `incident_id` はそのまま残ります）。
+
+### 13.3 容量（空きが減ったとき）
+
+`retention.pressure_free_percent`（既定 10）を下回ると、パージは短い保持日数に切り替わり、**大きいものから**削ります（`pressure_llm_calls_body_days` 1、`pressure_events_body_days` 1、`pressure_events_days` 7、`pressure_actor_sessions_days` 7、`pressure_llm_calls_days` 30。通常より長くはならない）。守る集合は 13.2 と同じです。空きは 1 ポイントの余裕を持って復帰判定します。
+
+| DB | 空きの測り方 | 注意 |
+|---|---|---|
+| SQLite | DB ファイルのあるボリュームの空き + SQLite 内部の空きページ | 削除してもファイルは縮まず、ボリュームの空きは増えません。内部の空きページは新しい行に再利用されるので「空き」に数えます。OS に返すには `tokiwa retention vacuum`（下記）。**新規に作った DB** は `auto_vacuum=INCREMENTAL` なので、パージ後に少しずつ OS へ返します |
+| PostgreSQL | アプリからはサーバーのディスクが見えない | `retention.max_db_mb`（`pg_database_size` の上限）を設定するか、同じボリュームにマウントしたパスを `retention.disk_path` に指定。**削除しても `pg_database_size` は `VACUUM FULL` / `pg_repack` まで下がらない**（autovacuum は再利用可能にするだけ）ので、上限超過の判定はパージ後も続きます。設定しない場合、容量による切替・縮退は働かず、保持期間（13.2）だけが効きます |
+
+`retention.max_db_mb` は SQLite でも使えます（DB ファイル + WAL のサイズで判定）。
+
+SQLite の領域回収:
+
+```bash
+cd backend
+uv run tokiwa retention vacuum          # 確認だけ（DB サイズと空き）
+uv run tokiwa retention vacuum --yes    # VACUUM を実行（既存 DB を incremental auto_vacuum に変換）
+```
+
+`VACUUM` は DB と同じ大きさの空きが必要で、実行中は書き込みをロックします（ingest は 503 + `Retry-After` を返し、Gate / エージェントはイベントを保持して待ちます）。**ディスクが逼迫しているときには自動では実行しません**（必要な空きが無いため）。可能ならサーバーを止めてから実行してください。
+
+### 13.4 アップデート直後の初回パージ（データが消えます）
+
+保持機能が入るバージョンへ更新すると、**最初のパージで古いデータが大量に消えます**。そのため:
+
+1. 起動後 `retention.initial_delay_minutes`（既定 60 分）はパージしません。この間に、削除予定の件数を WARNING でログに出します（`retention: the first purge will run in ... and would remove: events=..., ...`）。
+2. 事前確認は CLI で: 
+
+```bash
+cd backend
+uv run tokiwa retention run --dry-run     # 何件消えるか（変更なし。--pressure で容量逼迫時の保持も確認）
+uv run tokiwa retention status            # 空き容量・最後の実行結果
+```
+
+3. 長く残したいテーブルは `retention.*_days` を延ばす（0 = 無期限）、全部止めるなら `retention.enabled=false`。
+4. 古い分を取っておきたい場合はアップデート前にバックアップ（§7）。
+
+`tokiwa retention run`（`--dry-run` なし）は待ち時間なしで今すぐ実行します。実行は監査ログに `retention.purge`（actor `retention`）として残ります。
+
+### 13.5 ディスク満杯への備え（#171）
+
+- **縮退モード**（既定で有効）: 空きが `retention.degraded_free_percent`（既定 5）を下回ると、新しいイベントを**生ボディ・ヘッダなしで保存**します（`raw` / `http.request_body` / `http.headers` / `http.header_order` / `llm_app.prompt` を除く）。検知とアラートの保存は続き、検知は保存前の完全なイベントに対して動きます。保存されたイベントにはタグ `storage_degraded` とラベル `ingest.storage=degraded` が付きます。空きが +1 ポイント回復すると元に戻ります。`0` で無効。
+- **ingest の失敗は 503**: DB が書き込めない（ディスク満杯・ロック待ちタイムアウト・接続断）とき、ingest は 500 ではなく **503 + `Retry-After`**（`server.ingest_retry_after_seconds`、既定 30 秒）を返します。Gate は 429 / 503 の `Retry-After`（上限 300 秒）を読んで待ち、無ければ従来の指数バックオフです。以前は一部の失敗が「0 件保存・200」になりえましたが、保存できなかったバッチは必ずエラーとして返ります。
+- **readiness**: `GET /api/v1/health/ready`（ログイン必須）が DB への軽い書き込み・空き容量・直近 5 分の ingest 失敗率を見て `ok` / `degraded` を返します（`?strict=true` なら degraded で 503）。認証なしの `GET /api/v1/health` は**従来どおり常に `{"status":"ok"}`**（情報を漏らさない・再起動ループを避けるため。Docker の HEALTHCHECK にはこちらを使い続ける）。管理者は `GET /api/v1/retention/status[?plan=true]` で設定・容量・最後のパージ・削除予定を見られます。
+
+### 13.6 トークン単位の ingest レート制限（#231、既定 OFF）
+
+| キー | 既定 | 内容 |
+|---|---|---|
+| `server.ingest_events_per_second` | 0（無制限） | トークンごとの events/秒 |
+| `server.ingest_bytes_per_second` | 0（無制限） | トークンごとの bytes/秒（リクエストボディ） |
+| `server.ingest_burst_seconds` | 10 | バケットの大きさ（レート × 秒） |
+
+超えると 429 + `Retry-After`。トークンバケットは「借り入れ式」で、バケットが赤字でなければバッチ全体を受け付けて赤字にし、返済までの時間を `Retry-After` で返します（1 バッチが最大 5,000 件 / 32 MB でバーストより大きくても、永久に拒否されないため）。**既定で OFF** なのは、障害から復帰したエージェント / Gate が溜めたバッファ（最大 5 万件）を一気に送るためで、低すぎる値は復旧を 429 の連続にします。カウンタはワーカープロセスごと（複数ワーカーでは上限が緩く効く）。リクエストの本文は先に読み込まれるので、拒否しても受信コストは掛かります。
+
+## 14. 監視すべき指標と自己監視（#79）
+
+TOKIWA 自身の不調（センサーが黙った・LLM の予算が尽きた・トリアージが詰まった）は、プロセスが生きている限り `/health` には出ません。次の 3 段で見ます。
+
+| 入口 | 認証 | 用途 |
+|---|---|---|
+| `GET /api/v1/health` | なし | **liveness**。常に `{"status": "ok"}`（#93 / #177。Docker の HEALTHCHECK・LB 用。壊れた依存で再起動させない設計） |
+| `GET /api/v1/health/ready` | ログイン（JWT） | **readiness**。`checks` の `database_write` / `storage` / `ingest` / `llm_budget` / `triage_backlog` / `sensors_silent`。`degraded` になるのは前 3 つと、日次予算を使い切った `llm_budget` だけ（**注意**: LB のヘルスチェックを `/health/ready?strict=true` に向けていると、LLM の予算が尽きた時点でそのインスタンスが外されます。LLM が止まっても ingest は動くので、LB には liveness の `/health` を使い、`strict=true` は監視ツール向けにしてください）。`triage_backlog` と `sensors_silent` は件数を載せるだけで `degraded` にしない（センサー 1 台の停止で `?strict=true` が 503 になって LB から外れることを避ける。通知は下のアラートが担う） |
+| `GET /api/v1/metrics` | **`metrics` スコープの API トークン** | Prometheus 形式。下の指標一覧 |
+
+### 14.1 自己監視アラート（`system.*`）
+
+`selfmon.check`（60 秒ごと、起動の 3 分後から）が内部アラートを作ります。いずれも送信元 IP・証拠イベントを持たない（対処の提案は作られず、LLM にも送られず、ルールベースの判定だけが付く）通常のアラートなので、既存の通知チャネル・重複抑制・誤検知フィードバックがそのまま使えます。
+
+| ルール | 条件 | 重大度 | 調整 |
+|---|---|---|---|
+| `system.sensor_silent` | 失効していない `ingest` / `gate` トークンで、一度でも使われ（`last_used`）、`selfmon.silence_minutes`（15 分）より長く使われていないもの。1 回の沈黙につき 1 件 | 中 | `selfmon.silence_minutes`（0 で無効）、`selfmon.silence_horizon_hours`（24。これより長く黙っているトークンは撤去済みセンサーとみなし、アップグレード直後に古いトークンが一斉にアラートにならないようにする）、`selfmon.silence_exclude`（トークン名の fnmatch か ID。意図して止めているセンサー） |
+| `system.llm_budget` | 直近 24 時間の LLM 費用が `llm.daily_budget_usd` の **50 / 80 / 100 %**（`selfmon.budget_thresholds`）を上向きに越えた | 50 % info、80 % 中、100 % 高 | 履歴は移動合計なので比率が行き来する。**しきい値 − `selfmon.budget_rearm_margin`（0.05）を下回るまで再武装しない**（行き来しても連発しない）。一度に複数を越えたら最も高い 1 件。mock プロバイダ・予算 0（`enforced=false`）では何もしない |
+| `system.llm_audit_gap` | LLM 呼び出しの監査行が書けない（DB 読み取り不可 / 諦めた行が増えた）。予算の計算元なので、予算の数字が実際より低い可能性がある | 中 | カウンタは**ワーカープロセスごと**（そのプロセスの台帳）なので、増えたときにそのプロセスが 1 件出す |
+| `system.triage_backlog` | 直近 24 時間のアラートで判定待ちが `selfmon.backlog_alert_count`（100）件以上、または最古が `selfmon.backlog_alert_age_minutes`（30 分）以上 | 中 | 両方がしきい値の `selfmon.backlog_rearm_ratio`（0.5）倍を下回るまで再武装しない。`triage.auto_triage` が off のときは見ない（スイープが無いと減らないため）。24 時間より古い残りも数えない（スイープが触らないため） |
+
+全部 `TODO(verify)` の初期値です（実運用のデータがまだ無い）。`selfmon.enabled=false` で全部止まります。
+
+**通知されるのは通知チャネルの最小重大度以上だけ**です（`notify.default_min_severity` の既定は `high`）。既定のままだと通知に届くのは 100 % の `system.llm_budget`（高）だけで、沈黙・80 %・滞留（中）はアラート一覧に出るだけです。センサーの沈黙などを通知したければ、チャネルの最小重大度を `medium` に下げてください（すると他の中アラートも届きます）。重大度の既定は変えていません。
+
+**沈黙の検知の前提と限界**
+
+- 「最後に聞こえた時刻」は DB の `api_tokens.last_used`（トークンが認証されるたびに更新）です。ワーカーのメモリではないので、複数ワーカー・再起動でも同じ値を見ます。
+- **ハートビート**: Gate はポリシーを 5 秒ごとに取得する（それ自体が通信）。Gate は既存の `sensor.gate_silent`（ポリシー取得の途絶。有効な対処があれば高）が報告するので、`gate_polls` に行があるトークンは `system.sensor_silent` から外れます（二重アラートを避ける）。エージェントは `agent.heartbeat_seconds`（60）の間、サーバーに何も受け付けられていなければ `POST /api/v1/ingest/heartbeat`（本文なし → 204）を送ります。専用の受け口にした理由: イベントとして送ると 1 エージェント 1 日 1440 件がイベント表・保持・検知器に乗り、`agent.health` を送ったことのないトークンでは `sensor.token_anomaly`（新しい dataset）が 1 回鳴るため。ホストセンサー（`PORT_SNAPSHOT` を 10 秒ごと）やログの統計（`log_stats_seconds`、60 秒）が出ているエージェントはそれ自体が生存の印なので、ハートビートは実際には送られません（ログだけで `log_stats_seconds: 0` の静かなサイトなどが対象）。古いサーバーは 404 を返し、エージェントは 1 時間おきに再確認します。
+- 本文は無視されます。センサーが何を言っても、アラートを**止める**材料にはなりません。トークンの持ち主なら別の場所からでも `last_used` を進められる（盗まれたトークンが本物の沈黙を隠す）ので、アラートの `details.last_used_ip` と `tokiwa token list` の `LAST_IP` を見てください。`--allowed-cidr` で縛ると防げます。
+- 1 つのトークンを複数のセンサーで共有していると区別できません（1 台でも生きていれば「生きている」）。センサーごとにトークンを分けてください。
+- ローテーション（`tokiwa token rotate`）の猶予期間中、旧トークンは使われなくなりますが、新トークンが使われていれば沈黙とは見なしません。
+- 429（`server.ingest_*_per_second`）で拒否した要求も `last_used` を進めます（巻き戻しで「沈黙」に見えないように。トークンごとに 60 秒に 1 回まで）。503（DB 不調）では進めません（ロック待ちの書き込みを増やすと 503 + `Retry-After` が送信側のタイムアウトになるため）。DB が長く不調だった場合も `selfmon.silence_minutes` を超えて使われなかったように見えます。3 分の猶予は**プロセス起動時だけ**なので、再起動なしで DB 不調から復旧した直後の最初の実行では、センサーが再送する前に誤報が出ることがあります（1 度出ても、センサーが戻れば次の沈黙で改めて出るだけです）。
+
+**複数ワーカー / レプリカ**: `@periodic` のジョブはジョブを有効にした**プロセスごと**に走ります（リーダー選出はありません。`tokiwa serve` は uvicorn 1 プロセスです）。複数プロセスにしても 1 つの沈黙・1 つのしきい値越えは 1 件になるよう、「報告済み」は DB（`settings_kv` の `selfmon.claim.*`）に持ちます。アラートと同じトランザクションで書くので、競合しても片方だけが勝ち、再起動でも・人間がアラートを解決済みにしても同じ沈黙は再通知されません。レプリカでジョブを動かしたくなければ `--no-jobs`。
+
+### 14.2 `/metrics`
+
+Prometheus のセッション Cookie は使えず、`read` スコープや管理者のログインを監視の設定に置きたくないので、**新しいスコープ `metrics`**（`GET /api/v1/metrics` だけが読める）を作りました。管理者が作ります（「管理者が作るトークン必須」の実装としての解釈です）。
+
+```bash
+cd backend
+uv run tokiwa token create prometheus --scope metrics     # 平文は一度だけ表示。Web UI の「設定 → API トークン」でも作れる
+```
+
+```yaml
+scrape_configs:
+  - job_name: tokiwa
+    metrics_path: /api/v1/metrics
+    authorization:
+      credentials_file: /etc/prometheus/tokiwa.token   # Authorization: Bearer tkw_...
+    static_configs:
+      - targets: ["tokiwa.example.internal:8788"]
+```
+
+| 指標 | 型 | 内容 |
+|---|---|---|
+| `tokiwa_ingest_batches_total{result}` / `tokiwa_ingest_events_total{result}` / `tokiwa_ingest_heartbeats_total` | counter | 受信したバッチ（accepted / throttled=429 / storage_error=503 / reserved_dataset=422）・イベント（accepted / duplicate）・ハートビート。**ワーカープロセスごと**で、起動時に 0 に戻る（`rate()` / `increase()` を使い、複数ワーカーでは合計する） |
+| `tokiwa_triage_backlog_alerts` / `tokiwa_triage_backlog_oldest_age_seconds` | gauge | 判定待ちのアラート数（直近 24 時間）と最古の経過秒 |
+| `tokiwa_llm_spent_usd` / `tokiwa_llm_budget_usd` / `tokiwa_llm_budget_ratio` / `tokiwa_llm_budget_enforced` | gauge | 直近 24 時間の費用・予算・比率（予算が効いていないとき ratio は出ない） |
+| `tokiwa_llm_audit_rows_pending` / `tokiwa_llm_audit_rows_dropped_total` / `tokiwa_llm_audit_db_ok` | gauge / counter | 書けていない監査行（このワーカー）・諦めた行・DB から費用が読めているか |
+| `tokiwa_notify_outbox_unreached{status}` | gauge | 通知の未達（pending / failed） |
+| `tokiwa_sensors_silent` / `tokiwa_sensor_last_seen_timestamp_seconds{token}` | gauge | 沈黙中のセンサー数と、トークン（**名前**）ごとの最終使用時刻。Prometheus 側で `time() - tokiwa_sensor_last_seen_timestamp_seconds > 900` のように独自に警報も作れる |
+| `tokiwa_retention_last_run_timestamp_seconds` | gauge | 保持ジョブ（パージ）の最後の実行完了時刻（ドライランは除く） |
+| `tokiwa_ready_check_ok{check}` / `tokiwa_ready` | gauge | `/health/ready` の各 check（1 = ok、0 = degraded）と全体 |
+| `tokiwa_scrape_error{section}` | gauge | 読めなかった節（DB 不調でも他の指標は返す） |
+
+ラベルの値はエスケープ済みで、トークンの値・ハッシュ・接頭辞は出ません。
+
+**予約された dataset**: `tokiwa.` で始まる dataset はどのトークンからも受け付けません（バッチごと 422。TOKIWA 自身の内部用）。自己監視のアラートはイベントを経由せずジョブが直接作るため、外から「偽の沈黙アラート」「偽の予算アラート」を作らせる経路は無い、という確認でもあります。
+
+**推奨アラート**（Prometheus / Alertmanager 側）: `tokiwa_ready == 0`、`tokiwa_sensors_silent > 0`、`tokiwa_llm_budget_ratio > 0.8`、`tokiwa_notify_outbox_unreached{status="failed"} > 0`、`time() - tokiwa_retention_last_run_timestamp_seconds > 7200`（保持ジョブが止まっている。`retention.interval_minutes` の 2 倍程度）、`rate(tokiwa_ingest_batches_total{result=~"storage_error|throttled"}[5m]) > 0`。TOKIWA が落ちていること自体は `up == 0`（スクレイプ失敗）で見ます。
+

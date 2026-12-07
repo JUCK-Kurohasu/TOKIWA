@@ -325,7 +325,7 @@ TLS を中継するプロキシ、DNS の乗っ取り）で、ポリシー取得
   （ゲート経由で上流に IP を偽装させない）。`true` で、かつ接続元が `gate.trusted_proxies` に含まれるときだけ、既存チェーンに
   実ピアを追記し、送信元 IP はチェーンを右から読んで信頼プロキシを飛ばした最初の IP（監査 #22。左側はクライアントが自由に書ける。
   IP でない要素で読むのをやめる）。列挙外の接続元が送った X-Forwarded-* は `false` と同じく破棄し、タグ `gate:untrusted_forwarded_for`。
-  `trusted_proxies` が空なら従来どおり全接続元を 1 段だけ信頼し、起動時に警告する。
+  `trusted_proxies` が空なら従来どおり全接続元を 1 段だけ信頼し、起動時に警告する（`listen_host` が `0.0.0.0` / `::` など全アドレスのときは、誰でも送信元を詐称できると明記した **error ログ**にする。既定の挙動は変えない。監査 #186）。XFF 由来の送信元に基づく対処の提案には `xff_derived` が付く（docs/response.md §1.2）。
 - それ以外の送信元 IP・スキーム・ルーティングの申告（`Forwarded`, `X-Real-IP`, `True-Client-IP`, `CF-Connecting-IP`, `X-Client-IP`,
   `X-Cluster-Client-IP`, `Fastly-Client-IP`, `X-Originating-IP`, `Client-IP`, `X-Original-Forwarded-For`, `X-Forwarded-Port/Prefix/Server/Scheme/Ssl`,
   `Front-End-Https`, `X-Url-Scheme`, `X-Original-URL`, `X-Rewrite-URL`, `X-Override-URL`。`gate.proxy.STRIPPED_CLIENT_HEADERS`）は

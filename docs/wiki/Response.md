@@ -72,6 +72,22 @@ Gate は「トークン + 送信元アドレス」で区別するため、リバ
 
 - 既定 60 分（`response.default_ttl_minutes`）、上限 7 日（`response.max_ttl_minutes`）。上限を超える指定は切り詰められます。
 - 期限が来ると自動的に解除されます。
+- **再犯は TTL が延びます（既定で有効）**。同じ種類・同じ対象に、過去 30 日（`response.ttl_escalation_lookback_days`）に実行されて期限切れになった対処があると、n 回目の TTL は段階（`response.ttl_escalation_steps_minutes`、既定は 60 → 360 → 1440 分で最後の値を繰り返す）まで長くなります。「2 回目の遮断 → TTL 360 分」のように **提案の理由に書かれる**ので、承認する人はその値を見てから承認できます。却下・失敗・取り消しは数えません。人が TTL を明示した提案は変えません。**自動承認される提案には段階延長を適用しません**（人が見ていない延長をしないため）。`response.ttl_escalation_enabled: false` で無効にできます。
+- **攻撃が続く間の延長（既定 OFF）**: `response.extend_on_evidence` を有効にすると、有効な Gate 対処と同じ対象に新しいアラートの証拠が来たとき、期限を「今 + 基本 TTL」まで延ばします（最長で実行から `max_ttl_minutes`）。延長は監査ログ（`response.extend`）に残ります。nftables の遮断は延長しません。
+
+## 承認前に表示される判断材料
+
+ネットワーク対象の提案には、作る時点の調査結果が付きます（承認画面で確認できるよう、API の `result` と提案の理由に記録）。
+
+- **影響見積もり**: 直近 24 時間（`response.impact_window_hours`）に同じ IP を使った別のセッション数・User-Agent の種類数・ログインに成功したユーザー数。どれかが控えめなしきい値（`impact_max_sessions` 10、`impact_max_user_agents` 4、`impact_max_login_users` 1）を超えると、**自動承認せず**警告を付けます。`shared_cidrs` に載っていない共有 IP（公開 VPN・Tor 出口・クラウド NAT）への安全弁です。ログイン成功ユーザー数は、認証イベントがテレメトリにあるときだけ数えます（無ければ「不明」）。
+- **X-Forwarded-For 由来**: 証拠の送信元が `X-Forwarded-For` から決まったもの（Gate のラベル `gate.peer_ip` が送信元と違う）なら、フラグ `xff_derived` と理由文「X-Forwarded-For 由来」を付けます。ヘッダは詐称され得ます。`gate.trust_forwarded_for` が有効で `gate.trusted_proxies` が空、かつ全アドレスで待ち受けている Gate は、起動時にエラーログで警告します（既定の挙動は変えていません）。
+- **Gate を通らない経路**: 同じ IP のイベントに `gate.*` 以外の dataset（nginx.access など）があると、「この経路は Gate を通らないので遮断されません」と dataset の一覧を付けます。
+
+> 💡 自動承認は `block_ip` ではなく `tarpit` / `rate_limit` / `deceive` に限ることを勧めます。遮断は、共有 IP で無関係の利用者を巻き込むと影響が大きいためです。
+
+## 資産を遮断から守る
+
+資産台帳の資産ごとに「遮断から保護」（`protected_from_block`、既定 OFF）を設定できます。ON の資産の IP と重なる対象は、`protected_cidrs` と同じく提案・実行・配信のどの段階でも拒否され（理由に資産名）、すでに有効な対処は 30 秒以内に取り消されます。侵害された自社サーバーを遮断したい場面があるので、既定は OFF です。Suricata / Zeek 由来のアラートでは、攻撃元（`attacker_ip`）だけが対処の対象になり、被害側（`victim_ip`）や攻撃元の分からない IDS アラートの送信元は対象になりません。
 
 ## 自動承認（既定 OFF）
 
@@ -136,10 +152,12 @@ nft add rule inet tokiwa input ip6 saddr @blocklist6 drop
 | 対処の提案 | 承認依頼として送る（`notify.notify_action_proposals` で停止可） |
 
 - 同じ内容は 10 分に 1 回まで（`notify.dedup_minutes`）。ただし重大度が上がった場合は送ります。
+- **承認依頼が届かなかったとき**: Slack などが 429・タイムアウト・5xx を返して承認依頼が届かないと、人が承認できず対処が止まります。そのため承認依頼だけは DB の送信キュー（outbox）に残し、間隔をだんだん空けながら（30 秒から最大 1 時間、ゆらぎ付き）再送します。`notify.outbox_give_up_hours`（既定 24 時間）を過ぎると諦めて `failed` にし、監査ログに残します。再送しても直らない失敗（401・404 など）は最初から `failed` です。再送中と諦めた通知は、管理者が API `GET /api/v1/notify/outbox` で確認できます（画面は今後）。キューには Webhook の URL やパスワードは保存せず、送るときにチャネルの現在の設定から読みます。まれに二重に届くことがあります（タイムアウトしたが実は届いていた場合）。
+- **同じキャンペーンの承認依頼はまとめて送ります**: 最初の 1 件はすぐ送り、同じキャンペーン（なければ同じインシデント）で `notify.proposal_group_seconds`（既定 60 秒、0 でまとめない）以内に増えた分は「新たに N 件の承認依頼」の 1 通にまとめます。提案は 1 件ずつ画面に出て、個別に承認・却下できます。まとめるのは通知だけです。
 - 通知の言語は `notify.language`（`ja` / `en` / `both`）。リンクには `notify.public_ui_url` を使います。
 - 対処の承認依頼には、既定で種類・対象・TTL・提案元と画面へのリンクだけを載せます。LLM が書いた理由やインシデントの要約は攻撃者に誘導されうる・個人情報を含みうるため、`notify.include_summary=true` のときだけ載せます。送信元 IP を載せたくない場合は `notify.include_source_ip=false`。Slack・Discord・メールでは本文中の URL をリンクにならない形（`hxxps://`）にし、Discord の書式は無効化します。
 - **SSRF 対策**: 送信先は http / https のみで、リダイレクトは追いません。既定では、名前解決した結果がプライベート
   アドレス（ループバック・社内網・クラウドのメタデータなど）なら拒否します。許可するホストを
-  `notify.allowed_hosts` で限定することもできます。
+  `notify.allowed_hosts` で限定することもできます。検査したアドレスにそのまま接続するので、検査のあとに DNS の答えを内部アドレスに変えられても届きません（DNS リバインディング対策。Host・TLS の名前・証明書の確認は元のホスト名のままです）。メールの送信先（`notify.smtp_block_private` を有効にしたとき）も同じです。環境プロキシ（`HTTPS_PROXY`）を使う場合は、接続も名前解決もプロキシが行うため固定できません。
 - メールのパスワードは DB に保存せず、`password_env`（環境変数名）で渡すことを勧めます。使える環境変数名は `TOKIWA_NOTIFY_SMTP_*` / `TOKIWA_SMTP_PASSWORD*` と、設定 `notify.smtp_password_envs` に列挙した名前だけです（TOKIWA 自身の設定 `TOKIWA_*__*` や `ANTHROPIC_*` などの API キーは列挙しても使えません）。以前の任意の名前を使っている場合は、名前を変えるか `notify.smtp_password_envs` に追加してください（そのままでは送信が理由付きで失敗します）。
 - ユーザー名を指定する（SMTP 認証する）チャネルは STARTTLS か SSL が必要です。送信先ホスト・ポート・ユーザー名を変えたときはパスワードを入力し直してください（Webhook のヘッダ値も URL を変えたら入力し直し）。

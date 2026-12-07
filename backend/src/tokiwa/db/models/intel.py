@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, Float, String, Text
+from sqlalchemy import JSON, Boolean, Float, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from tokiwa.db.base import Base, IdMixin, TimestampMixin
@@ -23,6 +23,9 @@ class AssetRow(IdMixin, TimestampMixin, Base):
     owner: Mapped[str | None] = mapped_column(String(128), default=None)
     tags: Mapped[list[str]] = mapped_column(JSON, default=list)
     notes: Mapped[str | None] = mapped_column(Text, default=None)
+    # Audit #217: addresses of this asset are never blocked / rate limited / tarpitted / deceived (like
+    # response.protected_cidrs). Off by default: a compromised own server is something one may want to cut off.
+    protected_from_block: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class VulnRow(Base):

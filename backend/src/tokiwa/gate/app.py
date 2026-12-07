@@ -22,6 +22,7 @@ has been sent, so capture never adds latency in front of the response.
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import re
 import time
@@ -1011,6 +1012,17 @@ def _spool_dir(settings: GateSettings) -> Path | None:
     return get_settings().server.data_dir / f"gate-spool-{safe_id}"
 
 
+def _listens_on_all_addresses(host: str | None) -> bool:
+    """``0.0.0.0`` / ``::`` / empty / ``*`` bind every interface (``[::]`` too)."""
+    h = (host or "").strip().strip("[]")
+    if h in ("", "*"):
+        return True
+    try:
+        return ipaddress.ip_address(h).is_unspecified
+    except ValueError:
+        return False
+
+
 def _trusted_proxy_table(settings: GateSettings) -> IpTable[bool] | None:
     """``gate.trusted_proxies`` as a lookup table; None = legacy "trust any peer" mode (audit #22).
 
@@ -1021,16 +1033,29 @@ def _trusted_proxy_table(settings: GateSettings) -> IpTable[bool] | None:
         return None
     table, invalid = IpTable.build((p, True) for p in settings.trusted_proxies)
     problems: list[str] = []
+    severe = False  # logged as an error instead of a warning
     if invalid:
         problems.append(f"gate.trusted_proxies has entries that are not IPs/CIDRs: {', '.join(invalid)}")
     if not settings.trusted_proxies:
-        problems.append(
+        text = (
             "gate.trust_forwarded_for is on but gate.trusted_proxies is empty: X-Forwarded-For is accepted from "
             "any client that reaches the Gate, which can then claim any source address. List the proxy/LB "
             "addresses in gate.trusted_proxies"
         )
+        if _listens_on_all_addresses(settings.listen_host):
+            # Audit #186: also reachable from every network the host is on, so nothing limits who can forge the
+            # header. The claimed address ends up in events, alerts and block proposals (a forged victim address
+            # gets blocked) and lets an attacker pick an address that is exempt from a block.
+            text += (
+                f". The Gate also listens on all addresses (gate.listen_host={settings.listen_host!r}): anyone who can "
+                "reach the port can forge the client address (and have an innocent address blocked or evade a "
+                "block). Bind to the proxy-facing interface (gate.listen_host) and list the proxies in "
+                "gate.trusted_proxies"
+            )
+            severe = True
+        problems.append(text)
     for problem in problems:
-        log.warning("gate config: %s", problem)
+        (log.error if severe else log.warning)("gate config: %s", problem)
     if problems and strict_config_enabled():
         raise ConfigError("; ".join(problems) + " (TOKIWA_STRICT_CONFIG is set)")
     # A list whose entries all failed to parse trusts no peer (not "any peer"): a typo must not widen trust.

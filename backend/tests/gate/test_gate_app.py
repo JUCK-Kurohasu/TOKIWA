@@ -684,3 +684,32 @@ async def test_health_endpoint(make_gate: GateFactory, fake_server: FakeServer, 
     assert public.headers["cache-control"] == "no-store"
     assert upstream.requests == []
     assert await events_of(gate, fake_server) == []  # health checks are not telemetry
+
+
+def test_xff_trust_without_proxies_on_all_addresses_is_an_error(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Audit #186: the loudest case is an open listener that trusts a forgeable header from anyone."""
+    from tokiwa.config import ConfigError, GateSettings
+    from tokiwa.gate.app import _trusted_proxy_table
+
+    monkeypatch.delenv("TOKIWA_STRICT_CONFIG", raising=False)
+    with caplog.at_level("WARNING"):
+        _trusted_proxy_table(GateSettings(trust_forwarded_for=True, listen_host="0.0.0.0"))
+    records = [r for r in caplog.records if "trusted_proxies is empty" in r.getMessage()]
+    assert records and records[0].levelname == "ERROR"
+    assert "listens on all addresses" in records[0].getMessage()
+    for host in ("::", "[::]", "", "*"):
+        caplog.clear()
+        with caplog.at_level("WARNING"):
+            _trusted_proxy_table(GateSettings(trust_forwarded_for=True, listen_host=host))
+        assert "listens on all addresses" in caplog.text, host
+    # A specific interface stays at the old warning level.
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        _trusted_proxy_table(GateSettings(trust_forwarded_for=True, listen_host="10.0.0.2"))
+    (rec,) = [r for r in caplog.records if "trusted_proxies is empty" in r.getMessage()]
+    assert rec.levelname == "WARNING" and "listens on all addresses" not in rec.getMessage()
+    monkeypatch.setenv("TOKIWA_STRICT_CONFIG", "1")
+    with pytest.raises(ConfigError):
+        _trusted_proxy_table(GateSettings(trust_forwarded_for=True, listen_host="0.0.0.0"))

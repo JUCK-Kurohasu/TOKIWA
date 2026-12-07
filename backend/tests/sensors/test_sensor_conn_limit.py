@@ -22,8 +22,13 @@ C = namedtuple("C", "family type laddr raddr status pid")
 TCP, V4 = socket.SOCK_STREAM, socket.AF_INET
 LISTEN = C(V4, TCP, ("10.0.0.5", 22), None, "LISTEN", None)
 C2 = C(V4, TCP, ("10.0.0.5", 45000), ("203.0.113.66", 443), "ESTABLISHED", None)
+# Half-open noise is summarised (#216) and never reaches the limit; established ones still do.
 SYN_NOISE = [
     C(V4, TCP, ("10.0.0.5", 22), (f"198.51.100.{i % 250}", 10000 + i), "SYN_RECV", None) for i in range(600)
+]
+EST_NOISE = [
+    C(V4, TCP, ("10.0.0.5", 22), (f"198.51.100.{i % 250}", 10000 + i), "ESTABLISHED", None)
+    for i in range(600)
 ]
 LOOP_NOISE = [
     C(V4, TCP, ("127.0.0.1", 20000 + i), ("127.0.0.1", 6379), "ESTABLISHED", None) for i in range(600)
@@ -44,7 +49,7 @@ def _sensor(state: dict[str, list[Any]], limit: int = 1000) -> HostSensor:
 
 
 def _conns(events: list[Event]) -> list[Event]:
-    return [e for e in events if e.kind == EventKind.CONNECTION]
+    return [e for e in events if e.kind == EventKind.CONNECTION and "connection_summary" not in e.labels]
 
 
 def _has_c2(events: list[Event]) -> bool:
@@ -57,9 +62,10 @@ async def test_c2_is_reported_first_and_noise_is_carried_over(settings: Settings
     sensor.collect_events()
 
     # Cycle 2: the noise is enumerated before the C2 connection (the order the audit used).
-    state["conns"] = [LISTEN, *SYN_NOISE, *LOOP_NOISE, C2]
+    state["conns"] = [LISTEN, *SYN_NOISE, *EST_NOISE, *LOOP_NOISE, C2]
     events = sensor.collect_events()
     assert len(_conns(events)) == 1000
+    assert len([e for e in events if "connection_summary" in e.labels]) == 1  # the 600 half-open: one summary
     assert _has_c2(events)  # established outbound first, in the same cycle
     snap = events[0]
     assert snap.kind == EventKind.PORT_SNAPSHOT

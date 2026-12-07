@@ -12,7 +12,7 @@ events that were actually put into the prompt are accepted; the rest are recorde
 from __future__ import annotations
 
 import ipaddress
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
@@ -70,6 +70,25 @@ MAX_SESSIONS = 5
 MAX_VULNS = 10
 
 
+IDS_DETECTOR = "net.ids_alert"
+
+
+def _ids_untargetable(rows: Sequence[AlertRow]) -> list[str]:
+    """Sources of IDS alerts without ``attacker_ip``, minus sources that a non-IDS alert also reports."""
+    ids_sources: list[str] = []
+    other_sources: set[str] = set()
+    for a in rows:
+        ip = _norm_ip(a.source_ip)
+        if not ip:
+            continue
+        if a.detector == IDS_DETECTOR:
+            if not _norm_ip((a.entities or {}).get(ATTACKER_ENTITY)) and ip not in ids_sources:
+                ids_sources.append(ip)
+        else:
+            other_sources.add(ip)
+    return [ip for ip in ids_sources if ip not in other_sources]
+
+
 class SubjectAlert(BaseModel):
     id: str
     rule_id: str
@@ -104,11 +123,24 @@ class TriageSubject(BaseModel):
     source_ips: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     entities: dict[str, str] = Field(default_factory=dict)
+    # Detector-assigned roles (entities ``attacker_ip`` / ``victim_ip``, e.g. from net.ids_alert) of every alert of the
+    # subject. A response is aimed at an attacker address and never at a victim one (audit #217).
+    attacker_ips: list[str] = Field(default_factory=list)
+    victim_ips: list[str] = Field(default_factory=list)
+    # Source addresses of IDS alerts (detector net.ids_alert) that name no attacker_ip: such a source can be one of our
+    # own hosts (a Zeek Software:: / Weird:: notice), so it is never a response target and is not guessed from
+    # ``source_ip``. Addresses a non-IDS alert of the same subject also reports are not listed.
+    untargetable_ips: list[str] = Field(default_factory=list)
     cves: list[str] = Field(default_factory=list)
     count: int = 1
     first_seen: datetime | None = None
     last_seen: datetime | None = None
     alerts: list[SubjectAlert] = Field(default_factory=list)
+
+    @property
+    def no_target_ips(self) -> list[str]:
+        """Addresses a response must never be aimed at (victims and unattributed IDS sources)."""
+        return [*self.victim_ips, *self.untargetable_ips]
 
 
 def _subject_alert(row: AlertRow) -> SubjectAlert:
@@ -140,6 +172,9 @@ def alert_subject(row: AlertRow) -> TriageSubject:
         source_ips=[row.source_ip] if row.source_ip else [],
         tags=list(row.tags or []),
         entities=dict(row.entities or {}),
+        attacker_ips=entity_ips([row.entities or {}], ATTACKER_ENTITY),
+        victim_ips=entity_ips([row.entities or {}], VICTIM_ENTITY),
+        untargetable_ips=_ids_untargetable([row]),
         cves=sorted(extract_cves(row.entities or {}, row.tags or [], row.details or {})),
         count=row.count,
         first_seen=row.first_seen,
@@ -206,6 +241,9 @@ def incident_subject(
         source_ips=list(row.source_ips or []),
         tags=tags[:50],
         entities=entities,
+        attacker_ips=entity_ips([a.entities or {} for a in ordered], ATTACKER_ENTITY),
+        victim_ips=entity_ips([a.entities or {} for a in ordered], VICTIM_ENTITY),
+        untargetable_ips=_ids_untargetable(ordered),
         cves=sorted(cves),
         count=row.alert_count,
         first_seen=row.first_seen,
@@ -319,6 +357,45 @@ def _norm_ip(value: str | None) -> str | None:
         return str(ipaddress.ip_address(value.strip()))
     except ValueError:
         return None
+
+
+ATTACKER_ENTITY = "attacker_ip"
+VICTIM_ENTITY = "victim_ip"
+
+
+def entity_ips(entity_maps: Iterable[Mapping[str, str]], key: str) -> list[str]:
+    """Canonical, de-duplicated addresses of entity ``key`` over several alerts (invalid values are skipped)."""
+    out: list[str] = []
+    for entities in entity_maps:
+        ip = _norm_ip(entities.get(key)) if isinstance(entities.get(key), str) else None
+        if ip and ip not in out:
+            out.append(ip)
+    return out
+
+
+def role_filtered_targets(
+    candidates: Iterable[str],
+    evidence_ips: Iterable[str],
+    attacker_ips: Sequence[str] = (),
+    victim_ips: Sequence[str] = (),
+) -> list[str]:
+    """Candidate action targets after applying detector-assigned roles (audit #217).
+
+    - A ``victim_ip`` is never a target.
+    - With ``attacker_ip`` known, only those addresses are targets, even when they are the event's *destination*
+      (the attacker is the destination of a reverse-direction IDS signature); the event source is then not guessed.
+    - Without roles, the old rule: a single IP that is a source IP of the evidence.
+    """
+    victims = {n for n in (_norm_ip(x) for x in victim_ips) if n}
+    attackers = [n for n in dict.fromkeys(_norm_ip(x) for x in attacker_ips) if n and n not in victims]
+    allowed = [*evidence_ips, *attackers]
+    pool = attackers if attackers else list(candidates)
+    out: list[str] = []
+    for c in pool:
+        ip = normalize_action_target(c, allowed)
+        if ip and ip not in victims and ip not in out:
+            out.append(ip)
+    return out
 
 
 def normalize_action_target(target: str, evidence_ips: Iterable[str]) -> str | None:

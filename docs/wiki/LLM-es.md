@@ -93,6 +93,19 @@ Solo se envían al LLM las alertas de severidad `triage.min_severity_for_llm` (m
   con precio 0 en `llm.pricing` (p. ej. `{"llama3.1:8b": {"input": 0, "output": 0}}`) o establezca `llm.daily_budget_usd: 0`
   (sin presupuesto). De lo contrario, el costo estimado alcanza el presupuesto diario y TOKIWA pasa a decisiones basadas en reglas.
 
+### Registros de auditoría que faltan y presupuesto (`llm.audit_*`)
+
+El presupuesto diario se juzga por la suma del costo de `llm_calls` de las últimas 24 horas. Si falla la escritura de la fila de auditoría de una llamada (por ejemplo, `database is locked` en SQLite), ese costo no entraba en el presupuesto y el registro faltaba. Ahora las filas que no se pudieron escribir van a un **búfer en memoria con límite** y se reintentan en segundo plano con **retroceso exponencial**. La comprobación del presupuesto usa «el total en la BD + lo que aún no está en la BD (en el búfer, o el costo de las filas que se abandonaron)», de modo que el costo cuenta para el presupuesto aunque falle la escritura (**cambio del comportamiento por defecto**: si los fallos de escritura persisten, se alcanza el presupuesto antes que antes). Si no se puede leer la BD, se juzga por lo que este proceso gastó por sí mismo.
+
+| Ajuste | Por defecto | Descripción |
+|---|---|---|
+| `llm.audit_buffer_max` | 500 | Número de filas del búfer. Una fila ocupa como máximo unos 200 KB (los cuerpos del prompt y de la respuesta). Al superarlo, se abandona la fila más antigua (y se cuenta) |
+| `llm.audit_retry_attempts` | 10 | Número de reintentos por fila. Al agotarlos se abandona (su costo sigue contando para el presupuesto durante 24 horas) |
+| `llm.audit_retry_base_seconds` | 2.0 | Segundos hasta el primer reintento. Después se duplica (hasta 5 minutos) |
+
+- Las filas abandonadas desaparecen del registro de auditoría (solo su costo permanece 24 horas en la memoria de este proceso). El búfer existe solo en la memoria del proceso, así que un reinicio pierde lo acumulado (al apagar se intenta escribir una vez). Los recuentos (pendientes, abandonadas, recuperadas) y el estado del presupuesto se obtienen de una vez con `LLMGateway.budget_status()` (para notificaciones).
+- **La solución de fondo es cambiar a PostgreSQL** (ver «Cambiar a PostgreSQL» en [Instalación y operación](Installation-es)).
+
 ## Diseño orientado a la seguridad
 
 Los logs que se pasan al LLM son datos cuyo contenido puede escribir libremente un atacante. TOKIWA los trata de la siguiente manera.

@@ -16,6 +16,7 @@ import { timeAgo } from "@/lib/format";
 import { useLocal } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { DataState } from "./DataState";
+import { EventNotes } from "./EventNotes";
 import { HttpStatusBadge } from "./HttpStatusBadge";
 import { escapeInvisible } from "./invisible";
 import { formatBytes, formatMs } from "./numfmt";
@@ -310,6 +311,7 @@ function Overview({ event }: { event: TkEvent }) {
   ];
   return (
     <div className="space-y-5">
+      <EventNotes event={event} />
       {event.message && (
         <Section title={L.message}>
           <p className="whitespace-pre-wrap break-words text-xs">

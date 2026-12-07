@@ -10,7 +10,7 @@ Se basa en el código y los valores por defecto de la v0.1.0. Lo que no se pudo 
 >   **los nombres, números de teléfono, direcciones postales, fechas de nacimiento, ID de inicio de sesión y similares no**.
 > - Una vez configurada una clave de API del LLM, las alertas e incidentes de gravedad `medium` o superior **se envían automáticamente al
 >   proveedor externo del LLM**, junto con extractos de sus eventos de evidencia.
-> - **El borrado automático no está implementado**. Los datos guardados permanecen hasta que alguien los borre a mano.
+> - **El borrado automático está activado por defecto** (eventos 30 días, cuerpos del LLM 7 días, etc.; el registro de auditoría no se borra. Atención al primer borrado justo después de una actualización).
 > - Todos los roles, incluido `viewer`, pueden leer los eventos en bruto, cuerpos de solicitud incluidos.
 >
 > Las decisiones legales sobre el tratamiento de datos personales corresponden a la organización que implanta TOKIWA. Esta página reúne los hechos que sirven de base para esas decisiones.
@@ -153,9 +153,13 @@ export TOKIWA_COPILOT__ENABLED=false           # desactivar el Copilot
 
 ## Conservación
 
-- **La eliminación automática (un periodo de conservación o una purga programada) no está implementada.** Los eventos, alertas,
-  incidentes, registros de llamadas al LLM, etc. permanecen hasta que alguien los borra
-  ([#80](https://github.com/JUCK-Kurohasu/TOKIWA/issues/80), [#171](https://github.com/JUCK-Kurohasu/TOKIWA/issues/171)).
+- **La eliminación automática está activada por defecto** (`retention.*`, [referencia de configuración](Configuration-es)). Valores por defecto (estimaciones iniciales; ajústelos a su entorno):
+  eventos 30 días, sesiones de actor 30 días, registros de llamadas al LLM 7 días para los cuerpos (entrada y respuesta) y 90 días para la fila en sí, alertas e
+  incidentes cerrados 180 días. **El registro de auditoría, el historial de activaciones de Deception y el registro de lecturas no se borran por defecto** (0 = sin límite).
+  Los incidentes abiertos, las respuestas propuestas o activas, y los eventos y alertas que sirven de evidencia de activaciones de Deception no se borran aunque haya pasado su plazo.
+- **Justo después de una actualización se borran datos antiguos**: durante los primeros 60 minutos tras el arranque no se borra nada y se registra en el log el número de filas previstas para borrar. Para comprobarlo antes, use `tokiwa retention run --dry-run`.
+- Cuando queda poco espacio libre en disco, primero se recortan los cuerpos con una retención más corta, y si baja aún más, los eventos nuevos se guardan sin el cuerpo en bruto ni las cabeceras (etiqueta `storage_degraded`; [#171](https://github.com/JUCK-Kurohasu/TOKIWA/issues/171)).
+- Los datos borrados pueden permanecer un tiempo en las copias de seguridad, en las páginas libres dentro del archivo SQLite y en las dead tuples de PostgreSQL (para devolver espacio al SO, use `tokiwa retention vacuum` y similares).
 - Los datos de una dirección IP, una sesión de IA o todo lo anterior a una fecha se pueden borrar con la CLI `tokiwa data purge` (ver «Atención de solicitudes de los interesados» más abajo).
 - Desde la UI y la API solo se pueden borrar usuarios, tokens de API, reglas, activos, activos de engaño, conversaciones del copiloto,
   líneas base de puertos y canales de notificación.
@@ -230,7 +234,7 @@ Lo siguiente es una lista de aspectos generales y no es exhaustiva.
 - **Finalidad del uso**: ¿hay que especificar, notificar o publicar que los datos de los usuarios de la aplicación protegida (entradas de formularios, direcciones IP, etc.) se usan para la monitorización de seguridad?
 - **Recopilación mínima**: ¿es necesario guardar los cuerpos (`gate.capture_body_bytes`)? ¿Hay elementos innecesarios en los formatos de log o en los encabezados?
 - **Comunicación a terceros**: ¿el envío al proveedor del LLM o a los servicios de notificación constituye un encargo de tratamiento, una comunicación a terceros o una transferencia internacional? ¿Cuáles son los plazos de conservación y las condiciones de uso secundario de los destinatarios?
-- **Plazo de conservación**: cuántos días conservar los datos. Como no hay borrado automático, decida el procedimiento de borrado y quién se encarga.
+- **Plazo de conservación**: cuántos días conservar los datos. Decida si bastan los plazos de conservación por defecto (`retention.*`) y cómo tratar lo que no se borra por defecto, como el registro de auditoría.
 - **Derechos de acceso**: a quién se concede `viewer` o superior. Gestione el acceso partiendo de que las lecturas no se registran.
 - **Medidas de seguridad**: permisos y cifrado del archivo de la base de datos y de sus copias de seguridad. Las claves de API introducidas en la interfaz se guardan en la base de datos en texto plano.
 - **Solicitudes de los interesados**: procedimientos y plazos ante solicitudes de acceso, rectificación, supresión, cese del uso, etc.

@@ -26,6 +26,7 @@ uv run tokiwa token create agent-web01            # 既定のスコープ: inges
 | `ingest` | イベントの送信（`POST /api/v1/ingest/events`） |
 | `gate` | Gate のポリシー取得（`GET /api/v1/gate/policy`） |
 | `read` | 予約済み（v0.1 では、このスコープで使える API はまだありません） |
+| `metrics` | `GET /api/v1/metrics`（Prometheus 形式の自己監視指標）だけ。管理者が作り、監視用にだけ使う（センサーのトークンと分ける） |
 
 - トークン（`tkw_...`）は **作成時に一度だけ** 表示されます。DB にはハッシュだけが保存されます。
 - Web UI の **設定 → API トークン**（管理者のみ）でも作成・失効できます。
@@ -183,7 +184,7 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
 
 | 収集対象 | オプション | 内容 |
 |---|---|---|
-| ホスト | `--host-sensor`（既定 ON）、`--connections`（既定 ON）、`--interval` | 待ち受けポートの一覧と変化、新しい TCP 接続 |
+| ホスト | `--host-sensor`（既定 ON）、`--connections`（既定 ON）、`--interval` | 待ち受けポートの一覧と変化、新しい確立済み TCP 接続、半開き（SYN_RECV）接続の件数サマリ |
 | nginx | `--nginx <path>`（複数可） | JSON 形式のアクセスログ（形式はリポジトリの `lab/nginx/tokiwa-json.conf`） |
 | Caddy | `--caddy <path>` | JSON アクセスログ |
 | Suricata | `--suricata <path>` | `eve.json` |
@@ -214,6 +215,15 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
 - **新しい接続の上限**: 1 周期の新しい接続が `agent.max_connections_per_cycle`（既定 1000）を超えると、確立済み・外向き・
   プロセスの分かる接続から先に送り、残りは捨てずに次の周期へ回します。超過はポートのスナップショットのラベル
   `connections_truncated` と検知 `sensor.connections_truncated`（中）で分かります（大量のダミー接続で C2 を隠す手口への対策）。
+- **半開き接続（SYN_RECV）は件数サマリ**: 半開き接続は 1 件ずつのイベントにせず、周期ごと・ローカルポートごとに 1 件の
+  `CONNECTION` イベント（`dataset: host.connections`、`network.state: SYN_RECV`）にまとめます。ラベルは新しく現れた件数
+  `syn_recv_new`、そのポートの半開き全体 `syn_recv_total`、送信元の異なり数 `syn_recv_sources`、送信元の例 `syn_recv_sample`
+  （多い順に最大 8 件）で、`connection_summary=syn_recv` が目印です。**`source` は空**です（半開き接続の送信元は詐称できるため、
+  相関・提案の対象にしません）。SYN フラッドで上の上限を使い切ったり大量のイベントを送ったりしなくなりますが、フラッドの送信元を
+  1 件ずつは記録しません（件数と例だけ）。ポートスキャン検知（`net.port_scan`）はサマリの「送信元の例」を 1 ポートへの接触として数えます。
+  そのポートの同じ周期の半開き送信元が例より多いと、その中のスキャナーは数えられません。
+  **既定動作の変更**: 以前は半開き接続も 1 件ずつの `CONNECTION` イベントでした。また、半開きで一度見えた接続が確立しても報告されない
+  不具合も、半開きと確立済みを別々に追うことで直りました。
 - **nginx のログ書式**: `log_format ... escape=json` を使ってください（`lab/nginx/tokiwa-json.conf`）。`escape=json` が無いと
   `"` が `\x22` と書かれて JSON として不正になります。エージェントは復号して取り込みますが、警告を出します。
 - **ログの時刻**: オフセット付き（ISO 8601 の `+09:00` / `Z`、`$time_local` など）が確実です。オフセットの無い時刻（独自書式、
@@ -222,10 +232,54 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
 - **読めなかった行**: JSON として読めない行・解釈できない時刻は数えられ、最初はすぐ、以後は最短 `agent.health_report_seconds`
   （既定 300 秒）ごとに警告ログと `agent.health` イベントを送ります。読めない行があると検知 `sensor.log_parse_failures` が出ます。
   `agent.health` は dataset を縛ったトークンでも受け付けられます。
+- **起動時の未読量**: 再起動のたびに、ログソースごとに 1 件の `agent.health`（`health.type=startup`）が「前回の停止から読んでいない
+  バイト数」（`health.unread_bytes`）を知らせます。停止中にログがローテーションされた・書き換えられた場合は、もう読めない
+  バイト数の見積もり（`health.missed_bytes`。下限値で、保存した読み取り位置とファイルの大きさから出します。ローテーション後の
+  ファイルが同じディレクトリに `access.log.1` のような名前で残っていれば見つけて報告しますが、エージェントはそれを読みません）を
+  添え、1 バイト以上なら検知 `sensor.log_gap_at_start`（中）が出ます。見積もれないとき（古い形式の位置ファイル、ローテーション後の
+  ファイルが無い）は `health.missed_known=false` で、警告ログだけです。初回起動で `log_start_at: end` のとき読み飛ばした既存の量は
+  `health.skipped_bytes` です。
+- **ハートビートと沈黙の検知**: 何も送るものが無いまま `agent.heartbeat_seconds`（既定 60 秒）経つと、エージェントは本文なしの `POST /api/v1/ingest/heartbeat` を送ります（ホストセンサーやログ統計が動いていれば、それが生存の印なので送りません）。サーバーは `ingest` / `gate` トークンの最終使用時刻を DB に持ち、`selfmon.silence_minutes`（既定 15 分）を超えて黙ったセンサーをアラート `system.sensor_silent`（送信元 IP なし）にします。トークンを複数のセンサーで共有すると区別できないので、センサーごとにトークンを分けてください。意図して止めたセンサーは `selfmon.silence_exclude` に入れるかトークンを失効させます。Gate はポリシー取得が生存の印で、途絶は従来どおり `sensor.gate_silent` が報告します（[デプロイ・運用ガイド](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) §14）。
+- **ログソースごとの統計と遅れ**: `agent.log_stats_seconds`（既定 60 秒）ごとに、ソースごとの行数・パーサー例外・読めなかった行・
+  読み損ねたバイト数（累計）と遅れ（ファイルの大きさ − 読み取り位置）が `agent.health`（`health.type=stats`）で届きます。
+  遅れが `agent.log_lag_alert_bytes`（既定 64 MiB）以上だと検知 `sensor.log_lag`（中）が出ます（大量のログで検知を遅らせる手口や、
+  詰まったエージェントに気づけます）。読み残しがあるうちは間隔を待たずに続けて読みます（`agent.log_catchup_max_polls`、
+  送信が詰まっている間は待ちます）。最新の統計はサーバーの `tokiwa.sensors.log_source_stats.latest_log_source_stats()` で読めます
+  （センサーの状態 API からの公開は別途）。
+- **ログの書き換え（copytruncate）**: 読み取り位置を超えて伸びた書き換えも、ファイル先頭 4 KiB のハッシュの変化で見つけて先頭から
+  読み直します（以前は大きさが読み取り位置を下回ったときだけ）。ハッシュは再起動後の確認にも使います。
+- **送信できないイベント**: サーバーが 429 / 503 に `Retry-After` を付ければ、その時間（`agent.retry_after_max_seconds` が上限）
+  待って再送します。同じバッチが 5xx（502/503/504 を除く）で `agent.poison_after_failures` 周期続けて失敗すると、バッチを二分割して
+  原因の 1 件を探します。他の部分が受け付けられ、その 1 件が単独でも再度 5xx になり、さらに確認の再送が成功したときだけ、その
+  イベントを**破棄**します（サーバー停止・接続エラー・過負荷では破棄しません）。破棄は `agent.health`（`health.type=poison`、
+  ID・種別・dataset・大きさのみ。中身は送りません）と検知 `sensor.agent_events_dropped`（中）で分かります。
 - **Suricata のアラートの向き**: EVE のアラートの `src_ip` は一致したパケットの向きです。応答方向（`direction: to_client`、
   例: ATTACK_RESPONSE）のアラートでは、接続を始めた側を攻撃者（送信元）にします。ルールの `target` があればそれを優先し、
   ET の `metadata.attack_target` が `Client_Endpoint` なら入れ替えません。判断はラベル `suricata.direction` /
   `suricata.attribution` / `suricata.swapped` に、元の向きは `raw` に残ります。
+- **IDS アラートの攻撃側・被攻撃側**: 検知 `net.ids_alert` のアラートは、エンティティ `attacker_ip`（攻撃側）と `victim_ip`
+  （被攻撃側）を分けて持ちます（従来の `source_ip` / `dest_ip` / `dest_port` も残ります）。Suricata は上の向きの判定を使った結果です。
+  Zeek の notice は `src` が攻撃側だと分かっているもの（`Scan::*`、`SSH::Password_Guessing`、`FTP::Bruteforcing`、
+  `HTTP::SQL_Injection_Attacker`）にだけ付けます。`Software::`・`CaptureLoss::`・`SSL::Invalid_Server_Cert`・`Weird::`・
+  未知の notice は、`src` が自組織のホストやクライアントのことがあるので **どちらも付けません**（`attacker_ip` が無い＝対処の対象が無い）。
+
+## センサーの時計のずれ
+
+サーバーは受信のたびに、センサー・データセットごとに「イベント時刻 − 受信時刻」を測り、直近 `detection.sensor_clock_window_seconds`（既定 600 秒）の
+最大値をずれの推定値にします。`GET /api/v1/sensors/status`（ログイン必須。UI は後続）でセンサーごとの値・状態・いつから超えているか・
+受信時に時刻を置き換えた件数を返します。
+
+- **正の値**（進み）は、時計がその値**以上**進んでいる確実な下限です（時計のずれから配送の遅れを引いた値）。
+  `detection.max_future_skew_seconds`（既定 120 秒）を超えた時刻は受信時刻に置き換えられ、タグ `clock_skew` が付きます。
+- **負の値**（遅れ）は、時計が遅れているか、配送が遅れているかのどちらかで、サーバーからは区別できません（エージェント停止後の遅れの取り戻し、
+  ログを先頭から読んだ場合、Zeek の `conn` / Suricata の `flow` のように接続の開始時刻が付く記録も同じに見えます）。窓内で最も新しいイベントの遅れを使うので、
+  新しいイベントが 1 件届けばこの値は小さくなります。
+- 推定値は**メモリ内の値で、ワーカーごと、再起動で空**です（`observing_since` 以降のみ）。`sensor_id` は、トークンを縛っていなければ送る側が決めるため、追跡する数には上限があります。
+- データセットごとに追うので、設定を誤った 1 つのログ（例: オフセットの無い JST のログを UTC と読んでいる）が、ほかのデータセットで
+  打ち消されずに見えます。ずれがちょうど整数時間のときは、時計の狂いより **タイムゾーン設定**（`agent.log_timezone`）を疑ってください。
+- ずれが `max_future_skew_seconds` を `detection.sensor_clock_alert_after_seconds`（既定 300 秒）超え続けると、検知 `sensor.clock_skew` が
+  出ます（進み = 中・確度 0.8、遅れ = 低・確度 0.3。`sensor_clock_alert_behind: false` で遅れ方向は止められます）。送信元 IP は付けないので、
+  対処は提案されません。設定は[設定リファレンス](Configuration)の `detection` を参照してください。
 
 ## 取り込み API（直接送信・LLM アプリ連携）
 

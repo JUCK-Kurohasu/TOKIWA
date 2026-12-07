@@ -36,6 +36,7 @@ import {
 import { errorMessage, useApiQuery } from "@/hooks/useApi";
 import { useLocal, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { OutboxCard } from "./OutboxCard";
 import { type Flash, MutationError } from "./shared";
 
 const KINDS: ChannelKind[] = ["webhook", "slack", "discord", "email"];
@@ -480,118 +481,121 @@ export function NotifyTab({ flash }: { flash: Flash }) {
   });
 
   return (
-    <Card>
-      <CardHeader
-        title={L.title}
-        description={L.desc}
-        actions={
-          <Button size="sm" onClick={() => setOpen(true)}>
-            <BellPlus className="h-3.5 w-3.5" />
-            {L.add}
-          </Button>
-        }
-      />
-      <DataState
-        loading={q.isLoading}
-        error={q.error}
-        empty={!!q.data && q.data.length === 0}
-        emptyTitle={L.empty}
-        emptyHint={L.emptyHint}
-        emptyIcon={<BellRing className="h-6 w-6 opacity-60" />}
-        onRetry={() => q.refetch()}
-        className="p-4"
-      >
-        <Table>
-          <THead>
-            <tr>
-              <TH>{L.name}</TH>
-              <TH>{L.kind}</TH>
-              <TH className="hidden lg:table-cell">{L.target}</TH>
-              <TH>{L.minSev}</TH>
-              <TH>{L.enabled}</TH>
-              <TH className="w-[250px]" />
-            </tr>
-          </THead>
-          <TBody>
-            {(q.data ?? []).map((ch) => {
-              const r = results[ch.id];
-              return (
-                <TR key={ch.id} className={cn(!ch.enabled && "opacity-70")}>
-                  <TD className="font-medium">{ch.name}</TD>
-                  <TD>
-                    <Badge className="font-mono">{ch.kind}</Badge>
-                  </TD>
-                  <TD className="hidden max-w-[320px] truncate lg:table-cell" title={destination(ch)}>
-                    <Mono className="text-muted">{destination(ch)}</Mono>
-                  </TD>
-                  <TD className="whitespace-nowrap">
-                    <SeverityBadge severity={ch.min_severity} />
-                    <span className="ml-1 text-[11px] text-muted">{L.andAbove}</span>
-                  </TD>
-                  <TD>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={ch.enabled}
-                      aria-label={`${L.enabled}: ${ch.name}`}
-                      disabled={toggle.isPending}
-                      onClick={() => toggle.mutate({ id: ch.id, enabled: !ch.enabled })}
-                      className={cn(
-                        "inline-flex h-5 w-9 items-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50",
-                        ch.enabled ? "border-accent bg-accent" : "border-line bg-surface-2",
-                      )}
-                    >
-                      <span
+    <div className="space-y-4">
+      <Card>
+        <CardHeader
+          title={L.title}
+          description={L.desc}
+          actions={
+            <Button size="sm" onClick={() => setOpen(true)}>
+              <BellPlus className="h-3.5 w-3.5" />
+              {L.add}
+            </Button>
+          }
+        />
+        <DataState
+          loading={q.isLoading}
+          error={q.error}
+          empty={!!q.data && q.data.length === 0}
+          emptyTitle={L.empty}
+          emptyHint={L.emptyHint}
+          emptyIcon={<BellRing className="h-6 w-6 opacity-60" />}
+          onRetry={() => q.refetch()}
+          className="p-4"
+        >
+          <Table>
+            <THead>
+              <tr>
+                <TH>{L.name}</TH>
+                <TH>{L.kind}</TH>
+                <TH className="hidden lg:table-cell">{L.target}</TH>
+                <TH>{L.minSev}</TH>
+                <TH>{L.enabled}</TH>
+                <TH className="w-[250px]" />
+              </tr>
+            </THead>
+            <TBody>
+              {(q.data ?? []).map((ch) => {
+                const r = results[ch.id];
+                return (
+                  <TR key={ch.id} className={cn(!ch.enabled && "opacity-70")}>
+                    <TD className="font-medium">{ch.name}</TD>
+                    <TD>
+                      <Badge className="font-mono">{ch.kind}</Badge>
+                    </TD>
+                    <TD className="hidden max-w-[320px] truncate lg:table-cell" title={destination(ch)}>
+                      <Mono className="text-muted">{destination(ch)}</Mono>
+                    </TD>
+                    <TD className="whitespace-nowrap">
+                      <SeverityBadge severity={ch.min_severity} />
+                      <span className="ml-1 text-[11px] text-muted">{L.andAbove}</span>
+                    </TD>
+                    <TD>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={ch.enabled}
+                        aria-label={`${L.enabled}: ${ch.name}`}
+                        disabled={toggle.isPending}
+                        onClick={() => toggle.mutate({ id: ch.id, enabled: !ch.enabled })}
                         className={cn(
-                          "h-3.5 w-3.5 rounded-full bg-surface shadow transition-transform",
-                          ch.enabled ? "translate-x-[18px]" : "translate-x-[2px]",
+                          "inline-flex h-5 w-9 items-center rounded-full border transition-colors focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50",
+                          ch.enabled ? "border-accent bg-accent" : "border-line bg-surface-2",
                         )}
-                      />
-                    </button>
-                    <span className="ml-1.5 text-[11px] text-muted">{ch.enabled ? L.on : L.off}</span>
-                  </TD>
-                  <TD className="text-right">
-                    <span className="inline-flex items-center gap-1">
-                      {r &&
-                        (r.ok ? (
-                          <CircleCheck className="h-4 w-4 text-accent" aria-label={L.testOk} />
-                        ) : (
-                          <span title={r.error ?? undefined}>
-                            <CircleX className="h-4 w-4 text-sev-critical" aria-label={L.testFail} />
-                          </span>
-                        ))}
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => test.mutate(ch.id)}
-                        disabled={test.isPending && test.variables === ch.id}
                       >
-                        <Send className="h-3.5 w-3.5" />
-                        {L.test}
-                      </Button>
-                      <ConfirmButton
-                        onConfirm={() => del.mutate(ch.id)}
-                        busy={del.isPending && del.variables === ch.id}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        {L.delete}
-                      </ConfirmButton>
-                    </span>
-                  </TD>
-                </TR>
-              );
-            })}
-          </TBody>
-        </Table>
-      </DataState>
-      <CreateChannelDialog
-        open={open}
-        onClose={() => setOpen(false)}
-        onSaved={() => {
-          setOpen(false);
-          flash(L.saved);
-        }}
-      />
-    </Card>
+                        <span
+                          className={cn(
+                            "h-3.5 w-3.5 rounded-full bg-surface shadow transition-transform",
+                            ch.enabled ? "translate-x-[18px]" : "translate-x-[2px]",
+                          )}
+                        />
+                      </button>
+                      <span className="ml-1.5 text-[11px] text-muted">{ch.enabled ? L.on : L.off}</span>
+                    </TD>
+                    <TD className="text-right">
+                      <span className="inline-flex items-center gap-1">
+                        {r &&
+                          (r.ok ? (
+                            <CircleCheck className="h-4 w-4 text-accent" aria-label={L.testOk} />
+                          ) : (
+                            <span title={r.error ?? undefined}>
+                              <CircleX className="h-4 w-4 text-sev-critical" aria-label={L.testFail} />
+                            </span>
+                          ))}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => test.mutate(ch.id)}
+                          disabled={test.isPending && test.variables === ch.id}
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          {L.test}
+                        </Button>
+                        <ConfirmButton
+                          onConfirm={() => del.mutate(ch.id)}
+                          busy={del.isPending && del.variables === ch.id}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          {L.delete}
+                        </ConfirmButton>
+                      </span>
+                    </TD>
+                  </TR>
+                );
+              })}
+            </TBody>
+          </Table>
+        </DataState>
+        <CreateChannelDialog
+          open={open}
+          onClose={() => setOpen(false)}
+          onSaved={() => {
+            setOpen(false);
+            flash(L.saved);
+          }}
+        />
+      </Card>
+      <OutboxCard />
+    </div>
   );
 }

@@ -66,6 +66,7 @@ const strings = {
     scope_ingest: "イベント送信（エージェント・ゲート）",
     scope_gate: "ゲートポリシーの取得",
     scope_read: "読み取り専用 API（自動化）",
+    scope_metrics: "監視メトリクス（Prometheus の /api/v1/metrics のみ）",
     cancel: "キャンセル",
     create: "作成",
     done: "保存したので閉じる",
@@ -100,6 +101,7 @@ const strings = {
     scope_ingest: "Push events (agent, gate)",
     scope_gate: "Pull gate policy",
     scope_read: "Read-only API (automation)",
+    scope_metrics: "Monitoring metrics (Prometheus, /api/v1/metrics only)",
     cancel: "Cancel",
     create: "Create",
     done: "I saved it — close",
@@ -224,7 +226,7 @@ function CreateTokenDialog({ open, onClose }: { open: boolean; onClose: () => vo
                   }
                   className="h-4 w-4 accent-[var(--tk-accent)]"
                 />
-                <Mono className="w-14">{s}</Mono>
+                <Mono className="w-16">{s}</Mono>
                 <span className="text-muted">{L[`scope_${s}`]}</span>
               </label>
             ))}
