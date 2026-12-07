@@ -28,7 +28,9 @@ import asyncio
 import os
 import re
 import smtplib
+import socket
 import ssl
+from collections.abc import Sequence
 from email.message import EmailMessage
 from typing import Any
 from urllib.parse import urlsplit
@@ -407,10 +409,66 @@ def email_message(n: Notification, cfg: EmailChannelConfig) -> EmailMessage:
     return msg
 
 
-def _send_email_sync(cfg: EmailChannelConfig, msg: EmailMessage, password: str | None) -> None:
+def _connect_pinned(addrs: Sequence[str], port: int, timeout: float | None) -> socket.socket:
+    """TCP connection to the first reachable vetted address (no name resolution happens here)."""
+    last: OSError | None = None
+    for ip in addrs:
+        try:
+            return socket.create_connection((ip, port), timeout)
+        except OSError as exc:
+            last = exc
+    raise last or OSError("no address to connect to")
+
+
+class _PinnedSMTP(smtplib.SMTP):
+    """``SMTP`` that connects to vetted addresses; STARTTLS still verifies the certificate against the host name.
+
+    #230: ``check_host`` resolves and vets the SMTP host, smtplib used to resolve it again. The name stays in
+    ``self._host``, which ``starttls()`` passes as ``server_hostname`` (SNI + hostname check).
+    TODO(verify): ``_get_socket`` / ``_host`` are smtplib internals (read in CPython 3.12 / 3.13); pinned by
+    tests/notify/test_notify_pinning.py, which runs the real smtplib against a loopback server.
+    """
+
+    def __init__(self, host: str, port: int, *, addrs: Sequence[str], timeout: float) -> None:
+        self._pinned_addrs = list(addrs)
+        super().__init__(host, port, timeout=timeout)
+
+    def _get_socket(self, host: str, port: int, timeout: float | None) -> socket.socket:
+        return _connect_pinned(self._pinned_addrs, port, timeout)
+
+
+class _PinnedSMTPSSL(smtplib.SMTP_SSL):
+    """``SMTP_SSL`` counterpart of :class:`_PinnedSMTP` (TLS from the first byte, verified against the host name)."""
+
+    def __init__(
+        self, host: str, port: int, *, addrs: Sequence[str], timeout: float, context: ssl.SSLContext
+    ) -> None:
+        self._pinned_addrs = list(addrs)
+        super().__init__(host, port, timeout=timeout, context=context)
+
+    def _get_socket(self, host: str, port: int, timeout: float | None) -> socket.socket:
+        raw = _connect_pinned(self._pinned_addrs, port, timeout)
+        try:
+            return self.context.wrap_socket(raw, server_hostname=self._host)  # type: ignore[attr-defined]
+        except BaseException:
+            raw.close()
+            raise
+
+
+def _send_email_sync(
+    cfg: EmailChannelConfig, msg: EmailMessage, password: str | None, addrs: Sequence[str] | None = None
+) -> None:
+    """Send ``msg``. ``addrs`` are the vetted addresses of ``cfg.host`` to connect to (None: let smtplib resolve)."""
     context = ssl.create_default_context()
     smtp: smtplib.SMTP
-    if cfg.ssl:
+    if addrs:
+        if cfg.ssl:
+            smtp = _PinnedSMTPSSL(
+                cfg.host, cfg.port, addrs=addrs, timeout=cfg.timeout_seconds, context=context
+            )
+        else:
+            smtp = _PinnedSMTP(cfg.host, cfg.port, addrs=addrs, timeout=cfg.timeout_seconds)
+    elif cfg.ssl:
         smtp = smtplib.SMTP_SSL(cfg.host, cfg.port, timeout=cfg.timeout_seconds, context=context)
     else:
         smtp = smtplib.SMTP(cfg.host, cfg.port, timeout=cfg.timeout_seconds)
@@ -432,6 +490,15 @@ def _smtp_error(exc: BaseException) -> str:
     return "SMTP connection failed"
 
 
+def _smtp_retryable(exc: BaseException) -> bool:
+    """Worth retrying from the outbox? Not a bad password; not a permanent 5xx refusal; yes for 4xx / transport."""
+    if isinstance(exc, smtplib.SMTPAuthenticationError | smtplib.SMTPRecipientsRefused):
+        return False
+    if isinstance(exc, smtplib.SMTPResponseException):
+        return 400 <= exc.smtp_code < 500
+    return True
+
+
 # ---------------------------------------------------------------- delivery
 
 
@@ -448,15 +515,18 @@ async def deliver(
             cfg = EmailChannelConfig.model_validate(config)
             problem = email_problem(cfg, s)  # also catches channels saved before the allow-list existed
             if problem:
-                raise DeliveryError(problem)
-            await check_host(
+                raise DeliveryError(problem, retryable=False)
+            addrs = await check_host(
                 cfg.host, cfg.port, allowed_hosts=s.smtp_allowed_hosts, block_private=s.smtp_block_private
             )
             password = resolve_smtp_password(cfg, s)
             try:
-                await asyncio.to_thread(_send_email_sync, cfg, email_message(notification, cfg), password)
+                # #230: connect to the address that passed the check (None when it was not resolved).
+                await asyncio.to_thread(
+                    _send_email_sync, cfg, email_message(notification, cfg), password, addrs
+                )
             except (smtplib.SMTPException, OSError) as exc:
-                raise DeliveryError(_smtp_error(exc)) from None
+                raise DeliveryError(_smtp_error(exc), retryable=_smtp_retryable(exc)) from None
             return
         url_cfg = _CONFIG_MODELS[kind].model_validate(config)
         url = str(url_cfg.url)  # type: ignore[attr-defined]
@@ -477,6 +547,6 @@ async def deliver(
             headers=headers,
         )
     except OutboundBlocked as exc:
-        raise DeliveryError(f"destination refused: {exc}") from None
+        raise DeliveryError(f"destination refused: {exc}", retryable=False) from None
     except ValidationError:
-        raise DeliveryError("invalid channel configuration") from None
+        raise DeliveryError("invalid channel configuration", retryable=False) from None

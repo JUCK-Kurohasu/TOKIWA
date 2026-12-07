@@ -11,6 +11,14 @@ Dedup: the same target (alert source IP, incident id, action type+target) is not
 ``notify.dedup_minutes`` unless the severity is higher than what was last sent. State is in-memory (resets on
 restart, which at worst produces one extra notification).
 
+Reliability (issue #199): an approval request that a channel does not accept (429 / timeout / 5xx ...) is kept in the
+notification outbox (:mod:`tokiwa.notify.outbox`) and retried; while a retry is scheduled the dedup reservation is kept
+(the outbox owns the delivery, a duplicate proposal must not send a second copy meanwhile).
+
+Grouping (issue #188): the first approval request of a campaign (incident when there is none) is sent at once; the
+following ones inside ``notify.proposal_group_seconds`` are collected and sent as one message by ``notify.proposal_groups``.
+The proposals themselves are untouched - only the message count is reduced.
+
 ``notify.default_webhook_url`` acts as an implicit, read-only webhook channel (id ``default``).
 """
 
@@ -20,18 +28,20 @@ import asyncio
 import logging
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from tokiwa.audit import record_audit
 from tokiwa.bus import bus
 from tokiwa.config import NotifySettings, get_settings
+from tokiwa.db.models.detection import AlertRow
 from tokiwa.db.models.response import NotificationChannelRow, ResponseActionRow
 from tokiwa.db.session import session_scope
+from tokiwa.notify import outbox
 from tokiwa.notify.channels import (
     ChannelConfigError,
     deliver,
@@ -44,15 +54,17 @@ from tokiwa.notify.outbound import DeliveryError
 from tokiwa.notify.render import (
     Notification,
     render_action,
+    render_action_group,
     render_action_notice,
     render_alert,
     render_digest,
     render_incident,
     render_test,
 )
-from tokiwa.runtime import on_startup, periodic
+from tokiwa.runtime import on_shutdown, on_startup, periodic
 from tokiwa.schemas.alerts import Alert, Incident
 from tokiwa.schemas.common import Severity
+from tokiwa.schemas.notify_outbox import OutboxStatus
 from tokiwa.schemas.response import (
     ActionStatus,
     ChannelKind,
@@ -85,6 +97,10 @@ class DeliveryResult(BaseModel):
     channel_id: str
     ok: bool
     error: str | None = None
+    # Issue #199: the failure is kept in the outbox and will be retried. (The two below only steer that decision.)
+    queued: bool = False
+    retryable: bool = Field(default=True, exclude=True)
+    retry_after: float | None = Field(default=None, exclude=True)
 
 
 # ---------------------------------------------------------------- in-memory state
@@ -136,6 +152,22 @@ _UNBUDGETED_KINDS = frozenset({"action", "test", "digest"})
 _MAX_HELD_TITLES = 200
 
 
+# Issue #188: approval requests of one campaign / incident inside the grouping window.
+_GROUP_MAX_PENDING = 500
+
+
+@dataclass
+class _ProposalGroup:
+    scope: str  # "campaign" | "incident"
+    scope_id: str
+    window_end: float  # time.monotonic()
+    pending: list[str] = field(default_factory=list)  # action ids not notified yet
+
+
+_groups: dict[str, _ProposalGroup] = {}
+_group_lock = asyncio.Lock()
+
+
 def reset_notify_state() -> None:
     """For tests."""
     global _loop
@@ -143,17 +175,28 @@ def reset_notify_state() -> None:
     _incident_severity.clear()
     _budget.clear()
     _held.clear()
+    _groups.clear()
     _loop = None
 
 
 def _ensure_loop() -> None:
     """asyncio locks bind to the loop that first contends for them: a new loop (a test, an eval run) gets new ones."""
-    global _loop, _dedup_lock, _send_slots
+    global _loop, _dedup_lock, _send_slots, _group_lock
     loop = asyncio.get_running_loop()
     if loop is not _loop:
         _loop = loop
         _dedup_lock = asyncio.Lock()
+        _group_lock = asyncio.Lock()
         _send_slots = None
+
+
+def ensure_loop() -> None:
+    _ensure_loop()
+
+
+def send_slots(size: int) -> asyncio.Semaphore:
+    """The shared in-flight send limit (``notify.max_concurrent_sends``), also used by the outbox retry job."""
+    return _slots(size)
 
 
 def _slots(size: int) -> asyncio.Semaphore:
@@ -240,10 +283,49 @@ async def _send(target: ChannelTarget, n: Notification, settings: NotifySettings
         return DeliveryResult(channel_id=target.id, ok=True)
     except DeliveryError as exc:
         log.warning("notification via channel %s (%s) failed: %s", target.id, target.kind, exc)
-        return DeliveryResult(channel_id=target.id, ok=False, error=str(exc))
+        return DeliveryResult(
+            channel_id=target.id,
+            ok=False,
+            error=str(exc),
+            retryable=exc.retryable,
+            retry_after=exc.retry_after,
+        )
     except Exception as exc:
         log.exception("notification via channel %s crashed", target.id)
-        return DeliveryResult(channel_id=target.id, ok=False, error=type(exc).__name__)
+        # An unexpected crash is most likely a bug, not an outage: retrying would repeat it for a day.
+        return DeliveryResult(channel_id=target.id, ok=False, error=type(exc).__name__, retryable=False)
+
+
+async def send_one(target: ChannelTarget, n: Notification, settings: NotifySettings) -> DeliveryResult:
+    """One attempt through one channel (used by the outbox retry job)."""
+    return await _send(target, n, settings)
+
+
+async def resolve_target(
+    channel_id: str, settings: NotifySettings | None = None
+) -> tuple[ChannelTarget | None, bool]:
+    """The channel as configured *now*: ``(target, False)``; ``(None, True)`` when it no longer exists;
+    ``(None, False)`` when it exists but is disabled. Secrets are read here, at send time, never stored elsewhere."""
+    s = settings or get_settings().notify
+    if channel_id == DEFAULT_CHANNEL_ID:
+        default = _implicit_default(s)
+        return (default, False) if default is not None else (None, True)
+    async with session_scope() as session:
+        row = await session.get(NotificationChannelRow, channel_id)
+        if row is None:
+            return None, True
+        if not row.enabled:
+            return None, False
+        return (
+            ChannelTarget(
+                id=row.id,
+                kind=ChannelKind(row.kind),
+                name=row.name,
+                config=dict(row.config or {}),
+                min_severity=Severity(row.min_severity),
+            ),
+            False,
+        )
 
 
 async def dispatch(
@@ -289,9 +371,16 @@ async def dispatch(
             return await _send(t, n, s)
 
     results = list(await asyncio.gather(*(send(t) for t in sendable))) if sendable else []
+    if n.reliable:
+        # #199: what no channel accepted is kept for retry (not for alert / incident traffic).
+        for t, r in zip(sendable, results, strict=True):
+            if not r.ok and await outbox.enqueue(t, n, r, s) is OutboxStatus.PENDING:
+                r.queued = True
     # Only a successful delivery keeps the quiet window (an outage must not swallow the next one); a held-back
-    # notification is delivered by the digest, so it keeps it too.
-    if reserved and not any(r.ok for r in results) and len(sendable) == len(targets):
+    # notification is delivered by the digest, so it keeps it too. A queued retry counts as delivery in progress
+    # (#199): releasing the reservation would let the next duplicate send a second copy while the outbox still
+    # holds the first. A failure that is not retried (refused destination, 404 ...) releases it as before.
+    if reserved and not any(r.ok or r.queued for r in results) and len(sendable) == len(targets):
         async with _dedup_lock:
             _dedup.restore(n.dedup_key or "", previous)
     return results
@@ -340,8 +429,62 @@ async def on_incident_updated(payload: Any) -> None:
     await dispatch(render_incident(incident, previous=previous))
 
 
+async def _group_scope(action: ResponseAction) -> tuple[str, str] | None:
+    """The campaign (ADR-0008 C, from the alert that triggered the proposal) or else the incident this approval request
+    belongs to; None when it has neither (such a request is always sent on its own)."""
+    async with session_scope() as session:
+        alert = await session.get(AlertRow, action.alert_id) if action.alert_id else None
+        campaign = (alert.entities or {}).get("campaign") if alert is not None else None
+        if isinstance(campaign, str) and campaign:
+            return "campaign", campaign
+        incident_id = action.incident_id or (alert.incident_id if alert is not None else None)
+    return ("incident", incident_id) if incident_id else None
+
+
+async def _enter_group(scope: tuple[str, str], action_id: str, window: float) -> tuple[bool, list[str]]:
+    """Register a pending approval request. Returns ``(send_now, overdue)``: ``send_now`` is True when it opens a
+    window (the first one of a campaign goes out at once); ``overdue`` are the ids of an elapsed window nobody has
+    flushed yet (the periodic job runs every few seconds), to be sent by the caller."""
+    key = f"{scope[0]}:{scope[1]}"
+    now = time.monotonic()
+    async with _group_lock:
+        group = _groups.get(key)
+        if group is not None and now < group.window_end:
+            if len(group.pending) < _GROUP_MAX_PENDING:
+                group.pending.append(action_id)
+            return False, []
+        overdue = group.pending if group is not None else []
+        _groups[key] = _ProposalGroup(scope[0], scope[1], now + window)
+        while len(_groups) > _MAX_TRACKED:
+            _groups.pop(next(iter(_groups)))
+        return True, overdue
+
+
+async def _send_group(scope: str, scope_id: str, action_ids: list[str]) -> list[DeliveryResult]:
+    """Notify the approval requests collected in a window - those still waiting for a decision."""
+    if not action_ids:
+        return []
+    async with session_scope() as session:
+        rows = (
+            (await session.execute(select(ResponseActionRow).where(ResponseActionRow.id.in_(action_ids))))
+            .scalars()
+            .all()
+        )
+        order = {aid: i for i, aid in enumerate(action_ids)}
+        waiting = sorted(
+            (ResponseAction.model_validate(r) for r in rows if r.status == ActionStatus.PROPOSED.value),
+            key=lambda a: order[a.id],
+        )
+    if not waiting:
+        return []  # approved / rejected while we waited: nothing left to ask for
+    if len(waiting) == 1:
+        return await dispatch(render_action(waiting[0], pending=True))
+    return await dispatch(render_action_group(waiting, scope=scope, scope_id=scope_id))  # type: ignore[arg-type]
+
+
 async def on_action_proposed(payload: Any) -> None:
-    if not get_settings().notify.notify_action_proposals:
+    s = get_settings().notify
+    if not s.notify_action_proposals:
         return
     action = _coerce(ResponseAction, payload)
     # Policy may have auto-approved it by the time this handler runs: re-read the current status.
@@ -349,7 +492,60 @@ async def on_action_proposed(payload: Any) -> None:
         row = await session.get(ResponseActionRow, action.id)
         if row is not None:
             action = ResponseAction.model_validate(row)
-    await dispatch(render_action(action, pending=action.status is ActionStatus.PROPOSED))
+    pending = action.status is ActionStatus.PROPOSED
+    overdue: list[str] = []
+    scope: tuple[str, str] | None = None
+    if pending and s.proposal_group_seconds > 0:
+        _ensure_loop()
+        scope = await _group_scope(action)
+        if scope is not None:
+            send_now, overdue = await _enter_group(scope, action.id, float(s.proposal_group_seconds))
+            if not send_now:
+                return  # collected: the periodic job sends the group when its window ends
+    await dispatch(render_action(action, pending=pending))
+    if overdue and scope is not None:
+        await _send_group(scope[0], scope[1], overdue)
+
+
+@periodic("notify.proposal_groups", 10.0, initial_delay=10.0)
+async def flush_proposal_groups() -> None:
+    """Send the approval requests collected in finished windows as one message each (issue #188). Never raises."""
+    if not _groups:
+        return
+    _ensure_loop()
+    window = float(get_settings().notify.proposal_group_seconds)
+    now = time.monotonic()
+    due: list[tuple[str, str, list[str]]] = []
+    async with _group_lock:
+        for key, group in list(_groups.items()):
+            if now < group.window_end:
+                continue
+            if group.pending:
+                due.append((group.scope, group.scope_id, group.pending))
+                # A new window starts: the next request of this campaign is collected again (at most one message
+                # per window and campaign), instead of an immediate one for every later proposal.
+                _groups[key] = _ProposalGroup(group.scope, group.scope_id, now + window)
+            else:
+                del _groups[key]
+    for scope, scope_id, ids in due:
+        try:
+            await _send_group(scope, scope_id, ids)
+        except Exception:
+            log.exception("sending a grouped approval request failed")
+
+
+@on_shutdown
+async def _flush_groups_on_shutdown() -> None:
+    """Do not drop collected approval requests when the server stops (best effort, bounded)."""
+    _ensure_loop()
+    async with _group_lock:
+        due = [(g.scope, g.scope_id, g.pending) for g in _groups.values() if g.pending]
+        _groups.clear()
+    for scope, scope_id, ids in due:
+        try:
+            await asyncio.wait_for(_send_group(scope, scope_id, ids), timeout=15.0)
+        except Exception:
+            log.warning("grouped approval request not sent at shutdown (the proposals are still in the UI)")
 
 
 @on_startup
