@@ -92,6 +92,9 @@ deception:
 | `server.security_headers` | `true` | 为所有响应添加 CSP、`X-Frame-Options: DENY`、`nosniff` 和 `Referrer-Policy: no-referrer`。仅当代理自行设置策略或定制的 UI 与 CSP 不兼容时设为 `false` |
 | `server.expose_docs` | 自动 | 是否无需认证即可访问 API 文档（`/api/docs`、`/api/openapi.json`）。未设置时，`env=prod` 下不公开，其他情况下公开。写入 `true` / `false` 则以该值为准 |
 | `server.max_ingest_body_bytes` | 33554432（32 MiB） | `/api/v1/ingest/` 的请求体上限。超过的批次返回 413，Gate / 代理会**丢弃**该批次；增大 `batch_size` 时请一并调高 |
+| `server.ingest_events_per_second` / `server.ingest_bytes_per_second` | 0 / 0（不限制） | **每个令牌** 的 ingest 上限（events/秒、bytes/秒。令牌桶，按 worker）。超出时返回 429 + `Retry-After`。默认 OFF（因为故障恢复后的代理 / Gate 会一次性发送缓冲）。即使一个批次一次就超过突发量，也会以赤字接受，并让发送方等待偿还时间（#231） |
+| `server.ingest_burst_seconds` | 10 | 上述桶的大小（速率 × 秒） |
+| `server.ingest_retry_after_seconds` | 30 | DB 无法写入时 ingest 返回的 503 的 `Retry-After`（秒）。Gate 会读取 429 / 503 的 `Retry-After`（上限 300 秒）并等待（#171） |
 | `auth.login_max_failures` | 5 | 同一用户名 × 来源 IP 的登录失败达到此次数后，暂时拒绝（429）。0 表示禁用 |
 | `auth.login_max_failures_per_ip` | 30 | 单个来源 IP 的失败次数上限（不区分用户名，防密码喷洒）。0 表示禁用 |
 | `auth.login_lockout_minutes` | 15 | 上面两项的统计时间窗（分钟）。旧的失败移出时间窗后解除 |
@@ -120,6 +123,10 @@ deception:
 | `prefix_rotation_observe_only` | true | 观察模式。阈值并非实测值，因此默认情况下 `net.prefix_rotation` 的所有告警均为 info（不创建事件，不生成建议，也不进行 LLM 分诊；告警本身会保留）。`details.severity_if_enforced` 记录“若启用则为 low / medium”，并附加标签 `observe_only`。确认数值合适后设为 `false`（low / medium） |
 | `ai_agent_threshold` | 0.7 | 判定为 AI 智能体的 AI 评分阈值 |
 | `max_future_skew_seconds` | 120 | 允许传感器时钟超前的秒数。时间戳比这更靠后的事件改用接收时间，并加上标签 `clock_skew` 和标注 `ingest.original_timestamp`（原始时间）；审计日志 `ingest.clock_skew` 每个令牌每 10 分钟最多记录一次。过去的时间戳（延迟或重发的事件）保持不变 |
+| `sensor_clock_window_seconds` | 600 | 取每个传感器、每个 dataset 的时钟偏差（事件时间 − 接收时间）最大值的窗口。供 `GET /api/v1/sensors/status` 和检测 `sensor.clock_skew` 使用。在内存中、按 worker，重启后清空 |
+| `sensor_clock_alert_enabled` | true | 是否使用时钟偏差检测 `sensor.clock_skew` |
+| `sensor_clock_alert_after_seconds` | 300 | 偏差持续超过 `max_future_skew_seconds` 之后到发出告警的秒数（服务器的时钟） |
+| `sensor_clock_alert_behind` | true | 落后方向（时钟落后，或传输延迟；服务器无法区分）是否也以低严重级别发出。超前方向是确定的，所以总会发出 |
 | `token_monitor_enabled` / `token_monitor_window_seconds` | true / 300 | 按摄取令牌监视行为（审计 #40）。按窗口统计事件数、dataset 和传感器 ID，与平时不同时发出告警 `sensor.token_anomaly`（无源 IP，不会产生处置提案） |
 | `token_monitor_warmup_windows` | 12 | 观察这么多个窗口后才开始判定（此前只学习）。状态在内存中，重启后重新学习 |
 | `token_monitor_spike_factor` / `token_monitor_min_events` | 10 / 1000 | 一个窗口的事件数达到平均值的这个倍数且不少于这个数量时视为“量的激增”（medium）。停机后补发积压的代理也会触发，请先检查代理。首次出现的 dataset（来自无 gate scope 令牌的 `gate.*` / `deception.*` 为 high）和首次出现的传感器 ID 以 medium 报告 |
@@ -213,7 +220,56 @@ deception:
 | `agent.max_connections_per_cycle` | 1000 | 每个周期发送的新连接上限（超出部分顺延到下一个周期） |
 | `agent.log_timezone` | 无 | 不带偏移的日志时间的时区（`Asia/Tokyo`・`+09:00`・`UTC`）。未设置时视为 UTC 并警告 |
 | `agent.health_report_seconds` | 300 | 报告无法读取的行／时间的最短间隔（`agent.health` 事件） |
-| `agent.persist_positions` / `agent.positions_file` | true / 无（`<server.data_dir>/agent-positions-<sensor_id>.json`） | 发送成功后保存各日志的读取位置，重启后从该处继续读取（不会遗漏停止期间的行） |
+| `agent.persist_positions` / `agent.positions_file` | true / 无（`<server.data_dir>/agent-positions-<sensor_id>.json`） | 发送成功后保存各日志的读取位置，重启后从该处继续读取（不会遗漏停止期间的行）。同时保存文件大小和开头 4 KiB 的哈希（旧格式的文件也可以照常读取） |
+| `agent.retry_after_max_seconds` | 120 | 等待服务器在 429 / 503 上附带的 `Retry-After`（秒或 HTTP-date）的时间上限。没有该头时与以前一样使用指数退避 |
+| `agent.poison_after_failures` | 3 | 同一批次连续多少个周期因 5xx（502/503/504 除外）失败后，将其一分为二以查找出问题的那 1 条。找到的“毒事件”会被**丢弃**（不会转存到磁盘），只通过 `agent.health` 报告 ID、类型、dataset 和大小。0 = 不拆分 |
+| `agent.log_stats_seconds` | 60 | 通过 `agent.health`（`health.type=stats`）发送每个日志源的行数、错误数、漏读字节数和滞后的间隔。0 = 不发送 |
+| `agent.heartbeat_seconds` | 60 | 在没有任何要发送的内容（服务器没有接受任何内容）的情况下经过这么多秒，就发送不带正文的 `POST /api/v1/ingest/heartbeat`，告知服务器自己仍然存活（使 `system.sensor_silent` 能区分“安静”的传感器和“已停止”的传感器）。发送停滞期间（失败、`Retry-After` 期间）不发送。0 = 不发送。旧服务器返回 404，每隔 1 小时重新确认 |
+| `agent.log_catchup_max_polls` | 20 | 日志有未读内容时，不等待 `log_poll_seconds` 而连续读取的最大次数（发送堵塞期间会等待）。0 = 始终等待 |
+| `agent.log_lag_alert_bytes` | 67108864（64 MiB） | 当报告的日志滞后（文件大小 − 读取位置）达到该值以上时，产生检测 `sensor.log_lag`（服务器端）。0 = 禁用 |
+
+### 数据保留与容量（`retention.*`）
+
+超过保留期限的数据**默认会被自动删除**（#80）。`0` 表示不限期。详细说明、容量规划和首次运行的注意事项见 [部署与运维指南](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) 的“13. 容量规划与保留”（默认值是初步估计，请按运维情况调整）。
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `retention.enabled` | true | 整个定期清理的开关 |
+| `retention.events_days` | 30 | 事件的保留天数（`timestamp` 和 `ingested_at` 都已过期的会被删除） |
+| `retention.events_body_days` | 0 | 清空早于该天数的事件的原始 body、header 和 `raw`（0 = 禁用；保留记录行） |
+| `retention.actor_sessions_days` | 30 | actor 会话 |
+| `retention.llm_calls_body_days` / `retention.llm_calls_days` | 7 / 90 | 清空 `llm_calls` 正文的天数 / 删除记录行本身的天数 |
+| `retention.alerts_days` / `retention.incidents_days` | 180 / 180 | 告警 / 已关闭的事件单（incident） |
+| `retention.audit_days` | 0 | 审计日志。**默认不删除**。即使空间紧张也不会缩短 |
+| `retention.deception_trips_days` / `retention.access_log_days` | 0 / 0 | 触发（trip）历史 / 查看日志（默认不删除） |
+| `retention.interval_minutes` | 60 | 清理的间隔 |
+| `retention.initial_delay_minutes` | 60 | 进程启动后到首次清理的等待时间。这段时间内只在日志中输出计划删除的条数 |
+| `retention.batch_size` / `retention.pause_ms` / `retention.max_run_seconds` | 1000 / 50 / 600 | 每次删除的行数 / 批次之间的等待 / 单次运行的时间上限 |
+| `retention.pressure_free_percent` | 10 | 空闲空间低于该值时，切换为 `retention.pressure_*` 的较短保留期（先削减正文和 body） |
+| `retention.pressure_events_days` / `retention.pressure_events_body_days` / `retention.pressure_actor_sessions_days` | 7 / 1 / 7 | 空间紧张时的事件、事件正文和会话 |
+| `retention.pressure_llm_calls_body_days` / `retention.pressure_llm_calls_days` | 1 / 30 | 空间紧张时的 `llm_calls` |
+| `retention.max_db_mb` | 0（禁用） | DB 大小上限（MiB）。PostgreSQL 下应用看不到磁盘剩余空间，因此请设置此项或 `disk_path` |
+| `retention.disk_path` | 无 | 测量剩余空间的路径（默认是 SQLite 文件所在的目录） |
+| `retention.degraded_free_percent` | 5 | 空闲空间低于该值时进入**降级模式**：新事件不带原始 body、header 和 `raw` 保存，并附上标签 `storage_degraded`（检测和告警继续；0 = 禁用） |
+| `retention.ready_ingest_window_seconds` / `retention.ready_ingest_min_requests` / `retention.ready_ingest_failure_ratio` | 300 / 5 / 0.2 | `GET /api/v1/health/ready` 查看 ingest 失败率所用的时间窗、最少请求数和阈值 |
+
+未关闭的事件单、处于提议中或生效中的处置，以及欺骗（Deception）触发的证据，在任何设置下都不会被删除。
+
+### 自监控（`selfmon.*`）
+
+TOKIWA 自身的异常（传感器沉默、LLM 预算、分诊（研判）积压）会变成内部告警 `system.*`（#79）。详细说明、局限和 Prometheus 的设置见 [部署与运维指南](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) 的“14. 应监控的指标与自监控”。默认值是初步估计（还没有实际运行的数据）。另外，只有达到通知渠道最低严重级别的告警才会被通知；在 `notify.default_min_severity` 的默认值（`high`）下，中级别的告警只会出现在列表中。
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `selfmon.enabled` | true | 整个自监控任务的开关（启动 3 分钟后开始，每隔 `selfmon.check_interval_seconds` 运行） |
+| `selfmon.check_interval_seconds` | 60 | 任务的间隔（下限 10） |
+| `selfmon.silence_minutes` | 15 | 曾经被使用过的 `ingest` / `gate` 令牌超过这个时间没有被使用，就产生 `system.sensor_silent`（中）。0 = 禁用 |
+| `selfmon.silence_horizon_hours` | 24 | 沉默超过该时间的令牌视为已被撤除，不再报告（0 = 不限） |
+| `selfmon.silence_exclude` | 无 | 不报告沉默的令牌（名称的 fnmatch 或 ID 的列表） |
+| `selfmon.budget_thresholds` | [0.5, 0.8, 1.0] | 最近 24 小时的费用与 `llm.daily_budget_usd` 的比例。向上越过时产生 1 条 `system.llm_budget`（50 % info、80 % 中、100 % 高）。为空 = 禁用 |
+| `selfmon.budget_rearm_margin` | 0.05 | 已报告的阈值在比例降到“阈值 − 该值”以下之前不会重新武装（比例来回波动时不会连续触发） |
+| `selfmon.backlog_alert_count` / `selfmon.backlog_alert_age_minutes` | 100 / 30 | 等待判定的告警达到该数量，或最旧的达到该分钟数时，产生 `system.triage_backlog`（中）。0 表示禁用该条件 |
+| `selfmon.backlog_rearm_ratio` | 0.5 | 两者都降到各自阈值的该倍数以下之前不会重新武装 |
 
 ### 通知（`notify.*`）、Copilot（`copilot.*`）
 
@@ -231,6 +287,11 @@ deception:
 | `notify.smtp_password_envs` | `[]` | 邮件 `password_env` 可额外使用的环境变量名（默认可用 `TOKIWA_NOTIFY_SMTP_*` / `TOKIWA_SMTP_PASSWORD*`） |
 | `notify.smtp_allowed_hosts` / `notify.smtp_block_private` | `[]` / false | SMTP 发送目标的限制（考虑到内部中继，默认不拒绝私有地址） |
 | `notify.smtp_allow_plaintext_auth` | false | 允许不使用 TLS 的 SMTP 认证 |
+| `notify.outbox_enabled` | true | 把没有送达的审批请求保存在 DB 中并重发（false = 与以前一样只输出警告日志） |
+| `notify.outbox_give_up_hours` | 24 | 放弃重发并标记为 `failed` 之前的时间 |
+| `notify.outbox_initial_backoff_seconds` / `notify.outbox_max_backoff_seconds` | 30 / 3600 | 重发间隔的初始值（之后每次加倍，带 ±20 % 的抖动）及其上限 |
+| `notify.outbox_retention_days` | 30 | 删除已发送、已放弃、已取消的行之前的天数 |
+| `notify.proposal_group_seconds` | 60 | 在第一条之后的这么多秒内，同一活动（campaign）（没有则为同一事件（incident））的审批请求合并为 1 封发送（0 = 不合并；默认值是暂定的） |
 | `copilot.enabled` | true | Copilot（AI 助手） |
 | `copilot.tier` | `deep` | 使用的模型层级 |
 | `copilot.max_tool_iterations` | 8 | 单次提问中使用工具的最大次数 |

@@ -96,6 +96,9 @@ deception:
 | `server.security_headers` | `true` | Añade CSP, `X-Frame-Options: DENY`, `nosniff` y `Referrer-Policy: no-referrer` a todas las respuestas. Use `false` solo si un proxy aplica su propia política o una UI personalizada no encaja con la CSP |
 | `server.expose_docs` | automático | Si se publica la documentación de la API (`/api/docs`, `/api/openapi.json`) sin autenticación. Si no se define, no se publica con `env=prod` y sí en los demás casos. Si se escribe `true` / `false`, ese valor tiene prioridad |
 | `server.max_ingest_body_bytes` | 33554432 (32 MiB) | Límite del cuerpo para `/api/v1/ingest/`. Un lote mayor recibe 413 y el Gate / agente **descarta** ese lote; súbalo junto con un `batch_size` mayor |
+| `server.ingest_events_per_second` / `server.ingest_bytes_per_second` | 0 / 0 (sin límite) | Límite de ingesta **por token** (eventos/segundo, bytes/segundo; token bucket, por worker). Al superarlo: 429 + `Retry-After`. Desactivado por defecto (porque los agentes / Gates que se recuperan de una caída envían su búfer de golpe). Aunque un lote supere la ráfaga de una vez, se acepta en déficit y se hace esperar al emisor el tiempo de devolución (#231) |
+| `server.ingest_burst_seconds` | 10 | Tamaño del bucket anterior (tasa × segundos) |
+| `server.ingest_retry_after_seconds` | 30 | `Retry-After` (segundos) del 503 que devuelve la ingesta cuando no se puede escribir en la BD. Gate lee el `Retry-After` de un 429 / 503 (hasta 300 segundos) y espera (#171) |
 | `auth.login_max_failures` | 5 | Tras este número de fallos de inicio de sesión para el mismo usuario + IP de origen, se rechazan los intentos durante un tiempo (429). 0 lo desactiva |
 | `auth.login_max_failures_per_ip` | 30 | Límite de fallos desde una IP de origen con cualquier usuario (password spraying). 0 lo desactiva |
 | `auth.login_lockout_minutes` | 15 | Ventana (minutos) de ambos límites; el bloqueo se levanta cuando los fallos antiguos salen de la ventana |
@@ -124,6 +127,10 @@ Consulte [Configuración de LLM y costos](LLM-es). Principales: `provider`, `ant
 | `prefix_rotation_observe_only` | true | Modo de observación. Los umbrales no están medidos, así que por defecto todas las alertas de `net.prefix_rotation` son info (no abren incidente; sin propuesta ni triaje con LLM; la alerta se conserva). `details.severity_if_enforced` registra low / medium como habría sido y se añade la etiqueta `observe_only`. Póngalo en `false` (low / medium) cuando se sepa que los números encajan |
 | `ai_agent_threshold` | 0.7 | Umbral de puntuación de IA para clasificar como agente de IA |
 | `max_future_skew_seconds` | 120 | Cuánto puede adelantarse el reloj de un sensor. Los eventos con una fecha más futura reciben la hora de recepción, la etiqueta `clock_skew` y la etiqueta `ingest.original_timestamp` (la hora original); la entrada de auditoría `ingest.clock_skew` se escribe como máximo una vez por token cada 10 minutos. Las horas pasadas (eventos retrasados o reenviados) se conservan |
+| `sensor_clock_window_seconds` | 600 | La ventana en la que se toma el máximo del desfase del reloj de cada sensor y dataset (hora del evento − hora de recepción). Lo usan `GET /api/v1/sensors/status` y la detección `sensor.clock_skew`. En memoria, por worker, y queda vacía tras un reinicio |
+| `sensor_clock_alert_enabled` | true | Si se usa la detección de desfase de reloj `sensor.clock_skew` |
+| `sensor_clock_alert_after_seconds` | 300 | Segundos desde que el desfase sigue superando `max_future_skew_seconds` hasta que se emite la alerta (el reloj del servidor) |
+| `sensor_clock_alert_behind` | true | Si se emite también la dirección de retraso (el reloj va atrasado o la entrega se retrasa; el servidor no puede distinguir cuál) con severidad low. La dirección de adelanto es segura, así que siempre se emite |
 | `token_monitor_enabled` / `token_monitor_window_seconds` | true / 300 | Vigilancia del comportamiento de cada token de ingesta (auditoría #40). Cuenta eventos, datasets e IDs de sensor por ventana y emite `sensor.token_anomaly` cuando un token se comporta distinto de lo habitual (sin IP de origen: no se propone ninguna respuesta) |
 | `token_monitor_warmup_windows` | 12 | Ventanas que se observan antes de juzgar (solo aprendizaje hasta entonces). El estado está en memoria y se reaprende tras reiniciar |
 | `token_monitor_spike_factor` / `token_monitor_min_events` | 10 / 1000 | Una ventana con al menos este múltiplo de la media y al menos este número de eventos es un "pico de volumen" (medium). Un agente que reenvía lo acumulado tras una caída también lo dispara: revise primero el agente. Un dataset nuevo (high para `gate.*` / `deception.*` desde un token sin el ámbito gate) y un ID de sensor nuevo se notifican como medium |
@@ -217,7 +224,56 @@ Consulte [Engaño (Mirage)](Deception-es) e [Inteligencia de vulnerabilidades](T
 | `agent.max_connections_per_cycle` | 1000 | Conexiones nuevas enviadas por ciclo (el exceso pasa al ciclo siguiente) |
 | `agent.log_timezone` | ninguno | Zona horaria de las horas de log sin desplazamiento (`Asia/Tokyo`, `+09:00`, `UTC`). Sin configurar: UTC con aviso |
 | `agent.health_report_seconds` | 300 | Intervalo mínimo para informar de líneas / horas ilegibles (evento `agent.health`) |
-| `agent.persist_positions` / `agent.positions_file` | true / ninguno (`<server.data_dir>/agent-positions-<sensor_id>.json`) | Guarda hasta dónde se leyó cada log tras un envío correcto y continúa desde ahí tras un reinicio (no se pierden líneas escritas mientras estaba detenido) |
+| `agent.persist_positions` / `agent.positions_file` | true / ninguno (`<server.data_dir>/agent-positions-<sensor_id>.json`) | Guarda hasta dónde se leyó cada log tras un envío correcto y continúa desde ahí tras un reinicio (no se pierden líneas escritas mientras estaba detenido). También guarda el tamaño del archivo y el hash de los primeros 4 KiB (un archivo en el formato antiguo se sigue leyendo tal cual) |
+| `agent.retry_after_max_seconds` | 120 | Límite superior del tiempo de espera del `Retry-After` (segundos o HTTP-date) que el servidor añade a un 429 / 503. Sin la cabecera, retroceso exponencial como antes |
+| `agent.poison_after_failures` | 3 | Tras cuántos ciclos seguidos fallando el mismo lote con un 5xx (salvo 502/503/504) se divide en dos para buscar el evento responsable. El «evento venenoso» encontrado se **descarta** (no se aparta en disco), y solo se informa de su ID, tipo, dataset y tamaño en `agent.health`. 0 = no dividir |
+| `agent.log_stats_seconds` | 60 | Intervalo con el que se envían, como `agent.health` (`health.type=stats`), el número de líneas por fuente de log, el número de errores, los bytes no leídos y el retraso. 0 = no enviar |
+| `agent.heartbeat_seconds` | 60 | Cuando pasan estos segundos sin nada que enviar (sin que el servidor acepte nada), se envía un `POST /api/v1/ingest/heartbeat` sin cuerpo para avisar al servidor de que sigue vivo (para que `system.sensor_silent` distinga un sensor «tranquilo» de uno «detenido»). No se envía mientras el envío está detenido (fallos, durante `Retry-After`). 0 = no enviar. Un servidor antiguo responde 404, y se vuelve a comprobar cada hora |
+| `agent.log_catchup_max_polls` | 20 | Cuando un log tiene datos sin leer, el máximo de veces que sigue leyendo sin esperar `log_poll_seconds` (espera mientras el envío está atascado). 0 = esperar siempre |
+| `agent.log_lag_alert_bytes` | 67108864 (64 MiB) | Cuando se informa de un retraso del log (tamaño del archivo − posición de lectura) igual o superior a este valor, se genera la detección `sensor.log_lag` (lado servidor). 0 = desactivado |
+
+### Retención de datos y capacidad (`retention.*`)
+
+Los datos que superan su período de retención se **borran automáticamente por defecto** (#80). `0` significa sin límite. Una explicación detallada, el dimensionamiento y las notas sobre la primera ejecución están en «13. Dimensionamiento y retención» de la [guía de despliegue y operación](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) (los valores por defecto son estimaciones iniciales; ajústelos a su operación).
+
+| Clave | Por defecto | Descripción |
+|---|---|---|
+| `retention.enabled` | true | Interruptor de toda la purga periódica |
+| `retention.events_days` | 30 | Días de conservación de los eventos (se borran los que tienen tanto `timestamp` como `ingested_at` antiguos) |
+| `retention.events_body_days` | 0 | Vacía el cuerpo en bruto, las cabeceras y `raw` de los eventos con más de estos días (0 = desactivado; la fila se conserva) |
+| `retention.actor_sessions_days` | 30 | Sesiones de actor |
+| `retention.llm_calls_body_days` / `retention.llm_calls_days` | 7 / 90 | Días tras los que se vacían los cuerpos de `llm_calls` / se borra la fila en sí |
+| `retention.alerts_days` / `retention.incidents_days` | 180 / 180 | Alertas / incidentes cerrados |
+| `retention.audit_days` | 0 | Registro de auditoría. **No se borra por defecto**. No se acorta ni siquiera cuando falta espacio |
+| `retention.deception_trips_days` / `retention.access_log_days` | 0 / 0 | Historial de activaciones / registro de consultas (no se borran por defecto) |
+| `retention.interval_minutes` | 60 | Intervalo de la purga |
+| `retention.initial_delay_minutes` | 60 | Espera tras el arranque del proceso hasta la primera purga. Durante este tiempo solo se registra en el log el número de filas previstas para borrar |
+| `retention.batch_size` / `retention.pause_ms` / `retention.max_run_seconds` | 1000 / 50 / 600 | Filas borradas cada vez / espera entre lotes / tiempo límite de una ejecución |
+| `retention.pressure_free_percent` | 10 | Cuando el espacio libre baja de este valor, se pasa a la retención corta de `retention.pressure_*` (se recortan primero los cuerpos) |
+| `retention.pressure_events_days` / `retention.pressure_events_body_days` / `retention.pressure_actor_sessions_days` | 7 / 1 / 7 | Eventos, cuerpos de eventos y sesiones cuando falta espacio |
+| `retention.pressure_llm_calls_body_days` / `retention.pressure_llm_calls_days` | 1 / 30 | `llm_calls` cuando falta espacio |
+| `retention.max_db_mb` | 0 (desactivado) | Límite superior del tamaño de la BD (MiB). Con PostgreSQL la aplicación no ve el espacio libre del disco, así que configure esto o `disk_path` |
+| `retention.disk_path` | ninguno | Ruta cuyo espacio libre se mide (por defecto, el directorio del archivo SQLite) |
+| `retention.degraded_free_percent` | 5 | Cuando el espacio libre baja de este valor, **modo degradado**: los eventos nuevos se guardan sin el cuerpo en bruto, las cabeceras ni `raw`, y reciben la etiqueta `storage_degraded` (la detección y las alertas continúan; 0 = desactivado) |
+| `retention.ready_ingest_window_seconds` / `retention.ready_ingest_min_requests` / `retention.ready_ingest_failure_ratio` | 300 / 5 / 0.2 | La ventana de tiempo, el mínimo de solicitudes y el umbral con los que `GET /api/v1/health/ready` mira la tasa de fallos de la ingesta |
+
+Las evidencias de incidentes abiertos, respuestas propuestas o activas y activaciones de Deception no se borran con ningún ajuste.
+
+### Automonitorización (`selfmon.*`)
+
+Los problemas del propio TOKIWA (un sensor callado, el presupuesto del LLM, una cola de triaje) se convierten en alertas internas `system.*` (#79). Una explicación detallada, los límites y la configuración de Prometheus están en «14. Métricas que vigilar y automonitorización» de la [guía de despliegue y operación](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md). Los valores por defecto son estimaciones iniciales (todavía no hay datos de operación real). Tenga en cuenta que solo se notifican las alertas con la severidad mínima del canal de notificación o superior; con el valor por defecto de `notify.default_min_severity` (`high`), las alertas medium solo aparecen en la lista.
+
+| Clave | Por defecto | Descripción |
+|---|---|---|
+| `selfmon.enabled` | true | Interruptor de todo el trabajo de automonitorización (cada `selfmon.check_interval_seconds`, a partir de 3 minutos tras el arranque) |
+| `selfmon.check_interval_seconds` | 60 | Intervalo del trabajo (mínimo 10) |
+| `selfmon.silence_minutes` | 15 | `system.sensor_silent` (medium) si un token `ingest` / `gate` que se ha usado al menos una vez no se usa durante este tiempo. 0 = desactivado |
+| `selfmon.silence_horizon_hours` | 24 | Un token callado durante más tiempo que esto se considera retirado y no se informa (0 = sin límite) |
+| `selfmon.silence_exclude` | ninguno | Tokens cuyo silencio no se informa (una lista de patrones fnmatch de nombre o de IDs) |
+| `selfmon.budget_thresholds` | [0.5, 0.8, 1.0] | Proporciones del costo de las últimas 24 horas respecto a `llm.daily_budget_usd`. Un `system.llm_budget` (50 % info, 80 % medium, 100 % high) cuando se cruza una hacia arriba. Vacío = desactivado |
+| `selfmon.budget_rearm_margin` | 0.05 | Un umbral ya informado no se rearma hasta que la proporción baje de «umbral − este valor» (para que no se dispare repetidamente cuando la proporción oscila) |
+| `selfmon.backlog_alert_count` / `selfmon.backlog_alert_age_minutes` | 100 / 30 | `system.triage_backlog` (medium) cuando las alertas pendientes de evaluar llegan a este número, o la más antigua llega a estos minutos. 0 desactiva esa condición |
+| `selfmon.backlog_rearm_ratio` | 0.5 | No se rearma hasta que ambos bajen de este múltiplo de sus umbrales |
 
 ### Notificaciones (`notify.*`) y copiloto (`copilot.*`)
 
@@ -235,6 +291,11 @@ Consulte [Engaño (Mirage)](Deception-es) e [Inteligencia de vulnerabilidades](T
 | `notify.smtp_password_envs` | `[]` | Nombres de variables de entorno adicionales permitidos como `password_env` del correo (por defecto se permiten `TOKIWA_NOTIFY_SMTP_*` / `TOKIWA_SMTP_PASSWORD*`) |
 | `notify.smtp_allowed_hosts` / `notify.smtp_block_private` | `[]` / false | Restricción de destinos SMTP (rechazar direcciones privadas está desactivado por defecto porque los relés internos son habituales) |
 | `notify.smtp_allow_plaintext_auth` | false | Permitir la autenticación SMTP sin TLS |
+| `notify.outbox_enabled` | true | Conserva en la BD las solicitudes de aprobación que no llegaron y las reenvía (false = solo un aviso en el log, como antes) |
+| `notify.outbox_give_up_hours` | 24 | Tiempo hasta que se abandona el reenvío y la fila se marca como `failed` |
+| `notify.outbox_initial_backoff_seconds` / `notify.outbox_max_backoff_seconds` | 30 / 3600 | Intervalo inicial de reenvío (que después se duplica cada vez, con una variación de ±20 %) y su límite superior |
+| `notify.outbox_retention_days` | 30 | Días hasta que se borran las filas enviadas, abandonadas y canceladas |
+| `notify.proposal_group_seconds` | 60 | Durante estos segundos tras la primera, las solicitudes de aprobación de la misma campaña (o del incidente si no hay) se envían juntas en un solo mensaje (0 = sin agrupar; el valor por defecto es provisional) |
 | `copilot.enabled` | true | Copiloto |
 | `copilot.tier` | `deep` | Nivel (tier) del modelo que se usa |
 | `copilot.max_tool_iterations` | 8 | Número máximo de usos de herramientas por pregunta |
