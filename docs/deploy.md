@@ -525,3 +525,104 @@ Actions はコミット SHA で固定（更新時はタグと SHA を併記）�
 | ログイン後すぐ 401 | `secret.key`/`TOKIWA_SERVER__SECRET_KEY` が変わった。バックアップから戻すか再ログイン |
 | SSE が途切れる/遅れる | リバースプロキシのバッファリング・タイムアウト（§9） |
 | 設定が効かない（既定値のまま） | 起動ログの `config:` WARNING と `tokiwa config show --changed`（§5） |
+
+## 13. サイジングと保持（retention・容量・縮退）
+
+TOKIWA は古いデータを**既定で自動的に削除**します（監査 #80）。ディスク満杯への備え（#171）とトークン単位のレート制限（#231）もここにまとめます。数値は監査での実測で、**環境によって変わります**（`TODO(verify)`: 既定の保持日数は最初の見積もりで、運用で調整する前提です）。
+
+### 13.1 サイジングの目安（実測）
+
+| 項目 | 目安 | 備考 |
+|---|---|---|
+| イベント 1 件（通常） | 約 2.6 KB | 10 万件で約 260 MB |
+| イベント 1 件（IP ローテーション攻撃時） | 約 13 KB | 10 万件で約 1.3 GB。アラート・セッション・キャンペーン情報が増えるため |
+| `llm_calls` 1 行 | 約 10 KB | `request_redacted` / `response_text` を各 10 万文字まで保存。DB サイズの最大要因 |
+| 監査ログ 1 行 | 小さい | 既定では削除しない |
+
+ディスク見積もりは「1 日のイベント数 × 保持日数 × 2.6〜13 KB」に `llm_calls`（1 日の呼び出し数 × 10 KB × 7 日 + 行は 90 日）を足し、WAL・インデックス分に 1.5 倍程度の余裕を見てください（推測。実運用の DB サイズで確認すること）。
+
+### 13.2 保持期間（`retention.*`、`0` = 無期限）
+
+| キー | 既定 | 内容 |
+|---|---|---|
+| `enabled` | `true` | パージ全体のスイッチ |
+| `events_days` | 30 | イベント行。判定は `timestamp` **と** `ingested_at` の両方が古いこと（障害後にセンサーが再送した古いイベントを即削除しない） |
+| `events_body_days` | 0（無効） | この日数より古いイベントの `raw` / リクエストボディ / ヘッダを空にする（行は残す） |
+| `actor_sessions_days` | 30 | アクターセッション |
+| `llm_calls_body_days` | 7 | `llm_calls` の本文（`request_redacted` / `response_text`）を空にする。コスト・トークン数の行は残る |
+| `llm_calls_days` | 90 | `llm_calls` の行そのもの |
+| `alerts_days` | 180 | アラート（最終検知から） |
+| `incidents_days` | 180 | クローズ済みインシデント（最終更新から） |
+| `audit_days` | 0 | **監査ログ。既定で消さない**。設定した場合だけ削除（容量逼迫時の短縮の対象には**ならない**） |
+| `deception_trips_days` | 0 | デセプションのトリップ履歴 |
+| `access_log_days` | 0 | 閲覧ログ |
+| `interval_minutes` | 60 | パージの実行間隔 |
+| `initial_delay_minutes` | 60 | **プロセス起動後、最初のパージまでの待ち時間**（13.4） |
+| `batch_size` / `pause_ms` / `max_run_seconds` | 1000 / 50 / 600 | 1 トランザクションの行数、バッチ間の待ち、1 回の実行の上限時間（超えた分は次回） |
+
+環境変数は `TOKIWA_RETENTION__EVENTS_DAYS=14` の形式（設定ファイルでは `retention:` セクション）。
+
+**絶対に消さないもの**（テストで固定。通常時も容量逼迫時も同じ）:
+
+- 監査ログ（`audit_days` を明示した場合を除く）
+- 開いているインシデント（`open` / `investigating` / `contained`）と、そのアラート・アラートの証拠イベント・セッション
+- 提案中・承認済み・有効（`proposed` / `approved` / `active`）な対処と、それが指すインシデント・アラート（と、その証拠イベント）
+- デセプションのトリップが参照するイベントと、それを証拠に持つ `deception.trip` アラート
+- 上記に紐づく LLM 呼び出し（`related` の alert / incident / action）
+
+保持期間を過ぎた**未確認の通常アラート**は、上のどれにも当たらなければ `alerts_days` で消えます（意図した仕様ですが、確認前に消えてほしくない場合は `alerts_days` を延ばしてください）。インシデントを消すと、残ったアラート・セッションの `incident_id` は外れます（対処履歴 `response_actions` の `incident_id` はそのまま残ります）。
+
+### 13.3 容量（空きが減ったとき）
+
+`retention.pressure_free_percent`（既定 10）を下回ると、パージは短い保持日数に切り替わり、**大きいものから**削ります（`pressure_llm_calls_body_days` 1、`pressure_events_body_days` 1、`pressure_events_days` 7、`pressure_actor_sessions_days` 7、`pressure_llm_calls_days` 30。通常より長くはならない）。守る集合は 13.2 と同じです。空きは 1 ポイントの余裕を持って復帰判定します。
+
+| DB | 空きの測り方 | 注意 |
+|---|---|---|
+| SQLite | DB ファイルのあるボリュームの空き + SQLite 内部の空きページ | 削除してもファイルは縮まず、ボリュームの空きは増えません。内部の空きページは新しい行に再利用されるので「空き」に数えます。OS に返すには `tokiwa retention vacuum`（下記）。**新規に作った DB** は `auto_vacuum=INCREMENTAL` なので、パージ後に少しずつ OS へ返します |
+| PostgreSQL | アプリからはサーバーのディスクが見えない | `retention.max_db_mb`（`pg_database_size` の上限）を設定するか、同じボリュームにマウントしたパスを `retention.disk_path` に指定。**削除しても `pg_database_size` は `VACUUM FULL` / `pg_repack` まで下がらない**（autovacuum は再利用可能にするだけ）ので、上限超過の判定はパージ後も続きます。設定しない場合、容量による切替・縮退は働かず、保持期間（13.2）だけが効きます |
+
+`retention.max_db_mb` は SQLite でも使えます（DB ファイル + WAL のサイズで判定）。
+
+SQLite の領域回収:
+
+```bash
+cd backend
+uv run tokiwa retention vacuum          # 確認だけ（DB サイズと空き）
+uv run tokiwa retention vacuum --yes    # VACUUM を実行（既存 DB を incremental auto_vacuum に変換）
+```
+
+`VACUUM` は DB と同じ大きさの空きが必要で、実行中は書き込みをロックします（ingest は 503 + `Retry-After` を返し、Gate / エージェントはイベントを保持して待ちます）。**ディスクが逼迫しているときには自動では実行しません**（必要な空きが無いため）。可能ならサーバーを止めてから実行してください。
+
+### 13.4 アップデート直後の初回パージ（データが消えます）
+
+保持機能が入るバージョンへ更新すると、**最初のパージで古いデータが大量に消えます**。そのため:
+
+1. 起動後 `retention.initial_delay_minutes`（既定 60 分）はパージしません。この間に、削除予定の件数を WARNING でログに出します（`retention: the first purge will run in ... and would remove: events=..., ...`）。
+2. 事前確認は CLI で: 
+
+```bash
+cd backend
+uv run tokiwa retention run --dry-run     # 何件消えるか（変更なし。--pressure で容量逼迫時の保持も確認）
+uv run tokiwa retention status            # 空き容量・最後の実行結果
+```
+
+3. 長く残したいテーブルは `retention.*_days` を延ばす（0 = 無期限）、全部止めるなら `retention.enabled=false`。
+4. 古い分を取っておきたい場合はアップデート前にバックアップ（§7）。
+
+`tokiwa retention run`（`--dry-run` なし）は待ち時間なしで今すぐ実行します。実行は監査ログに `retention.purge`（actor `retention`）として残ります。
+
+### 13.5 ディスク満杯への備え（#171）
+
+- **縮退モード**（既定で有効）: 空きが `retention.degraded_free_percent`（既定 5）を下回ると、新しいイベントを**生ボディ・ヘッダなしで保存**します（`raw` / `http.request_body` / `http.headers` / `http.header_order` / `llm_app.prompt` を除く）。検知とアラートの保存は続き、検知は保存前の完全なイベントに対して動きます。保存されたイベントにはタグ `storage_degraded` とラベル `ingest.storage=degraded` が付きます。空きが +1 ポイント回復すると元に戻ります。`0` で無効。
+- **ingest の失敗は 503**: DB が書き込めない（ディスク満杯・ロック待ちタイムアウト・接続断）とき、ingest は 500 ではなく **503 + `Retry-After`**（`server.ingest_retry_after_seconds`、既定 30 秒）を返します。Gate は 429 / 503 の `Retry-After`（上限 300 秒）を読んで待ち、無ければ従来の指数バックオフです。以前は一部の失敗が「0 件保存・200」になりえましたが、保存できなかったバッチは必ずエラーとして返ります。
+- **readiness**: `GET /api/v1/health/ready`（ログイン必須）が DB への軽い書き込み・空き容量・直近 5 分の ingest 失敗率を見て `ok` / `degraded` を返します（`?strict=true` なら degraded で 503）。認証なしの `GET /api/v1/health` は**従来どおり常に `{"status":"ok"}`**（情報を漏らさない・再起動ループを避けるため。Docker の HEALTHCHECK にはこちらを使い続ける）。管理者は `GET /api/v1/retention/status[?plan=true]` で設定・容量・最後のパージ・削除予定を見られます。
+
+### 13.6 トークン単位の ingest レート制限（#231、既定 OFF）
+
+| キー | 既定 | 内容 |
+|---|---|---|
+| `server.ingest_events_per_second` | 0（無制限） | トークンごとの events/秒 |
+| `server.ingest_bytes_per_second` | 0（無制限） | トークンごとの bytes/秒（リクエストボディ） |
+| `server.ingest_burst_seconds` | 10 | バケットの大きさ（レート × 秒） |
+
+超えると 429 + `Retry-After`。トークンバケットは「借り入れ式」で、バケットが赤字でなければバッチ全体を受け付けて赤字にし、返済までの時間を `Retry-After` で返します（1 バッチが最大 5,000 件 / 32 MB でバーストより大きくても、永久に拒否されないため）。**既定で OFF** なのは、障害から復帰したエージェント / Gate が溜めたバッファ（最大 5 万件）を一気に送るためで、低すぎる値は復旧を 429 の連続にします。カウンタはワーカープロセスごと（複数ワーカーでは上限が緩く効く）。リクエストの本文は先に読み込まれるので、拒否しても受信コストは掛かります。

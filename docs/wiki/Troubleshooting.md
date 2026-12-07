@@ -165,6 +165,15 @@ docker compose -f lab/compose.yaml down -v && docker compose -f lab/compose.yaml
 外部の PostgreSQL を使っている場合は、データベースを削除して作り直します。再起動後に UI を開くとセットアップ画面になります。
 ブラウザに残った古いログイン情報は、署名鍵が変わるので無効になります（気になる場合はサイトデータを削除）。
 
+**古いデータが消えた / 消えそうで心配**
+保持期間（`retention.*`）を過ぎたデータは既定で自動削除されます。起動後 60 分（`retention.initial_delay_minutes`）は削除せず、削除予定の件数を起動ログに WARNING で出します。事前確認は `tokiwa retention run --dry-run`、止めるなら `retention.enabled=false`、延ばすなら `retention.events_days` など（0 = 無期限）。開いているインシデントなどの証拠と監査ログは消えません。詳しくは [デプロイ・運用ガイド](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) の「13. サイジングと保持」。
+
+**ディスクが満杯に近い / DB が大きい**
+`GET /api/v1/health/ready`（ログイン必須）と `tokiwa retention status` で空きを確認します。空きが 5% を下回ると新しいイベントは生ボディ・ヘッダなしで保存され（タグ `storage_degraded`）、10% を下回るとパージが短い保持に切り替わります。SQLite は削除してもファイルが縮まないので、止められるときに `tokiwa retention vacuum --yes`。PostgreSQL は `retention.max_db_mb` を設定し、`VACUUM FULL` / `pg_repack` で領域を返します。
+
+**Gate / エージェントのログに HTTP 503 や 429（`Retry-After`）が出る**
+503 は DB が書き込めない（ディスク満杯・ロック待ち・接続断）とき、429 は `server.ingest_events_per_second` / `ingest_bytes_per_second` を設定していて超えたときです。送信側はイベントを保持して `Retry-After` の時間（上限 300 秒）待ってから再送します。503 が続くときは上の「ディスクが満杯」を確認してください。
+
 **アップグレード後にエラーが出る**
 v0.1 にはスキーマの自動移行がありません。リリースノートや `HANDOFF.md` でスキーマの変更を確認し、
 必要ならバックアップから戻してください。

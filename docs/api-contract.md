@@ -40,7 +40,7 @@ users / tokens の変更はすべて `audit_log` に記録（パスワード・�
 `rotated_from` を持つ。CLI `tokiwa token list|revoke|rotate` も同じ処理（`tokiwa.auth.api_tokens`）で監査に actor `cli` を残す。
 
 ## 取り込み（`routes/ingest.py` 実装済）
-| POST | /ingest/events | token:ingest | `IngestBatch` → `IngestResult`。トークンに `allowed_datasets` があり範囲外の dataset を含むバッチは **丸ごと 403**（Gate の送信側は 403 を恒久エラーとしてバッチを破棄する） |
+| POST | /ingest/events | token:ingest | `IngestBatch` → `IngestResult`。トークンに `allowed_datasets` があり範囲外の dataset を含むバッチは **丸ごと 403**（Gate の送信側は 403 を恒久エラーとしてバッチを破棄する）。`Retry-After` 付きの **429**（`server.ingest_events_per_second` 等を設定し、トークンが上限超過。#231）と **503**（DB が書き込めない: ディスク満杯・ロック・接続断。#171）は送信側が保持して再送する（既定 OFF の 429 を除き、保存できなかったバッチが 200 になることはない） |
 
 出所の記録（監査 #40）: サーバーは全イベントの `labels` に `ingest.token_id` / `ingest.token`（送ってきたトークンの id / 名前）を
 付ける。クライアントが送った `ingest.*` ラベルは先に捨てる。トークンに `allowed_sensor_ids` があれば `sensor_id` をその中に強制し、
@@ -220,6 +220,8 @@ stream の認証（監査 #100）: EventSource はヘッダを送れないので
 401 で閉じ、UI が新しい券で繋ぎ直す。旧 `?access_token=<JWT>` は互換のため受け付けるが非推奨（WARNING を最大 10 分に 1 回）—
 JWT がリバースプロキシのアクセスログに残るため。`access_token=` と `ticket=` の値は uvicorn のアクセスログでマスクされる。
 | GET | /health | public | 未認証（API トークンを含む）は常に `{"status": "ok"}`・200。有効なユーザー JWT 付きのときだけ `version` と `checks` も返し、`checks` のどれかが `degraded` なら `status` も `"degraded"`（HTTP は 200 のまま。DB 障害時も 200）。`checks.sigma`: `status`（`ok` / `degraded` = ルールディレクトリが無い・有効なルールファイルが 0 件 / `disabled` = 検知器を無効化・ディレクトリ未設定 / `starting` / `unknown`）, `rule_dirs`, `missing_dirs`（件数）, `file_rules_found`, `file_rules_invalid`, `rules_active`, `file_rules_active`、admin のみ `missing_dir_paths`（#177） |
+| GET | /health/ready | user | 受け入れ可否（#171）。`{status: ok|degraded, checks: {database_write, storage, ingest}}`。`database_write` は `settings_kv` への軽い書き込み、`storage` は空き容量（`free_percent`・`pressure`・`degraded`・`slimmed_events`・`degraded_since`）、`ingest` は直近の ingest 失敗率。`?strict=true` なら degraded で 503。認証なしの `/health` は変わらない |
+| GET | /retention/status | admin | 保持の設定・容量・最後のパージ結果。`?plan=true` で削除予定件数（読み取りのみ。`pressure=true|false` で圧迫時の保持を試算） |
 
 未定義の `/api/*` は SPA の index.html ではなく JSON の 404（`{"detail": "Not Found"}`）。`/api/docs`・`/api/openapi.json` は
 `server.expose_docs`（未設定なら `env=prod` で無効・それ以外で有効。#232）で切り替えられる。ReDoc（旧 `/redoc`）は提供しない。

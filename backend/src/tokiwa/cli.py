@@ -15,6 +15,8 @@ Sub-command groups are provided by modules (created by their owners) and attache
     tokiwa data purge|export     subject-level delete / export      (tokiwa.data_cli)
     tokiwa config show           effective settings, secrets masked (tokiwa.config_cli)
     tokiwa db status|upgrade     schema revision / migrations       (tokiwa.db_cli)
+    tokiwa retention run|status|vacuum  retention purge / capacity   (tokiwa.retention.cli)
+    tokiwa backup create|verify|restore  DB + key files backup        (tokiwa.backup_cli)
 """
 
 from __future__ import annotations
@@ -51,6 +53,7 @@ _SUBCOMMANDS = {
     "config": "tokiwa.config_cli",
     "db": "tokiwa.db_cli",
     "backup": "tokiwa.backup_cli",
+    "retention": "tokiwa.retention.cli",
 }
 for _name, _mod in _SUBCOMMANDS.items():
     try:

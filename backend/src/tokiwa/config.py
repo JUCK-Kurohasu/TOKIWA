@@ -63,6 +63,18 @@ class ServerSettings(BaseModel):
     # CSP / X-Frame-Options / nosniff / Referrer-Policy on every response (tokiwa.api.middleware). Turn off only
     # if a reverse proxy sets its own policy or a customised UI needs a different CSP.
     security_headers: bool = True
+    # Per-token ingest rate limit (#231), a token bucket per API token and per worker process. 0 = off (the default:
+    # an agent or Gate that comes back after an outage sends its whole buffer, up to 50,000 events, at once, and a
+    # limit that is too low turns that recovery into a long 429 loop). A batch is admitted while the bucket is not
+    # in debt and may take it below zero, so a batch larger than the burst still passes eventually (the Retry-After
+    # then covers the debt) instead of being refused for ever. ``ingest_burst_seconds`` = bucket size in seconds
+    # of the rate.
+    ingest_events_per_second: float = Field(default=0.0, ge=0)
+    ingest_bytes_per_second: int = Field(default=0, ge=0)
+    ingest_burst_seconds: float = Field(default=10.0, gt=0, le=3600)
+    # Retry-After (seconds) sent with the 503 that ingest answers when the database cannot take the batch (#171):
+    # the shippers keep the events and wait this long (Gate: tokiwa.gate.shipper, capped at 300 s).
+    ingest_retry_after_seconds: int = Field(default=30, ge=1, le=3600)
 
     @field_validator("secret_key", mode="before")
     @classmethod
@@ -802,6 +814,67 @@ class CopilotSettings(BaseModel):
     messages_per_minute: int = 6
 
 
+class RetentionSettings(BaseModel):
+    """Data retention, capacity guard and degraded storage (audit #80, #171; owned by tokiwa.retention).
+
+    Days: 0 = keep for ever. The periodic purge never deletes the audit log unless ``audit_days`` is set, and never
+    deletes what an open incident, a pending / active response action or a deception trip relies on
+    (tokiwa.retention.protect). TODO(verify): the defaults below are first guesses from the audit's size
+    measurements (docs/deploy.md section 13), not tuned values.
+    """
+
+    enabled: bool = True
+    # Purge job cadence, and how long after the *process start* the first purge waits. After an update that
+    # introduces retention the first run can delete a lot: the delay leaves time to read the startup log line (it
+    # lists what would go) and to run `tokiwa retention run --dry-run`. 0 = no delay.
+    interval_minutes: float = Field(default=60.0, ge=1.0)
+    initial_delay_minutes: float = Field(default=60.0, ge=0.0)
+    # Rows per transaction, the pause between transactions (lets ingest take the SQLite write lock) and the time
+    # one run may use (what is left goes to the next run).
+    batch_size: int = Field(default=1000, ge=50, le=10_000)
+    pause_ms: int = Field(default=50, ge=0, le=5000)
+    max_run_seconds: float = Field(default=600.0, ge=5.0)
+    # --- normal retention (days) ---
+    events_days: int = Field(default=30, ge=0)
+    # Blank ``raw`` and ``http.request_body`` / headers of events older than this (the event row stays). 0 = off.
+    events_body_days: int = Field(default=0, ge=0)
+    actor_sessions_days: int = Field(default=30, ge=0)
+    # llm_calls: the prompt / response text is by far the biggest part of the database (~10 KB per row), the cost
+    # and usage columns are small and feed the budget view.
+    llm_calls_body_days: int = Field(default=7, ge=0)
+    llm_calls_days: int = Field(default=90, ge=0)
+    alerts_days: int = Field(default=180, ge=0)
+    incidents_days: int = Field(default=180, ge=0)
+    # Never deleted by default. If you set them: the audit log is the record of who did what.
+    audit_days: int = Field(default=0, ge=0)
+    deception_trips_days: int = Field(default=0, ge=0)
+    access_log_days: int = Field(default=0, ge=0)
+    # --- capacity (#80 C) ---
+    # Below this free-space percentage of the volume that holds the database, the purge uses the ``pressure_*``
+    # retention instead (bodies first). SQLite: the volume of the database file (+ pages SQLite itself has free).
+    # PostgreSQL: the app cannot see the server's disk, so set ``max_db_mb`` (pg_database_size) or point
+    # ``disk_path`` at a mounted path that shares the data volume.
+    pressure_free_percent: float = Field(default=10.0, ge=0.0, le=100.0)
+    pressure_events_days: int = Field(default=7, ge=0)
+    pressure_events_body_days: int = Field(default=1, ge=0)
+    pressure_actor_sessions_days: int = Field(default=7, ge=0)
+    pressure_llm_calls_body_days: int = Field(default=1, ge=0)
+    pressure_llm_calls_days: int = Field(default=30, ge=0)
+    # Upper limit for the database size in MiB (0 = off). Pressure when the size exceeds 100 - pressure_free_percent
+    # of it, degraded storage when it exceeds 100 - degraded_free_percent.
+    max_db_mb: int = Field(default=0, ge=0)
+    # Volume to measure instead of the database file's directory (needed for PostgreSQL).
+    disk_path: Path | None = None
+    # --- degraded storage (#171 b) ---
+    # Below this free percentage new events are stored without their large fields (raw record, request body,
+    # headers, LLM-app prompt) and tagged ``storage_degraded``; detection and alerts are unaffected. 0 = never.
+    degraded_free_percent: float = Field(default=5.0, ge=0.0, le=100.0)
+    # --- readiness (#171 a): GET /api/v1/health/ready ---
+    ready_ingest_window_seconds: float = Field(default=300.0, ge=10.0)
+    ready_ingest_min_requests: int = Field(default=5, ge=1)
+    ready_ingest_failure_ratio: float = Field(default=0.2, gt=0.0, le=1.0)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="TOKIWA_",
@@ -824,6 +897,7 @@ class Settings(BaseSettings):
     agent: AgentSettings = Field(default_factory=AgentSettings)
     notify: NotifySettings = Field(default_factory=NotifySettings)
     copilot: CopilotSettings = Field(default_factory=CopilotSettings)
+    retention: RetentionSettings = Field(default_factory=RetentionSettings)
 
     def api_docs_exposed(self) -> bool:
         """``server.expose_docs`` when set, otherwise off in production and on elsewhere (audit #232)."""

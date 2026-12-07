@@ -17,6 +17,10 @@ and dataset and frame an innocent address as an attacker (audit #40). This route
    ahead of the server clock gets the ingest time instead, the tag ``clock_skew`` and its original timestamp in
    ``ingest.original_timestamp`` (rate-limited audit entry ``ingest.clock_skew`` per token). Past-dated events
    (late delivery, re-sent backlog) are not changed.
+5. **can say "not now"**: ``server.ingest_events_per_second`` / ``ingest_bytes_per_second`` (default off) refuse a
+   token that exceeds its rate with 429 + ``Retry-After`` (#231), and a database that cannot take the write
+   (full disk, lock timeout, lost connection) is answered with 503 + ``Retry-After`` instead of a 500 (#171). The
+   shippers keep the events and wait.
 """
 
 from __future__ import annotations
@@ -26,13 +30,14 @@ import time
 from datetime import datetime
 from fnmatch import fnmatchcase
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, status
 
 from tokiwa.api.deps import IngestToken
 from tokiwa.audit import record_audit
 from tokiwa.config import get_settings
 from tokiwa.pipeline.service import process_events
 from tokiwa.respond import token_monitor
+from tokiwa.retention import ingest_guard
 from tokiwa.schemas.events import Event, EventKind, IngestBatch, IngestResult
 from tokiwa.schemas.system import ApiToken, ApiTokenScope
 from tokiwa.util import ensure_utc, utcnow
@@ -52,6 +57,8 @@ LABEL_ORIGINAL_TS = "ingest.original_timestamp"
 CLOCK_SKEW_TAG = "clock_skew"
 CLOCK_SKEW_AUDIT_INTERVAL_S = 600.0
 _last_skew_audit: dict[str, float] = {}  # token id -> monotonic time of the last audit entry
+_last_limit_log: dict[str, float] = {}  # token id -> monotonic time of the last "rate limited" log line
+RATE_LIMIT_LOG_INTERVAL_S = 60.0
 
 
 def dataset_allowed(dataset: str, patterns: list[str]) -> bool:
@@ -147,9 +154,36 @@ async def _report_clock_skew(token: ApiToken, clamped: list[tuple[Event, float]]
         log.exception("failed to record the clock-skew audit entry")
 
 
+def _check_rate_limit(token: ApiToken, events: int, nbytes: int) -> None:
+    server = get_settings().server
+    wait = ingest_guard.limiter.check(token.id, events=events, nbytes=nbytes, cfg=server)
+    if wait is None:
+        return
+    now = time.monotonic()
+    if now - _last_limit_log.get(token.id, -RATE_LIMIT_LOG_INTERVAL_S) >= RATE_LIMIT_LOG_INTERVAL_S:
+        _last_limit_log[token.id] = now
+        log.warning(
+            "ingest: token %s is over its rate limit (%s events/s, %s bytes/s); asked to retry in %ds",
+            token.name,
+            server.ingest_events_per_second or "unlimited",
+            server.ingest_bytes_per_second or "unlimited",
+            wait,
+        )
+    raise HTTPException(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        "ingest rate limit exceeded for this token; keep the events and retry after the given time",
+        headers={"Retry-After": str(wait)},
+    )
+
+
 @router.post("/events", response_model=IngestResult)
-async def ingest_events(batch: IngestBatch, token: IngestToken) -> IngestResult:
+async def ingest_events(batch: IngestBatch, token: IngestToken, request: Request) -> IngestResult:
     check_binding(batch.events, token)
+    server = get_settings().server
+    if server.ingest_events_per_second > 0 or server.ingest_bytes_per_second > 0:
+        _check_rate_limit(
+            token, len(batch.events), len(await request.body())
+        )  # body: cached by FastAPI's parsing
     now = utcnow()
     max_skew = get_settings().detection.max_future_skew_seconds
     clamped: list[tuple[Event, float]] = []
@@ -168,4 +202,24 @@ async def ingest_events(batch: IngestBatch, token: IngestToken) -> IngestResult:
         datasets={e.dataset for e in batch.events},
         sensor_ids={e.sensor_id for e in batch.events},
     )
-    return await process_events(batch.events)
+    try:
+        result = await process_events(batch.events)
+    except Exception as exc:
+        if not ingest_guard.is_storage_error(exc):
+            raise
+        ingest_guard.record(False)
+        retry_after = server.ingest_retry_after_seconds
+        log.error(
+            "ingest: storage unavailable (%s); answering 503, Retry-After %ds (token %s, %d events)",
+            type(exc).__name__,
+            retry_after,
+            token.name,
+            len(batch.events),
+        )
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "storage temporarily unavailable; keep the events and retry later",
+            headers={"Retry-After": str(retry_after)},
+        ) from None
+    ingest_guard.record(True)
+    return result
