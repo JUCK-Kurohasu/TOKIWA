@@ -241,6 +241,24 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   `HTTP::SQL_Injection_Attacker`）にだけ付けます。`Software::`・`CaptureLoss::`・`SSL::Invalid_Server_Cert`・`Weird::`・
   未知の notice は、`src` が自組織のホストやクライアントのことがあるので **どちらも付けません**（`attacker_ip` が無い＝対処の対象が無い）。
 
+## センサーの時計のずれ
+
+サーバーは受信のたびに、センサー・データセットごとに「イベント時刻 − 受信時刻」を測り、直近 `detection.sensor_clock_window_seconds`（既定 600 秒）の
+最大値をずれの推定値にします。`GET /api/v1/sensors/status`（ログイン必須。UI は後続）でセンサーごとの値・状態・いつから超えているか・
+受信時に時刻を置き換えた件数を返します。
+
+- **正の値**（進み）は、時計がその値**以上**進んでいる確実な下限です（時計のずれから配送の遅れを引いた値）。
+  `detection.max_future_skew_seconds`（既定 120 秒）を超えた時刻は受信時刻に置き換えられ、タグ `clock_skew` が付きます。
+- **負の値**（遅れ）は、時計が遅れているか、配送が遅れているかのどちらかで、サーバーからは区別できません（エージェント停止後の遅れの取り戻し、
+  ログを先頭から読んだ場合、Zeek の `conn` / Suricata の `flow` のように接続の開始時刻が付く記録も同じに見えます）。窓内で最も新しいイベントの遅れを使うので、
+  新しいイベントが 1 件届けばこの値は小さくなります。
+- 推定値は**メモリ内の値で、ワーカーごと、再起動で空**です（`observing_since` 以降のみ）。`sensor_id` は、トークンを縛っていなければ送る側が決めるため、追跡する数には上限があります。
+- データセットごとに追うので、設定を誤った 1 つのログ（例: オフセットの無い JST のログを UTC と読んでいる）が、ほかのデータセットで
+  打ち消されずに見えます。ずれがちょうど整数時間のときは、時計の狂いより **タイムゾーン設定**（`agent.log_timezone`）を疑ってください。
+- ずれが `max_future_skew_seconds` を `detection.sensor_clock_alert_after_seconds`（既定 300 秒）超え続けると、検知 `sensor.clock_skew` が
+  出ます（進み = 中・確度 0.8、遅れ = 低・確度 0.3。`sensor_clock_alert_behind: false` で遅れ方向は止められます）。送信元 IP は付けないので、
+  対処は提案されません。設定は[設定リファレンス](Configuration)の `detection` を参照してください。
+
 ## 取り込み API（直接送信・LLM アプリ連携）
 
 独自のシステムからイベントを送るときは、取り込み API を直接呼びます。たとえば社内の LLM アプリで、

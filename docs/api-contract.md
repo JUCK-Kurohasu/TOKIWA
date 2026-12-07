@@ -80,6 +80,9 @@ open_incidents = resolved / false_positive 以外、ai_sessions_24h = classifica
 ai_alerts = category=ai_agent または ai_score ≥ 同閾値、llm_cost_today_usd = ゲートウェイの予算判定と同じ直近 24h 合計、
 top_* の count = アラートの重複排除カウント合計。テーブルが空でも 0 を返す。応答は 5 秒メモリキャッシュ。
 
+## センサー状態（`routes/sensor_status.py`）
+| GET | /sensors/status | user | → `SensorStatusResponse` = `{generated_at, observing_since, threshold_seconds, window_seconds, alert_after_seconds, sensors: SensorStatus[]}`。`SensorStatus` = `{sensor_id, last_seen, clock_state: ok\|ahead\|behind\|unknown, clock_offset_seconds, clock_alerting, datasets: [{dataset, offset_seconds, state, since, alerting, events, clamped_events, last_clamped_at, last_clamped_lead_seconds}]}`。offset はデータセットごとの窓内の最大の（イベント時刻 − 受信時刻）で、正は時計が**少なくともその分進んでいる**（確実）、負は時計の遅れ**または**配送の遅れ（区別不能）。ずれているセンサーが先頭。状態はメモリ内・ワーカーごとで `observing_since` 以降のみ（#218） |
+
 ## ホスト・資産（`routes/hosts.py`, `routes/assets.py`）
 | GET | /hosts | user | → `HostSummary[]` = `[{host, ports_open, last_seen, deviations}]`（deviations = どのベースラインにも許可されない open listener 数） |
 | GET | /hosts/ports | user | `?host&open` → `HostPort[]`（{id,host,protocol,bind_ip,port,pid,process_name,first_seen,last_seen,open,allowed}。closed も含む） |

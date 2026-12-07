@@ -358,6 +358,18 @@ class DetectionSettings(BaseModel):
     # ingest time (tag ``clock_skew``, original kept in label ``ingest.original_timestamp``), and the session
     # tracker never lets event time move its clock further ahead of the wall clock (audit #19).
     max_future_skew_seconds: float = Field(default=120.0, ge=0)
+    # Per-sensor clock offset (issue #218; enricher ``sensor_clock``, ``GET /api/v1/sensors/status``, detector
+    # ``sensor.clock_skew``). Per sensor and dataset the server keeps the largest ``event time - receive time`` seen in
+    # the last ``sensor_clock_window_seconds`` (in memory, per worker, empty after a restart). A positive value is a
+    # clock running ahead by at least that much (certain); a negative one is a clock running behind *or* delivery
+    # delayed by at least that much (the two cannot be told apart from the server side: after an outage, a backlog
+    # replay or a Zeek/Suricata record stamped with the connection start looks the same). The alert opens when the
+    # estimate has stayed beyond ``max_future_skew_seconds`` for ``sensor_clock_alert_after_seconds`` (server clock);
+    # the "behind" direction is a separate, low-severity alert and can be switched off. No source IP is attached.
+    sensor_clock_window_seconds: float = Field(default=600.0, ge=30.0, le=86_400.0)
+    sensor_clock_alert_enabled: bool = True
+    sensor_clock_alert_after_seconds: float = Field(default=300.0, ge=0.0, le=86_400.0)
+    sensor_clock_alert_behind: bool = True
     # Per-token ingest monitor (audit #40 (4)): a stolen or misused ingest token shows up as a token suddenly sending
     # far more than usual, or a dataset / sensor id it never sent before. In-memory (per worker, reset on restart);
     # a token is judged only after warmup windows. Alerts carry no source IP (nothing is proposed from them).
