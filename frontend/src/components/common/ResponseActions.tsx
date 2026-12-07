@@ -41,6 +41,7 @@ import { dateTimeTitle, formatDateTime, timeAgo } from "@/lib/format";
 import { useLabel, useLocal } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/stores/auth";
+import { ActionCautionBadges, ActionInsightDetails, ActionInsightPanel } from "./ActionInsight";
 import { GateReflection } from "./GateStatus";
 import { Notice } from "./OpsKit";
 import {
@@ -295,6 +296,7 @@ export function ActionCard({ action, showLinks = true }: { action: ResponseActio
             <ProposerBadge proposer={action.proposed_by} />
             {action.approved_by === "policy" && <Badge tone="warn">{L.autoApproved}</Badge>}
             <SelfApprovedBadge action={action} />
+            <ActionCautionBadges action={action} />
             {held && (
               <Badge tone="neutral">
                 <BellOff className="h-3 w-3" aria-hidden />
@@ -337,6 +339,11 @@ export function ActionCard({ action, showLinks = true }: { action: ResponseActio
 
       {action.reason && (
         <p className="mt-2 whitespace-pre-wrap break-words text-sm text-fg/90">{action.reason}</p>
+      )}
+      {isPending ? (
+        <ActionInsightPanel action={action} className="mt-2" />
+      ) : (
+        <ActionInsightDetails action={action} />
       )}
       {action.notes && action.notes.length > 0 && (
         <details className="mt-1 text-xs">
@@ -571,6 +578,7 @@ function ApproveDialog({
             {L.notReversible}
           </Notice>
         )}
+        {!done && <ActionInsightPanel action={action} />}
         {!done && <ActionProvenance action={action} />}
         {m.error && <ErrorState error={m.error} />}
         {done &&
