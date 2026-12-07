@@ -50,6 +50,7 @@ _SUBCOMMANDS = {
     "data": "tokiwa.data_cli",
     "config": "tokiwa.config_cli",
     "db": "tokiwa.db_cli",
+    "backup": "tokiwa.backup_cli",
 }
 for _name, _mod in _SUBCOMMANDS.items():
     try:
