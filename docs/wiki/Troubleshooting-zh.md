@@ -67,6 +67,15 @@ curl -s http://localhost:8788/api/v1/auth/status
 **出现告警 “Ingest token '…' started sending …”（`sensor.token_anomaly`）**
 某个摄取令牌发送了异常的量、从未发送过的 dataset 或新的传感器 ID。被盗的令牌可以写入任意源 IP 的事件（导致无辜地址被封禁），请检查持有该令牌的传感器，若无法解释请用 `tokiwa token rotate` 更换。代理重启后补发积压数据也会被视为“量的激增”。用 `--sensor-id` / `--dataset` / `--allowed-cidr` 约束令牌后，这类事件根本不会被接受。
 
+**出现告警 “… has not been heard from for N min”（`system.sensor_silent`）**
+一个曾经被使用过的 `ingest` / `gate` 令牌，已超过 `selfmon.silence_minutes`（默认 15 分钟）没有被使用。原因可能是持有该令牌的代理或 Gate 已停止、到服务器的路径中断，或者换成了别的令牌。令牌名称在告警正文中，最后的连接来源在 `details.last_used_ip`（以及 `tokiwa token list` 的 `LAST_IP`）。如果是有意停止的传感器，请吊销该令牌或加入 `selfmon.silence_exclude`。典型的误报：服务器长时间停止之后（启动后 3 分钟内不检查）、一个令牌被多个传感器共用（只要有一台在运行就算“存活”，反而漏掉其他的）、旧版代理无法发送心跳（没有升级到支持的 TOKIWA；在只有日志的安静站点上看起来像是沉默）。
+
+**出现告警 “LLM budget at …”（`system.llm_budget`）或 “Triage backlog …”（`system.triage_backlog`）**
+最近 24 小时的费用已超过 `llm.daily_budget_usd` 的 50 / 80 / 100 %（达到 100 % 时 LLM 调用会被拒绝，分诊（研判）改为基于规则的判断；检测不会停止），或者等待判定的告警正在积压。请查看 LLM 页面的费用、`triage.min_severity_for_llm` 以及告警是否激增。`system.llm_audit_gap` 表示调用的审计行没能写入 DB（预算数字比实际偏低），请查看 `/api/v1/health/ready` 和 DB 的剩余空间。能送达通知的只有达到通知渠道最低严重级别（默认 `high`）以上的告警。阈值等见 `selfmon.*`（[配置参考](Configuration-zh)）。
+
+**Prometheus 访问 `/api/v1/metrics` 返回 401 / 403**
+需要管理员创建的 **`metrics` 范围（scope）的令牌**（`tokiwa token create prometheus --scope metrics`，或 UI 的 **设置 → API 令牌**）。登录用的 JWT 以及 `ingest` / `read` 范围的令牌都无法读取（401 / 403）。`metrics_path` 为 `/api/v1/metrics`，令牌通过 `Authorization: Bearer` 传递。
+
 **所有访问看起来都来自同一个 IP（负载均衡器的 IP）**
 如果 Gate 位于负载均衡器之后，请设置 `--trust-forwarded-for`（`TOKIWA_GATE__TRUST_FORWARDED_FOR=true`）。 请将 LB 的地址列入 `gate.trusted_proxies`（`TOKIWA_GATE__TRUSTED_PROXIES='["10.0.0.0/8"]'`）。否则直接访问 Gate 的客户端也能冒充来源 IP。
 **仅在可信的负载均衡器之后** 使用。在其他环境中，来源 IP 会被伪造。
@@ -87,6 +96,9 @@ Gate v0.1 不支持 WebSocket（返回 501）。请让 WebSocket 的路径不经
 
 **检测到了却没有处置提案**
 当所有证据事件都是低信任（`ingest.trust=low`：来自无 gate scope 令牌的 `gate.*` / `deception.*`）时，不会创建规则、LLM 或策略的提案（审计 #40：普通摄取令牌也能写入任意源 IP）。审计日志会记录 `response.propose_dropped_low_trust`。请给 Gate 使用 `--scope ingest --scope gate` 的令牌。人员仍可手动提案，但不会被自动批准。
+
+**审批请求的通知没有送达 Slack 等**
+即使渠道返回 429、超时或 5xx，审批请求也会保存在发送队列中并重发（最长 `notify.outbox_give_up_hours` = 24 小时）。管理员可以通过 API `GET /api/v1/notify/outbox` 查看重发中（`pending`）和已放弃（`failed`）的通知，以及渠道和最后的错误。如果 `failed` 项的 `last_error` 是 `HTTP 404` / `HTTP 401`，请修正渠道的 URL 或令牌（重发也无法解决）。`destination refused` 表示触发了发送目标的限制（`notify.allowed_hosts` / `notify.block_private_destinations`）。即使通知没有送达，待批准的提议也会显示在界面的“Response”（处置）页面中。同一活动（campaign）的审批请求会在 `notify.proposal_group_seconds` 内合并为一封。
 
 **待批准的处置太多**
 相同类型、相同对象的提议会合并为 1 个，但会按来源分别创建。请提高交给 LLM 的最低严重级别
@@ -149,6 +161,15 @@ docker compose -f lab/compose.yaml down -v && docker compose -f lab/compose.yaml
 
 使用外部 PostgreSQL 时，请删除并重新创建数据库。重启后打开 UI 会进入初始设置界面。
 浏览器中残留的旧登录信息会因为签名密钥变化而失效（如有需要可清除站点数据）。
+
+**旧数据消失了 / 担心旧数据会被删除**
+超过保留期限（`retention.*`）的数据默认会被自动删除。启动后 60 分钟内（`retention.initial_delay_minutes`）不会删除，并把计划删除的条数以 WARNING 级别写入启动日志。事先确认请用 `tokiwa retention run --dry-run`；要停止请设置 `retention.enabled=false`；要延长保留请调大 `retention.events_days` 等（0 = 不限期）。未关闭的事件（incident）等的证据以及审计日志不会被删除。详见 [部署与运维指南](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) 的“13. 容量规划与保留”。
+
+**磁盘快满了 / DB 很大**
+用 `GET /api/v1/health/ready`（需要登录）和 `tokiwa retention status` 确认剩余空间。剩余空间低于 5 % 时，新事件将不带原始 body 和 header 保存（标签 `storage_degraded`），低于 10 % 时清理会切换为较短的保留期。SQLite 即使删除数据文件也不会缩小，所以在可以停止服务时运行 `tokiwa retention vacuum --yes`。PostgreSQL 请设置 `retention.max_db_mb`，并用 `VACUUM FULL` / `pg_repack` 归还空间。
+
+**Gate / 代理的日志中出现 HTTP 503 或 429（`Retry-After`）**
+503 出现在 DB 无法写入（磁盘已满、等待锁、连接中断）时，429 出现在设置了 `server.ingest_events_per_second` / `ingest_bytes_per_second` 并超出时。发送方会保留事件，等待 `Retry-After` 指定的时间（上限 300 秒）后重发。503 持续出现时，请查看上面的“磁盘快满了”。
 
 **升级后出现错误**
 v0.1 没有 Schema 的自动迁移。请通过发布说明或 `HANDOFF.md` 检查 Schema 的变更，

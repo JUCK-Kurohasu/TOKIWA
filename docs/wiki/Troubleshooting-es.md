@@ -67,6 +67,15 @@ El token tiene una restricción de origen (`--allowed-cidr`) y la dirección de 
 **Alerta "Ingest token '…' started sending …" (`sensor.token_anomaly`)**
 Un token de ingesta envió un volumen inusual, un dataset que nunca había enviado o un ID de sensor nuevo. Un token robado puede escribir eventos con cualquier IP de origen (y hacer bloquear una dirección inocente): revise el sensor que lo tiene y rótelo con `tokiwa token rotate` si no hay explicación. Un agente que envía lo acumulado justo tras reiniciarse también cuenta como "pico de volumen". Restringir el token con `--sensor-id` / `--dataset` / `--allowed-cidr` impide que esos eventos se acepten.
 
+**Alerta «… has not been heard from for N min» (`system.sensor_silent`)**
+Un token `ingest` / `gate` que se había usado antes lleva más de `selfmon.silence_minutes` (15 minutos por defecto) sin usarse. O bien se ha detenido el agente o el Gate que tiene ese token, o se ha cortado la ruta hacia el servidor, o se ha cambiado por otro token. El nombre del token está en el texto de la alerta, y la última dirección de origen en `details.last_used_ip` (y en `LAST_IP` de `tokiwa token list`). Si detuvo el sensor a propósito, revoque el token o póngalo en `selfmon.silence_exclude`. Falsas alarmas típicas: justo después de que el servidor estuviera caído mucho tiempo (no se comprueba nada hasta 3 minutos después del arranque), un token compartido por varios sensores (cuenta como «vivo» mientras funcione uno solo, así que la comprobación pasa por alto a los demás) y un agente antiguo que no puede enviar latidos (no actualizado a un TOKIWA que sí puede; en un sitio tranquilo con solo logs parece silencioso).
+
+**Alerta «LLM budget at …» (`system.llm_budget`) o «Triage backlog …» (`system.triage_backlog`)**
+El costo de las últimas 24 horas ha superado el 50 / 80 / 100 % de `llm.daily_budget_usd` (al 100 % se rechazan las llamadas al LLM y el triaje pasa a decisiones basadas en reglas; la detección no se detiene), o se acumulan alertas pendientes de evaluar. Compruebe el costo en la pantalla de LLM, `triage.min_severity_for_llm` y cualquier aumento brusco de alertas. `system.llm_audit_gap` indica que las filas de auditoría de las llamadas no se pudieron escribir en la BD (así que la cifra del presupuesto es menor que la real); revise `/api/v1/health/ready` y el espacio libre de la BD. A las notificaciones solo llegan las alertas con la severidad mínima del canal de notificación o superior (por defecto `high`). Los umbrales y demás están en `selfmon.*` ([Referencia de configuración](Configuration-es)).
+
+**Prometheus recibe 401 / 403 en `/api/v1/metrics`**
+Hace falta un **token con el scope `metrics`** creado por un administrador (`tokiwa token create prometheus --scope metrics`, o **Ajustes → Tokens de API** en la UI). Un JWT de inicio de sesión o un token con scope `ingest` / `read` no puede leerlo (401 / 403). `metrics_path` es `/api/v1/metrics`, y el token se pasa como `Authorization: Bearer`.
+
 **Todos los accesos parecen venir de la misma IP (la del balanceador de carga)**
 Si Gate está detrás de un balanceador de carga, configure `--trust-forwarded-for` (`TOKIWA_GATE__TRUST_FORWARDED_FOR=true`). Enumere las direcciones del LB en `gate.trusted_proxies` (`TOKIWA_GATE__TRUSTED_PROXIES='["10.0.0.0/8"]'`). Si no, un cliente que llegue directamente a Gate también puede declarar una IP de origen.
 Úselo **solo detrás de un balanceador de carga de confianza**. En otros entornos, permitiría suplantar la IP de origen.
@@ -87,6 +96,9 @@ Busque en el registro de arranque un ERROR `sigma rule dir ... not found` o `sig
 
 **Algo se detecta pero no se propone ninguna respuesta**
 Cuando todos los eventos de evidencia son de baja confianza (`ingest.trust=low`: `gate.*` / `deception.*` desde un token sin el ámbito gate), no se crean propuestas de reglas, LLM ni políticas (auditoría #40: un token de ingesta normal puede escribir cualquier IP de origen). El registro de auditoría guarda `response.propose_dropped_low_trust`. Dé al Gate un token con `--scope ingest --scope gate`. Una persona puede proponer la acción, pero nunca se aprueba automáticamente.
+
+**Las notificaciones de solicitud de aprobación no llegan a Slack u otro servicio**
+Aunque el canal devuelva 429, un timeout o 5xx, las solicitudes de aprobación se conservan en la cola de salida y se reenvían (hasta `notify.outbox_give_up_hours` = 24 horas). Un administrador puede consultar con la API `GET /api/v1/notify/outbox` las notificaciones en reenvío (`pending`) y las abandonadas (`failed`), con su canal y su último error. Si el `last_error` de una `failed` es `HTTP 404` / `HTTP 401`, corrija la URL o el token del canal (reenviar no lo arregla). `destination refused` significa que se topó con las restricciones de destino (`notify.allowed_hosts` / `notify.block_private_destinations`). Las propuestas pendientes de aprobación aparecen en la página «Response» (Respuesta) de la UI aunque la notificación no llegue. Las solicitudes de aprobación de la misma campaña se combinan en un solo mensaje durante `notify.proposal_group_seconds`.
 
 **Hay demasiadas acciones de respuesta pendientes de aprobación**
 Las propuestas del mismo tipo y para el mismo objetivo se agrupan en una sola, pero se crea una por cada origen. Suba la severidad mínima que se envía al LLM
@@ -149,6 +161,15 @@ docker compose -f lab/compose.yaml down -v && docker compose -f lab/compose.yaml
 
 Con un PostgreSQL externo, elimine y vuelva a crear la base de datos. Tras reiniciar, la interfaz abre la pantalla de configuración inicial.
 Los datos de inicio de sesión antiguos que queden en el navegador dejan de ser válidos porque cambia la clave de firma (borre los datos del sitio si lo prefiere).
+
+**Han desaparecido datos antiguos / me preocupa que vayan a desaparecer**
+Los datos que superan su período de retención (`retention.*`) se borran automáticamente por defecto. Durante 60 minutos tras el arranque (`retention.initial_delay_minutes`) no se borra nada, y el número de filas previstas para borrar se escribe en el log de arranque como WARNING. Para comprobarlo antes, use `tokiwa retention run --dry-run`; para detenerlo, `retention.enabled=false`; para conservar más tiempo, aumente `retention.events_days` y similares (0 = sin límite). No se borran las evidencias como las de los incidentes abiertos ni el registro de auditoría. Para más detalles, vea «13. Dimensionamiento y retención» en la [guía de despliegue y operación](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md).
+
+**El disco está casi lleno / la BD es grande**
+Compruebe el espacio libre con `GET /api/v1/health/ready` (requiere inicio de sesión) y `tokiwa retention status`. Cuando el espacio libre baja del 5 %, los eventos nuevos se guardan sin el cuerpo en bruto ni las cabeceras (etiqueta `storage_degraded`), y por debajo del 10 % la purga pasa a la retención más corta. SQLite no reduce su archivo al borrar, así que ejecute `tokiwa retention vacuum --yes` cuando pueda detenerlo. Con PostgreSQL, configure `retention.max_db_mb` y devuelva el espacio con `VACUUM FULL` / `pg_repack`.
+
+**El log de Gate / del agente muestra HTTP 503 o 429 (`Retry-After`)**
+El 503 aparece cuando no se puede escribir en la BD (disco lleno, espera de un bloqueo, conexión caída), y el 429 cuando se ha configurado `server.ingest_events_per_second` / `ingest_bytes_per_second` y se ha superado. El emisor conserva los eventos, espera el tiempo de `Retry-After` (hasta 300 segundos) y reenvía. Si el 503 continúa, revise «El disco está casi lleno» más arriba.
 
 **Aparecen errores después de actualizar**
 v0.1 no tiene migración automática del esquema. Revise los cambios de esquema en las notas de la versión o en `HANDOFF.md` y,

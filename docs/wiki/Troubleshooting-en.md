@@ -67,6 +67,15 @@ The token has a source restriction (`--allowed-cidr`) and the request's client a
 **Alert "Ingest token '…' started sending …" (`sensor.token_anomaly`)**
 An ingest token sent an unusual volume, a dataset it never sent before or a new sensor id. A stolen token can write events with any source IP (and get an innocent address blocked), so check the sensor that holds it and rotate it with `tokiwa token rotate` if you cannot explain it. An agent sending its backlog right after a restart also counts as a "volume spike". Binding the token with `--sensor-id` / `--dataset` / `--allowed-cidr` stops such events from being accepted at all.
 
+**Alert "… has not been heard from for N min" (`system.sensor_silent`)**
+An `ingest` / `gate` token that has been used before has not been used for longer than `selfmon.silence_minutes` (default 15 minutes). Either the agent or Gate holding that token has stopped, the path to the server is cut, or it was replaced by another token. The token name is in the alert text, and the last source address is in `details.last_used_ip` (and `LAST_IP` of `tokiwa token list`). If you stopped the sensor on purpose, revoke the token or put it in `selfmon.silence_exclude`. Typical false alarms: right after the server was down for a long time (nothing is checked until 3 minutes after startup), a token shared by several sensors (it counts as "alive" while even one runs, so the check misses the others), and an old agent that cannot send heartbeats (not upgraded to a TOKIWA that can; on a quiet site with only logs it looks silent).
+
+**Alert "LLM budget at …" (`system.llm_budget`) or "Triage backlog …" (`system.triage_backlog`)**
+The cost over the last 24 hours has passed 50 / 80 / 100 % of `llm.daily_budget_usd` (at 100 % LLM calls are refused and triage falls back to rule-based decisions; detection does not stop), or alerts waiting to be judged are piling up. Check the cost on the LLM screen, `triage.min_severity_for_llm` and any surge in alerts. `system.llm_audit_gap` means that the audit rows of calls could not be written to the DB (so the budget figure is lower than the real one); check `/api/v1/health/ready` and the free space of the DB. Only alerts at or above the notification channel's minimum severity (default `high`) reach notifications. The thresholds and so on are in `selfmon.*` ([Configuration reference](Configuration-en)).
+
+**Prometheus gets 401 / 403 from `/api/v1/metrics`**
+It needs a **token with the `metrics` scope** created by an administrator (`tokiwa token create prometheus --scope metrics`, or **Settings → API tokens** in the UI). A login JWT or a token with the `ingest` / `read` scope cannot read it (401 / 403). `metrics_path` is `/api/v1/metrics`, and the token is passed as `Authorization: Bearer`.
+
 **All traffic appears to come from the same IP (the load balancer's IP)**
 If the Gate is behind a load balancer, set `--trust-forwarded-for` (`TOKIWA_GATE__TRUST_FORWARDED_FOR=true`). List the LB addresses in `gate.trusted_proxies` (`TOKIWA_GATE__TRUSTED_PROXIES='["10.0.0.0/8"]'`). Otherwise a client that reaches the Gate directly can also claim a source IP.
 Use it **only behind a trusted load balancer**. In any other environment, the source IP can be spoofed.
@@ -87,6 +96,9 @@ Look for an ERROR `sigma rule dir ... not found` or `sigma: no valid rule file` 
 
 **Something is detected but no response is proposed**
 When every evidence event is low-trust (`ingest.trust=low`: `gate.*` / `deception.*` from a token without the gate scope), rule, LLM and policy proposals are not created (audit #40: an ordinary ingest token can write any source IP). The audit log records `response.propose_dropped_low_trust`. Give the Gate a token with `--scope ingest --scope gate`. A person can still propose an action; it is never auto-approved.
+
+**Approval-request notifications do not reach Slack or the like**
+Even when the channel returns 429, a timeout or 5xx, approval requests are kept in the outbox and resent (for up to `notify.outbox_give_up_hours` = 24 hours). An administrator can check the notifications being resent (`pending`) and the ones given up on (`failed`), with their channel and last error, through the API `GET /api/v1/notify/outbox`. If `last_error` of a `failed` one is `HTTP 404` / `HTTP 401`, fix the channel's URL or token (resending cannot fix it). `destination refused` means the destination restrictions (`notify.allowed_hosts` / `notify.block_private_destinations`) were hit. Proposals awaiting approval appear on the UI's "Response" page even if the notification does not arrive. Approval requests of the same campaign are combined into one message for `notify.proposal_group_seconds`.
 
 **There are too many response actions awaiting approval**
 Proposals of the same type for the same target are merged into one, but they are still created per source. Raise the minimum severity sent to the LLM
@@ -149,6 +161,15 @@ docker compose -f lab/compose.yaml down -v && docker compose -f lab/compose.yaml
 
 With an external PostgreSQL, drop and recreate the database. After the restart the UI opens on the setup screen.
 Old login data left in the browser becomes invalid because the signing key changes (clear the site data if you like).
+
+**Old data disappeared / I am worried it is about to**
+Data past its retention period (`retention.*`) is deleted automatically by default. For 60 minutes after startup (`retention.initial_delay_minutes`) nothing is deleted, and the number of rows scheduled for deletion is written to the startup log as a WARNING. To check beforehand, run `tokiwa retention run --dry-run`; to stop it, set `retention.enabled=false`; to keep data longer, raise `retention.events_days` and the like (0 = unlimited). Evidence such as open incidents, and the audit log, are not deleted. For details, see "13. Sizing and retention" in the [Deployment and operations guide](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md).
+
+**The disk is nearly full / the DB is large**
+Check the free space with `GET /api/v1/health/ready` (login required) and `tokiwa retention status`. When free space drops below 5 %, new events are stored without the raw body and headers (tag `storage_degraded`), and below 10 % the purge switches to the shorter retention. SQLite does not shrink its file when you delete, so run `tokiwa retention vacuum --yes` when you can stop it. With PostgreSQL, set `retention.max_db_mb` and give the space back with `VACUUM FULL` / `pg_repack`.
+
+**The Gate / agent log shows HTTP 503 or 429 (`Retry-After`)**
+503 appears when the DB cannot be written (disk full, waiting on a lock, a dropped connection), and 429 when you have set `server.ingest_events_per_second` / `ingest_bytes_per_second` and exceeded it. The sender keeps the events, waits for the `Retry-After` time (up to 300 seconds) and resends. If 503 continues, check "The disk is nearly full" above.
 
 **I get errors after upgrading**
 v0.1 has no automatic schema migration. Check the release notes and `HANDOFF.md` for schema changes and,
