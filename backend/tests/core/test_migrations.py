@@ -140,8 +140,7 @@ def test_migration_scripts_ship_with_the_package() -> None:
     revisions = list(script.walk_revisions())
     assert revisions[-1].revision == BASELINE_REVISION and revisions[-1].down_revision is None
     for rev in revisions:
-        # "0003", or "0003_<lane>" while parallel lanes are merged (renumbered to plain digits afterwards)
-        assert rev.revision[:4].isdigit() and rev.revision[4:5] in ("", "_"), rev.revision
+        assert rev.revision.isdigit() and len(rev.revision) == 4, rev.revision
 
 
 def test_db_status_cli_reports_without_creating_the_database(settings: Settings) -> None:

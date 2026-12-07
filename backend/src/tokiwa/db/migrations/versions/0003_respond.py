@@ -1,6 +1,6 @@
 """Assets: ``protected_from_block`` flag (audit #217).
 
-Revision ID: 0003_respond
+Revision ID: 0003
 Revises: 0002
 Create Date: 2026-12-07
 """
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 
 from tokiwa.db.migrations import helpers
 
-revision: str = "0003_respond"
+revision: str = "0003"
 down_revision: str | None = "0002"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
