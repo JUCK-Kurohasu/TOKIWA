@@ -589,7 +589,7 @@ class TriageService:
                 [act.target],
                 evidence_ips,
                 subject.attacker_ips if subject else (),
-                subject.victim_ips if subject else (),
+                subject.no_target_ips if subject else (),
             )
             target = permitted[0] if permitted else None
             if target is None:

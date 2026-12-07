@@ -142,7 +142,7 @@ def _recommend(
         return []
     # Audit #217: a detector-assigned attacker_ip is the target (a victim_ip never is); otherwise an evidenced source.
     targets = role_filtered_targets(
-        subject.source_ips, evidence_source_ips, subject.attacker_ips, subject.victim_ips
+        subject.source_ips, evidence_source_ips, subject.attacker_ips, subject.no_target_ips
     )
     if not targets:
         return []
