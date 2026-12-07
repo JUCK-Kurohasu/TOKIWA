@@ -11,6 +11,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from tokiwa.schemas.log_sources import LogSourceStats
+
 ClockState = Literal["ok", "ahead", "behind", "unknown"]
 
 
@@ -35,6 +37,9 @@ class SensorStatus(BaseModel):
     clock_offset_seconds: float | None = None  # that dataset's offset
     clock_alerting: bool = False
     datasets: list[DatasetClockStatus] = Field(default_factory=list)
+    # Newest per-log-source numbers from the agent's ``agent.health`` reports (#196 / #200), from the database, so
+    # unlike the clock they survive a restart. Only sources that reported within ``log_sources_window_seconds``.
+    log_sources: list[LogSourceStats] = Field(default_factory=list)
 
 
 class SensorStatusResponse(BaseModel):
@@ -44,4 +49,5 @@ class SensorStatusResponse(BaseModel):
     threshold_seconds: float  # detection.max_future_skew_seconds
     window_seconds: float  # detection.sensor_clock_window_seconds
     alert_after_seconds: float  # detection.sensor_clock_alert_after_seconds
+    log_sources_window_seconds: float = 0.0  # how far back log-source reports are looked for
     sensors: list[SensorStatus] = Field(default_factory=list)
