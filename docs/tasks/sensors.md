@@ -41,3 +41,13 @@ FR-01/02/03: リスニングポートと接続の定期収集、ベースライ�
 - psutil をモックしたホストセンサーのテスト、各ログ形式の fixture パーステスト、ローテーション tail のテスト。
 - 統合テスト: スナップショット 2 回（2 回目に新ポート）を ingest → `port.unexpected_listener` アラート（P1 受け入れ基準）。
 - ベースラインに追加すると同条件で発火しない。
+
+## 追補（2026-12 監査 #189 / #196 / #200 / #171・#231 のエージェント側）
+- シッパー（`sensors/shipper.py`）: 同じバッチが 5xx（502/503/504 を除く）で `agent.poison_after_failures` 周期続けたら二分割し、
+  証拠（他の部分の成功・単独での再失敗・確認の再送の成功）がそろった 1 件だけ破棄して `agent.health`（`health.type=poison`）に
+  ID・種別・dataset・大きさを報告する。429 / 503 の `Retry-After` は次の flush の期限にする（sleep しない）。
+- ログ（`sensors/logtail.py` / `positions.py`）: 位置ファイルは `[dev, ino, offset]`（旧）または `[dev, ino, offset, size, head_len,
+  head_hash]`（新）。先頭 4 KiB のハッシュで copytruncate を検知。起動時に `positions.assess()` でソースごとの未読量・読めなくなった量を
+  `agent.health`（`health.type=startup`）で報告。`agent.log_stats_seconds` ごとに `health.type=stats`。
+- サーバー側: `sensors/log_source_stats.py` の `latest_log_source_stats(session)`（センサーの状態 API から使う）。
+  検知器 `sensor.log_lag` / `sensor.log_gap_at_start` / `sensor.agent_events_dropped`（`detect/detectors/sensor_health.py`）。

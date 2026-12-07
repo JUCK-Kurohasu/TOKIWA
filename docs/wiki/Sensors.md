@@ -231,6 +231,26 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
 - **読めなかった行**: JSON として読めない行・解釈できない時刻は数えられ、最初はすぐ、以後は最短 `agent.health_report_seconds`
   （既定 300 秒）ごとに警告ログと `agent.health` イベントを送ります。読めない行があると検知 `sensor.log_parse_failures` が出ます。
   `agent.health` は dataset を縛ったトークンでも受け付けられます。
+- **起動時の未読量**: 再起動のたびに、ログソースごとに 1 件の `agent.health`（`health.type=startup`）が「前回の停止から読んでいない
+  バイト数」（`health.unread_bytes`）を知らせます。停止中にログがローテーションされた・書き換えられた場合は、もう読めない
+  バイト数の見積もり（`health.missed_bytes`。下限値で、保存した読み取り位置とファイルの大きさから出します。ローテーション後の
+  ファイルが同じディレクトリに `access.log.1` のような名前で残っていれば見つけて報告しますが、エージェントはそれを読みません）を
+  添え、1 バイト以上なら検知 `sensor.log_gap_at_start`（中）が出ます。見積もれないとき（古い形式の位置ファイル、ローテーション後の
+  ファイルが無い）は `health.missed_known=false` で、警告ログだけです。初回起動で `log_start_at: end` のとき読み飛ばした既存の量は
+  `health.skipped_bytes` です。
+- **ログソースごとの統計と遅れ**: `agent.log_stats_seconds`（既定 60 秒）ごとに、ソースごとの行数・パーサー例外・読めなかった行・
+  読み損ねたバイト数（累計）と遅れ（ファイルの大きさ − 読み取り位置）が `agent.health`（`health.type=stats`）で届きます。
+  遅れが `agent.log_lag_alert_bytes`（既定 64 MiB）以上だと検知 `sensor.log_lag`（中）が出ます（大量のログで検知を遅らせる手口や、
+  詰まったエージェントに気づけます）。読み残しがあるうちは間隔を待たずに続けて読みます（`agent.log_catchup_max_polls`、
+  送信が詰まっている間は待ちます）。最新の統計はサーバーの `tokiwa.sensors.log_source_stats.latest_log_source_stats()` で読めます
+  （センサーの状態 API からの公開は別途）。
+- **ログの書き換え（copytruncate）**: 読み取り位置を超えて伸びた書き換えも、ファイル先頭 4 KiB のハッシュの変化で見つけて先頭から
+  読み直します（以前は大きさが読み取り位置を下回ったときだけ）。ハッシュは再起動後の確認にも使います。
+- **送信できないイベント**: サーバーが 429 / 503 に `Retry-After` を付ければ、その時間（`agent.retry_after_max_seconds` が上限）
+  待って再送します。同じバッチが 5xx（502/503/504 を除く）で `agent.poison_after_failures` 周期続けて失敗すると、バッチを二分割して
+  原因の 1 件を探します。他の部分が受け付けられ、その 1 件が単独でも再度 5xx になり、さらに確認の再送が成功したときだけ、その
+  イベントを**破棄**します（サーバー停止・接続エラー・過負荷では破棄しません）。破棄は `agent.health`（`health.type=poison`、
+  ID・種別・dataset・大きさのみ。中身は送りません）と検知 `sensor.agent_events_dropped`（中）で分かります。
 - **Suricata のアラートの向き**: EVE のアラートの `src_ip` は一致したパケットの向きです。応答方向（`direction: to_client`、
   例: ATTACK_RESPONSE）のアラートでは、接続を始めた側を攻撃者（送信元）にします。ルールの `target` があればそれを優先し、
   ET の `metadata.attack_target` が `Client_Endpoint` なら入れ替えません。判断はラベル `suricata.direction` /

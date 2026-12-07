@@ -134,14 +134,17 @@ async def test_agent_saves_positions_only_after_delivery_and_ids_are_stable(
         await task
         return shipper
 
+    def lines(shipper: FakeShipper) -> list:  # type: ignore[type-arg]
+        return [e for e in shipper.events if e.dataset != "agent.health"]  # health reports are not log lines
+
     undelivered = await run_once(FakeShipper(deliver=False))
-    assert undelivered.events and not pos_file.exists()  # nothing delivered: the restart point does not move
+    assert lines(undelivered) and not pos_file.exists()  # nothing delivered: the restart point does not move
     delivered = await run_once(FakeShipper(deliver=True))
     assert pos_file.is_file()
-    assert [e.id for e in delivered.events] == [e.id for e in undelivered.events]  # re-sent line, same id
+    assert [e.id for e in lines(delivered)] == [e.id for e in lines(undelivered)]  # re-sent line, same id
     _write(log, [line.replace('/"', '/next"')])
     after = await run_once(FakeShipper(deliver=True))
-    assert len(after.events) == 1  # only the new line, not the whole file again
+    assert len(lines(after)) == 1  # only the new line, not the whole file again
 
 
 async def test_dropped_bytes_raise_sensor_health_alert(settings) -> None:  # type: ignore[no-untyped-def]

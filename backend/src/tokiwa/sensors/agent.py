@@ -18,7 +18,7 @@ from tokiwa.sensors.host import HostSensor
 from tokiwa.sensors.logtail import FileTailer, LogSource, StartAt
 from tokiwa.sensors.nginx import NginxJsonParser
 from tokiwa.sensors.normalize import ParseContext, ParseStats
-from tokiwa.sensors.shipper import Shipper
+from tokiwa.sensors.shipper import PoisonRecord, Shipper, poison_health_event
 from tokiwa.sensors.suricata import SuricataEveParser
 from tokiwa.sensors.tz import resolve_timezone
 from tokiwa.sensors.zeek import SUPPORTED as ZEEK_LOGS
@@ -39,7 +39,12 @@ def build_sources(cfg: AgentSettings, ctx: ParseContext, start_at: StartAt) -> l
 
     def add(path: Path, parser: NginxJsonParser | CaddyJsonParser | SuricataEveParser | ZeekParser) -> None:
         sources.append(
-            LogSource(FileTailer(path, start_at=start_at), parser, report_seconds=cfg.health_report_seconds)
+            LogSource(
+                FileTailer(path, start_at=start_at),
+                parser,
+                report_seconds=cfg.health_report_seconds,
+                stats_seconds=cfg.log_stats_seconds,
+            )
         )
 
     for p in cfg.nginx_json_logs:
@@ -82,6 +87,10 @@ class Agent:
                 send_cmdline=cfg.send_cmdline,
             )
         self.host_sensor = host_sensor
+        self.hostname = hostname
+        self._extra_events: list[
+            Event
+        ] = []  # agent.health reports raised outside collect() (poison, startup)
         ctx = ParseContext(sensor_id=self.sensor_id, host=HostInfo(name=hostname))
         self.sources = (
             sources if sources is not None else build_sources(cfg, ctx, start_at or cfg.log_start_at)
@@ -98,6 +107,8 @@ class Agent:
                 batch_size=self.cfg.batch_size,
                 max_buffer=self.cfg.max_buffer_events,
                 max_retries=self.cfg.max_retries,
+                retry_after_max=self.cfg.retry_after_max_seconds,
+                poison_after_failures=self.cfg.poison_after_failures,
                 verify=self.cfg.verify_tls,
             )
         return self._shipper
@@ -117,15 +128,54 @@ class Agent:
             health = src.health_event()  # audit #131: lines / timestamps that could not be read
             if health is not None:
                 events.append(health)
+            stats = src.stats_event()  # audit #196: totals and lag, every log_stats_seconds
+            if stats is not None:
+                events.append(stats)
+        events.extend(self._extra_events)
+        self._extra_events.clear()
         return events
 
-    def _positions(self) -> dict[str, positions.Position]:
-        out: dict[str, positions.Position] = {}
+    def _on_poison(self, records: list[PoisonRecord]) -> None:
+        """The shipper dropped events the server kept failing on: report them with the next batch (#189)."""
+        self._extra_events.append(
+            poison_health_event(records, sensor_id=self.sensor_id, host=HostInfo(name=self.hostname))
+        )
+
+    def _checkpoints(self) -> dict[str, positions.Checkpoint]:
+        out: dict[str, positions.Checkpoint] = {}
         for src in self.sources:
-            pos = src.tailer.position()
-            if pos is not None:
-                out[str(src.tailer.path)] = pos
+            ck = src.tailer.checkpoint()
+            if ck is not None:
+                out[str(src.tailer.path)] = ck
         return out
+
+    def _positions(self) -> dict[str, positions.Position]:
+        return {k: ck.position for k, ck in self._checkpoints().items()}
+
+    async def _report_startup_backlog(self, saved: dict[str, positions.Checkpoint]) -> None:
+        """One ``agent.health`` event per log source: what was not read since the previous stop (#200 C)."""
+        for src in self.sources:
+            path = src.tailer.path
+            try:
+                assessment = await asyncio.to_thread(
+                    positions.assess, path, saved.get(str(path)), start_at=src.tailer.start_at
+                )
+                self._extra_events.append(src.startup_event(assessment))
+            except Exception:
+                log.exception("could not assess the unread backlog of %s", src.name)
+
+    def _should_catch_up(self, shipper: Shipper, polls_in_row: int) -> bool:
+        """Read again at once when a log still has unread data (#196).
+
+        Bounded: at most ``log_catchup_max_polls`` polls in a row, and never while the shipper cannot keep up
+        (backing off, or more than half its buffer in use): reading faster than events can be delivered would
+        only overflow the buffer and drop events that are safe in the file."""
+        limit = self.cfg.log_catchup_max_polls
+        if limit <= 0 or polls_in_row >= limit:
+            return False
+        if shipper.pending > self.cfg.max_buffer_events // 2 or getattr(shipper, "backing_off", False):
+            return False
+        return any(src.tailer.pending_bytes() > 0 for src in self.sources)
 
     async def run(self, stop: asyncio.Event | None = None) -> None:
         stop = stop or asyncio.Event()
@@ -141,10 +191,14 @@ class Agent:
         )
         next_host = 0.0
         pos_file = positions.positions_path(self.cfg, self.sensor_id) if self.sources else None
-        saved = positions.load(pos_file)
+        shipper.on_poison = self._on_poison
+        checkpoints = positions.load_checkpoints(pos_file)
+        saved = {k: ck.position for k, ck in checkpoints.items()}
         for src in self.sources:
-            if str(src.tailer.path) in saved:
-                src.tailer.resume_from(saved[str(src.tailer.path)])
+            if str(src.tailer.path) in checkpoints:
+                src.tailer.resume_from(checkpoints[str(src.tailer.path)])
+        await self._report_startup_backlog(checkpoints)
+        polls_in_row = 0
         try:
             while not stop.is_set():
                 now = time.monotonic()
@@ -152,22 +206,30 @@ class Agent:
                 if do_host:
                     next_host = now + interval
                 events = await self.collect(host=do_host)
-                snapshot = self._positions()
+                snapshot = self._checkpoints()
                 if events:
                     shipper.submit(events)
                 await shipper.flush()
-                if pos_file is not None and shipper.pending == 0 and snapshot and snapshot != saved:
+                current = {k: ck.position for k, ck in snapshot.items()}
+                if pos_file is not None and shipper.pending == 0 and snapshot and current != saved:
                     # Everything read so far was delivered: safe to move the restart point (#122).
                     await asyncio.to_thread(positions.save, pos_file, snapshot)
-                    saved = snapshot
+                    saved = current
+                if self._should_catch_up(shipper, polls_in_row):
+                    polls_in_row += 1
+                    await asyncio.sleep(
+                        0
+                    )  # a backlog: read again now (other sources and the host sensor had their turn)
+                    continue
+                polls_in_row = 0
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(stop.wait(), timeout=tick)
         finally:
             try:
                 await shipper.flush(force=True)
                 if pos_file is not None and shipper.pending == 0:
-                    final = self._positions()
-                    if final and final != saved:
+                    final = self._checkpoints()
+                    if final and {k: ck.position for k, ck in final.items()} != saved:
                         positions.save(pos_file, final)
             except Exception:
                 log.exception("final flush failed")
