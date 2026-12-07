@@ -26,6 +26,7 @@ uv run tokiwa token create agent-web01            # 既定のスコープ: inges
 | `ingest` | イベントの送信（`POST /api/v1/ingest/events`） |
 | `gate` | Gate のポリシー取得（`GET /api/v1/gate/policy`） |
 | `read` | 予約済み（v0.1 では、このスコープで使える API はまだありません） |
+| `metrics` | `GET /api/v1/metrics`（Prometheus 形式の自己監視指標）だけ。管理者が作り、監視用にだけ使う（センサーのトークンと分ける） |
 
 - トークン（`tkw_...`）は **作成時に一度だけ** 表示されます。DB にはハッシュだけが保存されます。
 - Web UI の **設定 → API トークン**（管理者のみ）でも作成・失効できます。
@@ -238,6 +239,7 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   添え、1 バイト以上なら検知 `sensor.log_gap_at_start`（中）が出ます。見積もれないとき（古い形式の位置ファイル、ローテーション後の
   ファイルが無い）は `health.missed_known=false` で、警告ログだけです。初回起動で `log_start_at: end` のとき読み飛ばした既存の量は
   `health.skipped_bytes` です。
+- **ハートビートと沈黙の検知**: 何も送るものが無いまま `agent.heartbeat_seconds`（既定 60 秒）経つと、エージェントは本文なしの `POST /api/v1/ingest/heartbeat` を送ります（ホストセンサーやログ統計が動いていれば、それが生存の印なので送りません）。サーバーは `ingest` / `gate` トークンの最終使用時刻を DB に持ち、`selfmon.silence_minutes`（既定 15 分）を超えて黙ったセンサーをアラート `system.sensor_silent`（送信元 IP なし）にします。トークンを複数のセンサーで共有すると区別できないので、センサーごとにトークンを分けてください。意図して止めたセンサーは `selfmon.silence_exclude` に入れるかトークンを失効させます。Gate はポリシー取得が生存の印で、途絶は従来どおり `sensor.gate_silent` が報告します（[デプロイ・運用ガイド](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) §14）。
 - **ログソースごとの統計と遅れ**: `agent.log_stats_seconds`（既定 60 秒）ごとに、ソースごとの行数・パーサー例外・読めなかった行・
   読み損ねたバイト数（累計）と遅れ（ファイルの大きさ − 読み取り位置）が `agent.health`（`health.type=stats`）で届きます。
   遅れが `agent.log_lag_alert_bytes`（既定 64 MiB）以上だと検知 `sensor.log_lag`（中）が出ます（大量のログで検知を遅らせる手口や、

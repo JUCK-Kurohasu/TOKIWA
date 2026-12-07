@@ -226,6 +226,7 @@ deception:
 | `agent.retry_after_max_seconds` | 120 | サーバーが 429 / 503 に付けた `Retry-After`（秒または HTTP-date）を待つ時間の上限。ヘッダが無ければ従来どおり指数バックオフ |
 | `agent.poison_after_failures` | 3 | 同じバッチが 5xx（502/503/504 を除く）で何周期続けて失敗したら二分割して原因の 1 件を探すか。見つけた「毒イベント」は**破棄**し（ディスクには退避しない）、`agent.health` で ID・種別・dataset・大きさだけ報告する。0 で分割しない |
 | `agent.log_stats_seconds` | 60 | ログソースごとの行数・エラー数・欠落バイト数・遅れを `agent.health`（`health.type=stats`）で送る間隔。0 で送らない |
+| `agent.heartbeat_seconds` | 60 | 何も送るものが無いまま（サーバーに何も受け付けられないまま）この秒数が経つと、本文なしの `POST /api/v1/ingest/heartbeat` を送ってサーバーに生存を知らせる（`system.sensor_silent` が「静かな」センサーと「止まった」センサーを区別するため）。送信が止まっている間（失敗・`Retry-After` 中）は送らない。0 で送らない。古いサーバーは 404 で、1 時間おきに再確認 |
 | `agent.log_catchup_max_polls` | 20 | ログに読み残しがあるとき、`log_poll_seconds` を待たずに続けて読む回数の上限（送信が詰まっている間は待つ）。0 で常に待つ |
 | `agent.log_lag_alert_bytes` | 67108864（64 MiB） | ログの遅れ（ファイルの大きさ − 読み取り位置）がこの値以上と報告されたら検知 `sensor.log_lag` を出す（サーバー側）。0 で無効 |
 
@@ -255,6 +256,22 @@ deception:
 | `retention.ready_ingest_window_seconds` / `retention.ready_ingest_min_requests` / `retention.ready_ingest_failure_ratio` | 300 / 5 / 0.2 | `GET /api/v1/health/ready` が ingest 失敗率を見る時間窓・最小リクエスト数・しきい値 |
 
 開いているインシデント・提案中や有効な対処・デセプションのトリップの証拠は、どの設定でも削除されません。
+
+### 自己監視（`selfmon.*`）
+
+TOKIWA 自身の不調（センサーの沈黙・LLM 予算・トリアージ滞留）を内部アラート `system.*` にします（#79）。詳しい説明・限界・Prometheus の設定は [デプロイ・運用ガイド](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) の「14. 監視すべき指標と自己監視」にあります。既定値は最初の見積もり（実運用のデータはまだ無い）です。なお通知されるのは通知チャネルの最小重大度以上だけで、`notify.default_min_severity` の既定（`high`）だと中のアラートは一覧に出るだけです。
+
+| キー | 既定 | 説明 |
+|---|---|---|
+| `selfmon.enabled` | true | 自己監視ジョブ全体のスイッチ（起動の 3 分後から `selfmon.check_interval_seconds` ごと） |
+| `selfmon.check_interval_seconds` | 60 | ジョブの間隔（下限 10） |
+| `selfmon.silence_minutes` | 15 | 一度でも使われた `ingest` / `gate` トークンがこの時間使われなければ `system.sensor_silent`（中）。0 で無効 |
+| `selfmon.silence_horizon_hours` | 24 | これより長く黙っているトークンは撤去済みとみなして報告しない（0 で無制限） |
+| `selfmon.silence_exclude` | なし | 沈黙を報告しないトークン（名前の fnmatch か ID の一覧） |
+| `selfmon.budget_thresholds` | [0.5, 0.8, 1.0] | `llm.daily_budget_usd` に対する直近 24 時間の費用の比率。上向きに越えたとき `system.llm_budget`（50 % info・80 % 中・100 % 高）を 1 件。空で無効 |
+| `selfmon.budget_rearm_margin` | 0.05 | 報告済みのしきい値は「しきい値 − この値」を下回るまで再武装しない（比率が行き来しても連発しない） |
+| `selfmon.backlog_alert_count` / `selfmon.backlog_alert_age_minutes` | 100 / 30 | 判定待ちのアラートがこの件数以上、または最古がこの分数以上で `system.triage_backlog`（中）。0 でその条件を無効 |
+| `selfmon.backlog_rearm_ratio` | 0.5 | 両方がしきい値のこの倍を下回るまで再武装しない |
 
 ### 通知（`notify.*`）・コパイロット（`copilot.*`）
 

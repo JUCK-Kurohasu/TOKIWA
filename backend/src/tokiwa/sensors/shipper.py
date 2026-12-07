@@ -17,6 +17,12 @@
   size are reported (never its content), and only with proof that the server is alive and healthy for other
   events. Everything else stays buffered.
 
+* Heartbeat (audit #79, :meth:`Shipper.heartbeat`): an agent with nothing to send for ``heartbeat_seconds`` makes an empty
+  ``POST /api/v1/ingest/heartbeat`` so the server can tell "quiet" from "dead". It is one more request on the same
+  path and follows the same rules: never sent while a flush is postponed (failure or ``Retry-After``), never while
+  events are buffered (the flush is the sign of life then), and a failure or a ``Retry-After`` postpones the next
+  flush exactly like a failed batch. It cannot make the agent send more often than ``heartbeat_seconds``.
+
 The token travels only in the ``X-Tokiwa-Token`` header and is never logged.
 """
 
@@ -41,6 +47,10 @@ from tokiwa.util import utcnow
 log = logging.getLogger(__name__)
 
 INGEST_PATH = "/api/v1/ingest/events"
+HEARTBEAT_PATH = "/api/v1/ingest/heartbeat"
+HEARTBEAT_UNSUPPORTED_RETRY_S = (
+    3600.0  # an older server answers 404 / 405: ask again in an hour (a newer one may be installed)
+)
 SERVER_MAX_BATCH = 5000
 
 # Statuses that say "the server could not handle this content" rather than "the server (or something in front of it)
@@ -184,6 +194,11 @@ class Shipper:
         self.on_poison: Callable[[list[PoisonRecord]], None] | None = None
         self._streak_head: str | None = None  # id of the front event of the batch that keeps failing with 5xx
         self._streak = 0
+        # Last time the server accepted something from us (events or a heartbeat), on the monotonic clock. Starts at
+        # construction so the first heartbeat is one interval after start, not at once.
+        self._last_contact = clock()
+        self._heartbeat_retry_at = 0.0
+        self.heartbeats = 0
         headers = {"User-Agent": "tokiwa-agent"}
         if token:
             headers["X-Tokiwa-Token"] = token
@@ -270,6 +285,58 @@ class Shipper:
             break
         return accepted
 
+    # -- heartbeat ------------------------------------------------------------------------------------
+    async def heartbeat(self, interval: float) -> bool:
+        """Say "alive" when nothing was accepted for ``interval`` seconds; True when a heartbeat was accepted.
+
+        Skipped (False) when ``interval`` <= 0, when something was accepted more recently, while the shipper backs off
+        (a failed flush or the server's ``Retry-After``), and while events wait in the buffer (the next flush is the
+        sign of life; if it cannot go out the shipper is backing off anyway).
+        """
+        if interval <= 0:
+            return False
+        now = self._clock()
+        if now - self._last_contact < interval or now < self._next_flush_at or now < self._heartbeat_retry_at:
+            return False
+        if self._buffer:
+            return False
+        try:
+            resp = await self._client.post(HEARTBEAT_PATH)
+        except httpx.HTTPError as exc:
+            log.warning("heartbeat failed (%s: %s)", type(exc).__name__, exc)
+            self.consecutive_failures += 1
+            self._next_flush_at = self._clock() + self.backoff(self.consecutive_failures)
+            return False
+        code = resp.status_code
+        if resp.is_success:
+            self._last_contact = self._clock()
+            self.heartbeats += 1
+            return True
+        if code in (404, 405):
+            log.warning(
+                "the server does not know %s (HTTP %d: an older TOKIWA server?); no heartbeats for %d min",
+                HEARTBEAT_PATH,
+                code,
+                int(HEARTBEAT_UNSUPPORTED_RETRY_S // 60),
+            )
+            self._heartbeat_retry_at = self._clock() + HEARTBEAT_UNSUPPORTED_RETRY_S
+            return False
+        if code in _BACKPRESSURE:
+            wait = self._cap_retry_after(
+                parse_retry_after(resp.headers.get("Retry-After"), now=self._wall_clock)
+            )
+            log.warning(
+                "heartbeat throttled: HTTP %d%s", code, "" if wait is None else f", Retry-After {wait:.0f}s"
+            )
+        else:
+            log.warning("heartbeat refused: HTTP %d", code)
+            wait = None
+        self.consecutive_failures += 1
+        self._next_flush_at = self._clock() + (
+            wait if wait is not None else self.backoff(self.consecutive_failures)
+        )
+        return False
+
     # -- one request ----------------------------------------------------------------------------------
     @staticmethod
     def _payload(events: list[Event]) -> dict[str, list[dict[str, object]]]:
@@ -286,6 +353,7 @@ class Shipper:
             return _Attempt(_Outcome.FAILED)
         code = resp.status_code
         if resp.is_success:
+            self._last_contact = self._clock()
             return _Attempt(_Outcome.OK, code)
         if code in (400, 413, 422):
             log.error("server rejected a batch of %d events: HTTP %d", count, code)

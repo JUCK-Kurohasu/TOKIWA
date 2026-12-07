@@ -314,7 +314,8 @@ def token_create(
     name: str,
     scope: list[str] = typer.Option(
         ["ingest"],
-        help="ingest / gate / read (repeatable). Default: ingest only. A Gate needs --scope ingest --scope gate",
+        help="ingest / gate / read / metrics (repeatable). Default: ingest only. A Gate needs --scope ingest --scope gate; "
+        "Prometheus needs --scope metrics (GET /api/v1/metrics, nothing else)",
     ),
     sensor_id: list[str] = typer.Option(
         [], "--sensor-id", help="Bind to these sensor ids (repeatable; events are forced to one of them)"

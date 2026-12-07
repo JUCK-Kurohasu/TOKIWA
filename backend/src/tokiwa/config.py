@@ -760,6 +760,10 @@ class AgentSettings(BaseModel):
     # Audit #196: every N seconds one agent.health event per log source with its totals (lines, parser errors,
     # unparsed lines, lost bytes) and its lag (file size - read position). 0 = off.
     log_stats_seconds: float = Field(default=60.0, ge=0)
+    # Audit #79: when nothing else was sent to the server for this many seconds (a quiet log, log_stats_seconds 0, no host
+    # sensor) the agent sends an empty POST /api/v1/ingest/heartbeat so the server can tell "quiet" from "dead"
+    # (system.sensor_silent). Skipped while the shipper backs off. 0 = off. An older server answers 404: retried hourly.
+    heartbeat_seconds: float = Field(default=60.0, ge=0)
     # While a log still has unread data after a poll, the agent reads again without waiting for log_poll_seconds, at
     # most this many polls in a row (then it waits once, so the host sensor and the shipper get their turn), and
     # not while the shipper is backing off or holds more than half of max_buffer_events. 0 = always wait.
@@ -922,6 +926,47 @@ class RetentionSettings(BaseModel):
     ready_ingest_failure_ratio: float = Field(default=0.2, gt=0.0, le=1.0)
 
 
+class SelfMonitorSettings(BaseModel):
+    """TOKIWA watching itself: silent sensors, LLM budget, triage backlog (audit #79; owned by tokiwa.selfmon).
+
+    The findings are internal alerts (``system.*``, no source IP) built by a periodic job from state kept in the
+    database, so several workers / replicas agree and one episode is one alert. TODO(verify): every default below
+    is a first guess (no field data yet), not a tuned value.
+    """
+
+    enabled: bool = True
+    check_interval_seconds: float = Field(default=60.0, ge=10.0)
+    # --- system.sensor_silent ---
+    # An ingest / gate token that was used before and has not been used for this long is silent. 0 = off. Agents send a
+    # heartbeat every agent.heartbeat_seconds (60) when they have nothing else to send, a Gate polls every 5 s, so
+    # 15 minutes is generous: it also covers a server that was down for a while.
+    silence_minutes: float = Field(default=15.0, ge=0)
+    # A token silent for longer than this is a decommissioned sensor, not an incident (and nothing is raised for the
+    # tokens left over from before this feature existed). 0 = no limit.
+    silence_horizon_hours: float = Field(default=24.0, ge=0)
+    # Token names (fnmatch patterns) or ids that are never reported as silent (a sensor that is switched off on purpose).
+    silence_exclude: list[str] = Field(default_factory=list)
+    # --- system.llm_budget (notification thresholds of the daily budget, ratio of llm.daily_budget_usd) ---
+    # Each threshold is reported once when the 24 h spend crosses it upward and is re-armed when the ratio falls below
+    # (threshold - budget_rearm_margin): the 24 h window moves, so the ratio goes up and down. Severity: >= 1.0 high,
+    # >= 0.8 medium, below that info. Empty = off.
+    budget_thresholds: list[float] = Field(default_factory=lambda: [0.5, 0.8, 1.0])
+    budget_rearm_margin: float = Field(default=0.05, ge=0.0, le=0.5)
+    # --- system.triage_backlog (alerts without a verdict; only when triage.auto_triage is on) ---
+    # Raised when the backlog reaches this many alerts OR the oldest waits this long. 0 = that condition is off.
+    # Re-armed when both are below backlog_rearm_ratio times their thresholds.
+    backlog_alert_count: int = Field(default=100, ge=0)
+    backlog_alert_age_minutes: float = Field(default=30.0, ge=0)
+    backlog_rearm_ratio: float = Field(default=0.5, ge=0.0, le=1.0)
+
+    @field_validator("budget_thresholds")
+    @classmethod
+    def _thresholds(cls, v: list[float]) -> list[float]:
+        if any(not 0 < t <= 10 for t in v):
+            raise ValueError("budget_thresholds must be ratios greater than 0 (1.0 = 100 %)")
+        return sorted(set(v))
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="TOKIWA_",
@@ -945,6 +990,7 @@ class Settings(BaseSettings):
     notify: NotifySettings = Field(default_factory=NotifySettings)
     copilot: CopilotSettings = Field(default_factory=CopilotSettings)
     retention: RetentionSettings = Field(default_factory=RetentionSettings)
+    selfmon: SelfMonitorSettings = Field(default_factory=SelfMonitorSettings)
 
     def api_docs_exposed(self) -> bool:
         """``server.expose_docs`` when set, otherwise off in production and on elsewhere (audit #232)."""

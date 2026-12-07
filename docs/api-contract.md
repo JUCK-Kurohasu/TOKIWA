@@ -31,7 +31,7 @@
 | POST | /users/{id}/revoke-sessions | admin | → 204。対象ユーザーの JWT をすべて失効（404 = いない）。監査 `user.sessions_revoked` |
 | DELETE | /users/{id} | admin | → 204。自分自身は削除不可（400）、最後の admin は削除不可（409。同時実行でも直列化）。待っている間に自分が降格・削除されていたら 403 |
 | GET | /tokens | admin | → `ApiToken[]` |
-| POST | /tokens | admin | `ApiTokenCreate {name, scopes, allowed_sensor_ids?, allowed_datasets?, expires_in_days?}` → `ApiTokenCreated`（201。平文は一度だけ。scopes 省略時は `[ingest]`（`gate` は明示が必要、監査 #33）、空は 422。`allowed_*` は省略/null=無制限、空配列は 422） |
+| POST | /tokens | admin | `ApiTokenCreate {name, scopes, allowed_sensor_ids?, allowed_datasets?, expires_in_days?}` → `ApiTokenCreated`（201。平文は一度だけ。scopes 省略時は `[ingest]`（`gate` は明示が必要、監査 #33。`metrics` は Prometheus 用で `GET /metrics` だけが読める、#79）、空は 422。`allowed_*` は省略/null=無制限、空配列は 422） |
 | POST | /tokens/{id}/rotate | admin | `ApiTokenRotate {grace_hours=24 (0..720), expires_in_days?}` → `ApiTokenCreated`（201。同じ name/scopes/縛りの新トークン、`rotated_from`=旧 id。旧トークンは grace_hours 後に期限切れ、0 なら即失効。失効済み/期限切れは 409） |
 | DELETE | /tokens/{id} | admin | revoke → 204（冪等。行は監査のため残す） |
 
@@ -41,6 +41,7 @@ users / tokens の変更はすべて `audit_log` に記録（パスワード・�
 
 ## 取り込み（`routes/ingest.py` 実装済）
 | POST | /ingest/events | token:ingest | `IngestBatch` → `IngestResult`。トークンに `allowed_datasets` があり範囲外の dataset を含むバッチは **丸ごと 403**（Gate の送信側は 403 を恒久エラーとしてバッチを破棄する）。`Retry-After` 付きの **429**（`server.ingest_events_per_second` 等を設定し、トークンが上限超過。#231）と **503**（DB が書き込めない: ディスク満杯・ロック・接続断。#171）は送信側が保持して再送する（既定 OFF の 429 を除き、保存できなかったバッチが 200 になることはない） |
+| POST | /ingest/heartbeat | token:ingest | 本文なし（あっても 1 KiB まで・無視）→ **204**。トークンの `last_used` / `last_used_ip` を進めるだけ（保存・検知・ingest 失敗率の対象外）。送るものが無いエージェントが `agent.heartbeat_seconds`（60 秒）ごとに送り、`system.sensor_silent` が「静かな」センサーと「止まった」センサーを区別できるようにする（#79）。シッパーのバックオフ・`Retry-After` 中は送らない。古いサーバーは 404（エージェントは 1 時間後に再試行）。`/ingest/events` は dataset が **`tokiwa.` で始まるイベントを含むバッチを丸ごと 422**（TOKIWA 自身の内部 dataset 用の予約。401/403 だとシッパーが保持して再送し続けるため 422）。`last_used` は 429 で拒否したリクエストでも進める（巻き戻しで「沈黙」に見えないように。トークンごとに 60 秒に 1 回まで。503 では進めない: DB のロック待ちが 1 件増えて 503 + `Retry-After` が送信側のタイムアウトになるのを避けるため） |
 
 出所の記録（監査 #40）: サーバーは全イベントの `labels` に `ingest.token_id` / `ingest.token`（送ってきたトークンの id / 名前）を
 付ける。クライアントが送った `ingest.*` ラベルは先に捨てる。トークンに `allowed_sensor_ids` があれば `sensor_id` をその中に強制し、
@@ -220,7 +221,8 @@ stream の認証（監査 #100）: EventSource はヘッダを送れないので
 401 で閉じ、UI が新しい券で繋ぎ直す。旧 `?access_token=<JWT>` は互換のため受け付けるが非推奨（WARNING を最大 10 分に 1 回）—
 JWT がリバースプロキシのアクセスログに残るため。`access_token=` と `ticket=` の値は uvicorn のアクセスログでマスクされる。
 | GET | /health | public | 未認証（API トークンを含む）は常に `{"status": "ok"}`・200。有効なユーザー JWT 付きのときだけ `version` と `checks` も返し、`checks` のどれかが `degraded` なら `status` も `"degraded"`（HTTP は 200 のまま。DB 障害時も 200）。`checks.sigma`: `status`（`ok` / `degraded` = ルールディレクトリが無い・有効なルールファイルが 0 件 / `disabled` = 検知器を無効化・ディレクトリ未設定 / `starting` / `unknown`）, `rule_dirs`, `missing_dirs`（件数）, `file_rules_found`, `file_rules_invalid`, `rules_active`, `file_rules_active`、admin のみ `missing_dir_paths`（#177） |
-| GET | /health/ready | user | 受け入れ可否（#171）。`{status: ok|degraded, checks: {database_write, storage, ingest}}`。`database_write` は `settings_kv` への軽い書き込み、`storage` は空き容量（`free_percent`・`pressure`・`degraded`・`slimmed_events`・`degraded_since`）、`ingest` は直近の ingest 失敗率。`?strict=true` なら degraded で 503。認証なしの `/health` は変わらない |
+| GET | /health/ready | user | 受け入れ可否（#171）。`{status: ok|degraded, checks: {database_write, storage, ingest}}`。`database_write` は `settings_kv` への軽い書き込み、`storage` は空き容量（`free_percent`・`pressure`・`degraded`・`slimmed_events`・`degraded_since`）、`ingest` は直近の ingest 失敗率。`?strict=true` なら degraded で 503。認証なしの `/health` は変わらない 追加（#79）: `checks.llm_budget`（日次予算を使い切ると `degraded`。`enforced=false`（mock / 予算 0）では常に ok。`budget_usd` / `spent_usd` / `ratio` / `db_ok` / `pending_audit_rows`）、`checks.triage_backlog`（`count` / `oldest_age_seconds` / `over_threshold`。**degraded にならない**）、`checks.sensors_silent`（`count` / `silence_minutes`。**degraded にならない**: センサー 1 台の停止で `?strict=true` が 503 にならないように。通知は `system.*` アラートが担う） |
+| GET | /metrics | token:metrics | Prometheus テキスト形式（0.0.4）の自己監視指標（#79）。**`metrics` スコープのトークンが必須**（管理者が `POST /tokens` / `tokiwa token create <name> --scope metrics` で作る。未認証 401、スコープ違い 403、セッション JWT は不可）。他の API は読めない。`tokiwa_ingest_*` はワーカープロセスごとのカウンタ。シークレットは出さない（センサーはトークンの**名前**だけ）。Prometheus の `metrics_path` は `/api/v1/metrics`。指標一覧は docs/deploy.md §14 |
 | GET | /retention/status | admin | 保持の設定・容量・最後のパージ結果。`?plan=true` で削除予定件数（読み取りのみ。`pressure=true|false` で圧迫時の保持を試算） |
 
 未定義の `/api/*` は SPA の index.html ではなく JSON の 404（`{"detail": "Not Found"}`）。`/api/docs`・`/api/openapi.json` は

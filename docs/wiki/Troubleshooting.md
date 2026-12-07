@@ -72,6 +72,23 @@ Docker で `tokiwa.yaml` をマウントしているのに `config: ...: is a di
 入れ替えます。センサーの再起動直後に溜まった分を送っただけでも「量の急増」になります。`--sensor-id` / `--dataset` / `--allowed-cidr` で
 トークンを縛ると、そもそも受け付けなくなります。
 
+**アラート「… has not been heard from for N min」（`system.sensor_silent`）が出た**
+`ingest` / `gate` トークンが、使われた実績があるのに `selfmon.silence_minutes`（既定 15 分）を超えて使われていません。そのトークンを持つ
+エージェントや Gate が止まった、サーバーまでの経路が切れた、別のトークンに替えた、のどれかです。トークン名はアラートの本文、最後の接続元は
+`details.last_used_ip`（と `tokiwa token list` の `LAST_IP`）にあります。意図して止めたセンサーならトークンを失効させるか `selfmon.silence_exclude` に
+入れます。誤報の典型: サーバーを長く止めた直後（起動の 3 分後までは見ません）、トークンを複数のセンサーで共有している（1 台でも動いていれば
+「生きている」ので逆に見逃す）、古いエージェントがハートビートを送れない（古い TOKIWA にアップグレードしていない。ログだけの静かなサイトだと黙って見える）。
+
+**アラート「LLM budget at …」（`system.llm_budget`）・「Triage backlog …」（`system.triage_backlog`）が出た**
+`llm.daily_budget_usd` に対する直近 24 時間の費用が 50 / 80 / 100 % を越えた（100 % では LLM の呼び出しが拒否され、トリアージはルールベースの判定に
+なる。検知は止まらない）、または判定待ちのアラートが溜まっています。LLM 画面の費用・`triage.min_severity_for_llm`・アラートの急増を確認してください。
+`system.llm_audit_gap` は呼び出しの監査行が DB に書けていない（予算の数字が実際より低い）ことを表すので、`/api/v1/health/ready` と DB の空きを見ます。
+通知に届くのは通知チャネルの最小重大度以上だけです（既定 `high`）。しきい値などは `selfmon.*`（[設定リファレンス](Configuration)）。
+
+**Prometheus から `/api/v1/metrics` が 401 / 403 になる**
+管理者が作った **`metrics` スコープのトークン**が必要です（`tokiwa token create prometheus --scope metrics`、または UI の **設定 → API トークン**）。
+ログイン用の JWT・`ingest` / `read` スコープのトークンでは読めません（401 / 403）。`metrics_path` は `/api/v1/metrics`、トークンは `Authorization: Bearer` で渡します。
+
 **すべてのアクセスが同じ IP（ロードバランサの IP）に見える**
 Gate がロードバランサの背後にある場合は、`--trust-forwarded-for`（`TOKIWA_GATE__TRUST_FORWARDED_FOR=true`）を設定します。 前段の LB のアドレスを `gate.trusted_proxies`（`TOKIWA_GATE__TRUSTED_PROXIES='["10.0.0.0/8"]'`）に列挙してください。列挙しないと、Gate に直接届くクライアントも送信元 IP を名乗れます。
 **信頼できるロードバランサの背後でだけ** 使ってください。そうでない環境では、送信元 IP を偽装されます。
