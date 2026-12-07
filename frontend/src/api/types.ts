@@ -805,5 +805,3 @@ export interface RetentionStatus {
   /** Only with `?plan=true`: what the next run would remove (dry run). */
   plan?: RetentionReport;
 }
-
-/** `Notification.reliable` / `DeliveryResult.queued` exist in the backend (notify/) but are not part of any API response. */
