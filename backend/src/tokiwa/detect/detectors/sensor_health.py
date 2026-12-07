@@ -2,8 +2,9 @@
 
 * ``sensor.connections_truncated`` (PORT_SNAPSHOT label ``connections_truncated``): a host sensor cycle had more
   new connections than ``agent.max_connections_per_cycle``. The overflow is carried over to the next cycle, but
-  a burst of loopback / half-open connections is also how an attacker on the host would try to hide a C2 channel,
-  so the saturation itself is worth a look.
+  a burst of established / loopback connections is also how an attacker on the host would try to hide a C2 channel,
+  so the saturation itself is worth a look. Only established / loopback individual connections are counted: SYN_RECV
+  (half-open) sockets are not individual connections but a per-port count summary (``connection_summary=syn_recv``).
 * ``sensor.log_parse_failures`` (``agent.health`` events): a log source had lines it could not parse or
   timestamps it could not interpret (wrong ``log_format`` / ``escape``, unknown time format). Silent loss of
   telemetry is a detection gap, and with a hand-written nginx format a client could provoke it on purpose.
@@ -14,7 +15,7 @@
   agent sees the attack late (audit #196).
 * ``sensor.log_gap_at_start`` (``health.type=startup``): after a restart the agent knows that bytes were rotated away
   or rewritten while it was stopped and can no longer read them (audit #200). The count is a lower bound.
-* ``sensor.events_dropped`` (``health.type=poison``): the shipper dropped events the server kept answering HTTP 5xx for
+* ``sensor.agent_events_dropped`` (``health.type=poison``): the shipper dropped events the server kept answering HTTP 5xx for
   while it accepted other events (audit #189). Such an event is either a bug or crafted input; ids only, no content.
 
 ``sensor.log_parse_failures`` keeps reading the *parse* reports (no ``health.type``, or ``parse``) only; the cumulative
@@ -71,7 +72,7 @@ class ConnectionsTruncatedDetector(Detector):
                 description=(
                     f"The host sensor on {host} found {total} new TCP connections in one cycle; {truncated} exceeded "
                     "agent.max_connections_per_cycle and are reported in the following cycles (established "
-                    "outbound connections first). A burst of loopback or half-open connections can be an attempt "
+                    "outbound connections first). A burst of established or loopback connections can be an attempt "
                     "to hide a command-and-control channel; check the connections reported around this time."
                 ),
                 confidence=0.5,
@@ -197,7 +198,7 @@ class LogGapAtStartDetector(Detector):
 
 @register_detector
 class EventsDroppedDetector(Detector):
-    id = "sensor.events_dropped"
+    id = "sensor.agent_events_dropped"
     name = "Agent dropped events the server could not process"
     description = (
         "The shipper dropped events that kept getting HTTP 5xx while others were accepted (audit #189)."

@@ -657,7 +657,8 @@ class AgentSettings(BaseModel):
     caddy_json_logs: list[Path] = Field(default_factory=list)
     suricata_eve_logs: list[Path] = Field(default_factory=list)
     zeek_log_dirs: list[Path] = Field(default_factory=list)
-    # Collect ESTABLISHED / SYN_RECV connections (new ones since the previous poll -> CONNECTION events).
+    # Collect ESTABLISHED connections (new ones since the previous poll -> CONNECTION events). SYN_RECV (half-open) is not
+    # reported per connection: it becomes a per-port count summary (labels.connection_summary=syn_recv).
     connections: bool = True
     max_connections_per_cycle: int = 1000
     # Skip unconnected UDP sockets on ephemeral ports (client sockets; would make PORT_CHANGE noisy).

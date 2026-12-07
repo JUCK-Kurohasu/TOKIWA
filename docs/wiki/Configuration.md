@@ -215,7 +215,12 @@ deception:
 | `agent.max_connections_per_cycle` | 1000 | 1 周期に送る新しい接続の上限（超過分は次の周期へ） |
 | `agent.log_timezone` | なし | オフセットの無いログ時刻のタイムゾーン（`Asia/Tokyo`・`+09:00`・`UTC`）。未設定は UTC とみなして警告 |
 | `agent.health_report_seconds` | 300 | 読めなかった行・時刻を報告する最短間隔（`agent.health` イベント） |
-| `agent.persist_positions` / `agent.positions_file` | true / なし（`<server.data_dir>/agent-positions-<sensor_id>.json`） | ログをどこまで読んだかを送信成功後に保存し、再起動後はその続きから読む（停止中の行を読み落とさない） |
+| `agent.persist_positions` / `agent.positions_file` | true / なし（`<server.data_dir>/agent-positions-<sensor_id>.json`） | ログをどこまで読んだかを送信成功後に保存し、再起動後はその続きから読む（停止中の行を読み落とさない）。ファイルの大きさと先頭 4 KiB のハッシュも保存する（古い形式のファイルもそのまま読める） |
+| `agent.retry_after_max_seconds` | 120 | サーバーが 429 / 503 に付けた `Retry-After`（秒または HTTP-date）を待つ時間の上限。ヘッダが無ければ従来どおり指数バックオフ |
+| `agent.poison_after_failures` | 3 | 同じバッチが 5xx（502/503/504 を除く）で何周期続けて失敗したら二分割して原因の 1 件を探すか。見つけた「毒イベント」は**破棄**し（ディスクには退避しない）、`agent.health` で ID・種別・dataset・大きさだけ報告する。0 で分割しない |
+| `agent.log_stats_seconds` | 60 | ログソースごとの行数・エラー数・欠落バイト数・遅れを `agent.health`（`health.type=stats`）で送る間隔。0 で送らない |
+| `agent.log_catchup_max_polls` | 20 | ログに読み残しがあるとき、`log_poll_seconds` を待たずに続けて読む回数の上限（送信が詰まっている間は待つ）。0 で常に待つ |
+| `agent.log_lag_alert_bytes` | 67108864（64 MiB） | ログの遅れ（ファイルの大きさ − 読み取り位置）がこの値以上と報告されたら検知 `sensor.log_lag` を出す（サーバー側）。0 で無効 |
 
 ### 通知（`notify.*`）・コパイロット（`copilot.*`）
 
