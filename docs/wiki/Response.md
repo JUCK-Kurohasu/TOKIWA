@@ -136,10 +136,12 @@ nft add rule inet tokiwa input ip6 saddr @blocklist6 drop
 | 対処の提案 | 承認依頼として送る（`notify.notify_action_proposals` で停止可） |
 
 - 同じ内容は 10 分に 1 回まで（`notify.dedup_minutes`）。ただし重大度が上がった場合は送ります。
+- **承認依頼が届かなかったとき**: Slack などが 429・タイムアウト・5xx を返して承認依頼が届かないと、人が承認できず対処が止まります。そのため承認依頼だけは DB の送信キュー（outbox）に残し、間隔をだんだん空けながら（30 秒から最大 1 時間、ゆらぎ付き）再送します。`notify.outbox_give_up_hours`（既定 24 時間）を過ぎると諦めて `failed` にし、監査ログに残します。再送しても直らない失敗（401・404 など）は最初から `failed` です。再送中と諦めた通知は、管理者が API `GET /api/v1/notify/outbox` で確認できます（画面は今後）。キューには Webhook の URL やパスワードは保存せず、送るときにチャネルの現在の設定から読みます。まれに二重に届くことがあります（タイムアウトしたが実は届いていた場合）。
+- **同じキャンペーンの承認依頼はまとめて送ります**: 最初の 1 件はすぐ送り、同じキャンペーン（なければ同じインシデント）で `notify.proposal_group_seconds`（既定 60 秒、0 でまとめない）以内に増えた分は「新たに N 件の承認依頼」の 1 通にまとめます。提案は 1 件ずつ画面に出て、個別に承認・却下できます。まとめるのは通知だけです。
 - 通知の言語は `notify.language`（`ja` / `en` / `both`）。リンクには `notify.public_ui_url` を使います。
 - 対処の承認依頼には、既定で種類・対象・TTL・提案元と画面へのリンクだけを載せます。LLM が書いた理由やインシデントの要約は攻撃者に誘導されうる・個人情報を含みうるため、`notify.include_summary=true` のときだけ載せます。送信元 IP を載せたくない場合は `notify.include_source_ip=false`。Slack・Discord・メールでは本文中の URL をリンクにならない形（`hxxps://`）にし、Discord の書式は無効化します。
 - **SSRF 対策**: 送信先は http / https のみで、リダイレクトは追いません。既定では、名前解決した結果がプライベート
   アドレス（ループバック・社内網・クラウドのメタデータなど）なら拒否します。許可するホストを
-  `notify.allowed_hosts` で限定することもできます。
+  `notify.allowed_hosts` で限定することもできます。検査したアドレスにそのまま接続するので、検査のあとに DNS の答えを内部アドレスに変えられても届きません（DNS リバインディング対策。Host・TLS の名前・証明書の確認は元のホスト名のままです）。メールの送信先（`notify.smtp_block_private` を有効にしたとき）も同じです。環境プロキシ（`HTTPS_PROXY`）を使う場合は、接続も名前解決もプロキシが行うため固定できません。
 - メールのパスワードは DB に保存せず、`password_env`（環境変数名）で渡すことを勧めます。使える環境変数名は `TOKIWA_NOTIFY_SMTP_*` / `TOKIWA_SMTP_PASSWORD*` と、設定 `notify.smtp_password_envs` に列挙した名前だけです（TOKIWA 自身の設定 `TOKIWA_*__*` や `ANTHROPIC_*` などの API キーは列挙しても使えません）。以前の任意の名前を使っている場合は、名前を変えるか `notify.smtp_password_envs` に追加してください（そのままでは送信が理由付きで失敗します）。
 - ユーザー名を指定する（SMTP 認証する）チャネルは STARTTLS か SSL が必要です。送信先ホスト・ポート・ユーザー名を変えたときはパスワードを入力し直してください（Webhook のヘッダ値も URL を変えたら入力し直し）。

@@ -237,6 +237,11 @@ deception:
 | `notify.smtp_password_envs` | `[]` | メールの `password_env` に使える追加の環境変数名（既定で使えるのは `TOKIWA_NOTIFY_SMTP_*` / `TOKIWA_SMTP_PASSWORD*`） |
 | `notify.smtp_allowed_hosts` / `notify.smtp_block_private` | `[]` / false | SMTP の送信先の制限（社内リレーを考え、プライベート宛ての拒否は既定 OFF） |
 | `notify.smtp_allow_plaintext_auth` | false | TLS なしの SMTP 認証を許可する |
+| `notify.outbox_enabled` | true | 届かなかった承認依頼を DB に残して再送する（false で従来どおり警告ログだけ） |
+| `notify.outbox_give_up_hours` | 24 | 再送を諦めて `failed` にするまでの時間 |
+| `notify.outbox_initial_backoff_seconds` / `notify.outbox_max_backoff_seconds` | 30 / 3600 | 再送間隔の初期値（以後 2 倍ずつ、±20 % のゆらぎ）と上限 |
+| `notify.outbox_retention_days` | 30 | 送信済み・諦めた・取り消した行を消すまでの日数 |
+| `notify.proposal_group_seconds` | 60 | 同じキャンペーン（なければインシデント）の承認依頼を、最初の 1 件の後この秒数のあいだまとめて 1 通で送る（0 でまとめない。既定値は暫定） |
 | `copilot.enabled` | true | コパイロット |
 | `copilot.tier` | `deep` | 使うモデルのティア |
 | `copilot.max_tool_iterations` | 8 | 1 回の質問でツールを使う最大回数 |

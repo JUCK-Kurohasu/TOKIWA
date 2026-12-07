@@ -148,6 +148,7 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
 | POST | /notify/channels | admin | `NotificationChannelIn` → `NotificationChannel` |
 | PATCH/DELETE | /notify/channels/{id} | admin | |
 | POST | /notify/channels/{id}/test | admin | → `{ok, error?}` |
+| GET | /notify/outbox | admin | `?status=unreached(既定: pending+failed)\|pending\|failed\|sent\|cancelled\|all&limit&offset` → `Page[OutboxItem]`（`routes/notify_outbox.py`、`schemas/notify_outbox.py`）。`OutboxItem` = `{id, created_at, updated_at, status, channel_id, channel_kind, channel_name, destination, notification_kind, severity, title, action_id?, attempts, next_attempt_at?, last_attempt_at?, expires_at?, sent_at?, last_error?}`。URL・ヘッダ・パスワードは含まない（`destination` は `scheme://host:port` のみ）。承認依頼の再送状況（#199） |
 
 ## LLM（`routes/llm.py`）
 | Method | Path | 権限 | 入出力 |

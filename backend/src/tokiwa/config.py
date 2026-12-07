@@ -763,11 +763,28 @@ class NotifySettings(BaseModel):
     # Allowed SMTP hosts ("example.com" exact, ".example.com" suffix). Empty = any host.
     smtp_allowed_hosts: list[str] = Field(default_factory=list)
     # Refuse SMTP hosts resolving to private / loopback / link-local addresses. Off by default: internal mail
-    # relays are common. Not pinned to the checked address (DNS rebinding is a residual risk, as for webhooks).
+    # relays are common. When on, the connection goes to the address that was checked (#230), like webhooks (#103).
     smtp_block_private: bool = False
     # Allow SMTP AUTH without TLS (starttls=false and ssl=false). Off: the password would cross the network in
     # clear text.
     smtp_allow_plaintext_auth: bool = False
+    # --- reliable delivery of approval requests (issue #199) ---
+    # An approval request (action.proposed) that no channel accepted (429 / timeout / 5xx ...) is kept in the
+    # database (notify_outbox) and retried with exponential back-off and jitter, so a person is not left without the
+    # request just because Slack was down for a minute. Only the channel id and the already masked text are stored.
+    outbox_enabled: bool = True
+    # Stop retrying after this many hours and record the notification as ``failed`` (listed at /api/v1/notify/outbox).
+    outbox_give_up_hours: float = Field(default=24.0, gt=0)
+    # Delay before the first retry; doubled for each further attempt (+-20 % jitter), capped by the maximum.
+    outbox_initial_backoff_seconds: float = Field(default=30.0, gt=0)
+    outbox_max_backoff_seconds: float = Field(default=3600.0, gt=0)
+    # Delivered / given-up rows are deleted after this many days.
+    outbox_retention_days: int = Field(default=30, ge=1)
+    # --- grouping of approval requests (issue #188) ---
+    # The first approval request of a campaign (incident when there is no campaign) goes out at once; further ones
+    # within this many seconds are sent together as one message ("N approval requests ..."). 0 = one message each.
+    # Every proposal stays individually visible and approvable in the UI. TODO(verify): the default (60 s) is a guess.
+    proposal_group_seconds: int = Field(default=60, ge=0)
 
 
 class CopilotSettings(BaseModel):
