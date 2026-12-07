@@ -171,7 +171,7 @@ TODO(verify): 対象ディストリの nft バージョンで上記構文と、�
 | `alert.created` | チャネルの `min_severity` 以上 | `alert:<source_ip>`（無ければ fingerprint） |
 | `incident.created` | 同上 | `incident:<id>` |
 | `incident.updated` | **重大度が上がった時のみ**（直前の重大度はメモリ保持。再起動直後は基準なしで送らない） | `incident:<id>` |
-| `action.proposed` | 承認依頼（severity=high 扱い）。`notify_action_proposals=false` で停止。ポリシーで自動承認済みなら「自動承認」文面 | `action:<type>:<target>` |
+| `action.proposed` | 承認依頼（severity=high 扱い）。`notify_action_proposals=false` で停止。ポリシーで自動承認済みなら「自動承認」文面。同じキャンペーン / インシデントの 2 件目以降は窓内でまとめる（下記）。届かなければ outbox で再送 | `action:<type>:<target>` |
 
 - 重複抑制: 同じキーは `notify.dedup_minutes`（既定 10 分）に 1 回。ただし **前回より重大度が高ければ送る**。
   少なくとも 1 チャネルへ配送成功した時だけ窓を開始。状態はメモリ（再起動で最大 1 通余分に送る程度）。
@@ -211,7 +211,8 @@ TODO(verify): 対象ディストリの nft バージョンで上記構文と、�
   許可リスト導入前に保存されたチャネルは送信時に理由付きで失敗（ログイン・接続をしない）。
 - ユーザー名付き（SMTP AUTH）は `starttls` か `ssl` が必須（`notify.smtp_allow_plaintext_auth=true` で平文 AUTH を許可）。
 - SMTP ホストの制限: `notify.smtp_allowed_hosts`（空なら制限なし）、`notify.smtp_block_private`（既定 false。社内リレーが
-  一般的なため）。名前解決結果への接続固定はしていない（webhook と同じく DNS リバインディングは残存リスク）。
+  一般的なため）。true のとき、検査した公開アドレスにそのまま接続する（#230。smtplib の再名前解決をさせない）。
+  STARTTLS / SMTPS の証明書検証（`server_hostname`）は元のホスト名で行う。
 - 送信エラーは種類だけ返す（`SMTP connection failed` / `SMTP authentication failed` / `SMTP error`）。例外型を返すと
   テスト送信ボタンが内部ポートの探索に使えるため。
 
@@ -221,7 +222,36 @@ TODO(verify): 対象ディストリの nft バージョンで上記構文と、�
 - 許可ホスト（`notify.allowed_hosts` / `response.webhook_allowed_hosts`）: `example.com` は完全一致、`.example.com` はサブドメイン含む。空なら制限なし。
 - `notify.block_private_destinations` / `response.webhook_block_private`（既定 true）: 名前解決した **全** アドレスが
   グローバルユニキャストでなければ拒否（ループバック・RFC1918・リンクローカル/メタデータ・CGNAT・ULA・予約・IPv4-mapped）。
-- 残存リスク: 名前解決と httpx の接続の間の DNS リバインディング。厳格な環境では許可ホストを設定する。
+- **DNS リバインディング対策（#103）**: 検査（名前解決 1 回）で通ったアドレスにそのまま TCP 接続する（httpcore の network backend で
+  接続先だけ差し替え。名前解決は再度行わない）。`Host` ヘッダ・TLS の SNI・証明書検証は元のホスト名のまま。複数アドレスは順に試す。
+  検査後に DNS の答えが内部アドレスに変わっても届かない。
+- 固定しない場合: `block_private` が false（検査で名前解決をしていない）、または環境プロキシ（`HTTPS_PROXY` など。`NO_PROXY` に当たる宛先を除く）
+  経由のとき。後者は接続も名前解決もプロキシが行うので、その出口ポリシー側で制限する（TOKIWA はプロキシ設定があると従来どおりプロキシを使う）。
+  `respond` の webhook executor も同じ `post_json` を通るので同様に固定される。
+
+### 承認依頼の再送キュー（outbox、#199）
+
+- `action.proposed`（承認待ちのもの）の通知が、あるチャネルで 429 / タイムアウト / 接続エラー / 5xx などで届かなかったとき、そのチャネル宛の
+  通知を DB の `notify_outbox` に残し、定期ジョブ `notify.outbox`（30 秒ごと）が **指数バックオフ（30 秒 × 2^n、上限 1 時間、±20 % ジッタ）**
+  で再送する。`Retry-After` があれば下限として守る。`notify.outbox_give_up_hours`（既定 24）を過ぎたら `failed` にして諦め、
+  監査ログ `notify.outbox_failed` に残す。401 / 404 などの再送しても直らない失敗や、拒否された送信先は再送せず、最初から `failed`。
+- 対象は承認依頼（と下記のまとめ通知）だけ。アラート・インシデント通知は従来どおり（ダイジェストと画面でカバー）。自動承認の通知も対象外。
+- **秘密は保存しない**: 行にはチャネル ID・種別・名前・`scheme://host:port` と、送信用に整形済み（制御文字除去・長さ上限・IP 非表示設定の反映）の
+  通知本文だけ。Webhook URL・ヘッダ値・SMTP パスワードは再送時にチャネルの現在の設定から読む（URL を変えれば新しい URL に送られ、
+  チャネルを消せば行は `cancelled`、無効にしている間は待つ）。
+- 重複抑制との関係（#117）: 再送が予約されている間は重複抑制の予約を残す（同じ対象の 2 通目が来ても二重に送らない）。再送されない失敗は
+  従来どおり予約を解除する。**配送は at-least-once**（タイムアウトしたが実は届いていた場合は 2 通届きうる）。
+- 一覧: `GET /api/v1/notify/outbox`（admin のみ。既定は再送中 + 諦めた分）。終端の行（sent / failed / cancelled）は
+  `notify.outbox_retention_days`（30）で削除。`notify.outbox_enabled=false` で無効（従来の「警告ログだけ」）。
+
+### 承認依頼のまとめ送り（#188 ii）
+
+- 同じキャンペーン（`alert.entities.campaign`。なければインシデント）の承認依頼は、**最初の 1 件を即時**に送り、その後
+  `notify.proposal_group_seconds`（既定 60 秒。0 で無効）の間に来た分を、窓の終わりに「同じキャンペーンで新たに N 件の承認依頼
+  （対象の一部: …）」の 1 通にまとめる（種類と対象のみ。理由の文は載せない）。窓が終わった後に新しい窓が始まり、続く分はまた
+  まとめる（キャンペーンごと・窓ごとに最大 1 通）。まとめている間に承認・却下された提案は数えず、残りが 1 件なら通常の承認依頼として送る。
+- 提案そのものは 1 件ずつ画面に出る・承認できる。まとめるのは通知だけ。まとめた通知も outbox を通る。窓の状態はメモリ（再起動で
+  最大 1 通余分に送る。停止時は集めた分を送ってから止まる）。キャンペーンもインシデントも無い提案は従来どおり 1 件ずつ送る。
 
 ## 7. 設定（調整できるところ）
 
@@ -245,7 +275,9 @@ TODO(verify): 対象ディストリの nft バージョンで上記構文と、�
 `dedup_minutes`（10）, `notify_action_proposals`（true）, `include_summary`（false）, `include_source_ip`（true）,
 `allowed_hosts`, `block_private_destinations`（true）,
 `http_timeout_seconds`（10）, `smtp_password_envs`（[]）, `smtp_allowed_hosts`（[]）, `smtp_block_private`（false）,
-`smtp_allow_plaintext_auth`（false）。
+`smtp_allow_plaintext_auth`（false）, `outbox_enabled`（true）, `outbox_give_up_hours`（24）,
+`outbox_initial_backoff_seconds`（30）, `outbox_max_backoff_seconds`（3600）, `outbox_retention_days`（30）,
+`proposal_group_seconds`（60。`TODO(verify)`: 既定値は実運用で調整する）。
 
 ## 8. API
 

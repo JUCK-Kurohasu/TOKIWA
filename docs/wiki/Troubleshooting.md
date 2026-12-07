@@ -96,6 +96,13 @@ Gate v0.1 は WebSocket に対応していません（501 を返します）。W
 `response.propose_dropped_low_trust` に記録されます。Gate には `--scope ingest --scope gate` のトークンを使ってください。人が提案する
 ことはできますが、自動承認はされません。
 
+**承認依頼の通知が Slack などに届かない**
+承認依頼は、チャネルが 429・タイムアウト・5xx を返しても、送信キューに残して再送します（最大 `notify.outbox_give_up_hours` = 24 時間）。
+管理者は API `GET /api/v1/notify/outbox` で、再送中（`pending`）と諦めた（`failed`）通知を、チャネル・最後のエラーつきで確認できます。
+`failed` の `last_error` が `HTTP 404` / `HTTP 401` ならチャネルの URL やトークンを直してください（再送しても直りません）。
+`destination refused` は送信先の制限（`notify.allowed_hosts` / `notify.block_private_destinations`）に当たっています。承認待ちの提案は通知が
+届かなくても 画面の「対処」ページに出ています。同じキャンペーンの承認依頼は `notify.proposal_group_seconds` の間まとめて 1 通になります。
+
 **承認待ちの対処が多すぎる**
 同じ種類・同じ対象の提案は 1 つにまとめられますが、送信元ごとには作られます。LLM に回す最低重大度
 （`triage.min_severity_for_llm`）を上げるか、明らかに不要な提案は却下してください。誤検知の多い検知器は
