@@ -72,6 +72,22 @@ Gate は「トークン + 送信元アドレス」で区別するため、リバ
 
 - 既定 60 分（`response.default_ttl_minutes`）、上限 7 日（`response.max_ttl_minutes`）。上限を超える指定は切り詰められます。
 - 期限が来ると自動的に解除されます。
+- **再犯は TTL が延びます（既定で有効）**。同じ種類・同じ対象に、過去 30 日（`response.ttl_escalation_lookback_days`）に実行されて期限切れになった対処があると、n 回目の TTL は段階（`response.ttl_escalation_steps_minutes`、既定は 60 → 360 → 1440 分で最後の値を繰り返す）まで長くなります。「2 回目の遮断 → TTL 360 分」のように **提案の理由に書かれる**ので、承認する人はその値を見てから承認できます。却下・失敗・取り消しは数えません。人が TTL を明示した提案は変えません。**自動承認される提案には段階延長を適用しません**（人が見ていない延長をしないため）。`response.ttl_escalation_enabled: false` で無効にできます。
+- **攻撃が続く間の延長（既定 OFF）**: `response.extend_on_evidence` を有効にすると、有効な Gate 対処と同じ対象に新しいアラートの証拠が来たとき、期限を「今 + 基本 TTL」まで延ばします（最長で実行から `max_ttl_minutes`）。延長は監査ログ（`response.extend`）に残ります。nftables の遮断は延長しません。
+
+## 承認前に表示される判断材料
+
+ネットワーク対象の提案には、作る時点の調査結果が付きます（承認画面で確認できるよう、API の `result` と提案の理由に記録）。
+
+- **影響見積もり**: 直近 24 時間（`response.impact_window_hours`）に同じ IP を使った別のセッション数・User-Agent の種類数・ログインに成功したユーザー数。どれかが控えめなしきい値（`impact_max_sessions` 10、`impact_max_user_agents` 4、`impact_max_login_users` 1）を超えると、**自動承認せず**警告を付けます。`shared_cidrs` に載っていない共有 IP（公開 VPN・Tor 出口・クラウド NAT）への安全弁です。ログイン成功ユーザー数は、認証イベントがテレメトリにあるときだけ数えます（無ければ「不明」）。
+- **X-Forwarded-For 由来**: 証拠の送信元が `X-Forwarded-For` から決まったもの（Gate のラベル `gate.peer_ip` が送信元と違う）なら、フラグ `xff_derived` と理由文「X-Forwarded-For 由来」を付けます。ヘッダは詐称され得ます。`gate.trust_forwarded_for` が有効で `gate.trusted_proxies` が空、かつ全アドレスで待ち受けている Gate は、起動時にエラーログで警告します（既定の挙動は変えていません）。
+- **Gate を通らない経路**: 同じ IP のイベントに `gate.*` 以外の dataset（nginx.access など）があると、「この経路は Gate を通らないので遮断されません」と dataset の一覧を付けます。
+
+> 💡 自動承認は `block_ip` ではなく `tarpit` / `rate_limit` / `deceive` に限ることを勧めます。遮断は、共有 IP で無関係の利用者を巻き込むと影響が大きいためです。
+
+## 資産を遮断から守る
+
+資産台帳の資産ごとに「遮断から保護」（`protected_from_block`、既定 OFF）を設定できます。ON の資産の IP と重なる対象は、`protected_cidrs` と同じく提案・実行・配信のどの段階でも拒否され（理由に資産名）、すでに有効な対処は 30 秒以内に取り消されます。侵害された自社サーバーを遮断したい場面があるので、既定は OFF です。Suricata / Zeek 由来のアラートでは、攻撃元（`attacker_ip`）だけが対処の対象になり、被害側（`victim_ip`）や攻撃元の分からない IDS アラートの送信元は対象になりません。
 
 ## 自動承認（既定 OFF）
 

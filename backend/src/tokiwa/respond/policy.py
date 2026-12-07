@@ -34,7 +34,9 @@ from tokiwa.respond.validate import (
     MAX_TARPIT_MS,
     ActionValidationError,
     Network,
+    ProtectedAssets,
     format_network,
+    protected_asset_networks,
     validate_network_target,
 )
 from tokiwa.schemas.response import ActionStatus, DecoyRoute, GatePolicy
@@ -54,14 +56,14 @@ def auto_approve_allowed(action_type: ActionType, settings: ResponseSettings | N
 
 
 def refused_by_settings(
-    rows: list[ResponseActionRow], settings: ResponseSettings
+    rows: list[ResponseActionRow], settings: ResponseSettings, protected_assets: ProtectedAssets = ()
 ) -> tuple[list[ResponseActionRow], list[tuple[ResponseActionRow, str]]]:
     """Split active network rows into (still allowed, refused with the reason) under the current settings."""
     allowed: list[ResponseActionRow] = []
     refused: list[tuple[ResponseActionRow, str]] = []
     for row in rows:
         try:
-            validate_network_target(row.target, settings)
+            validate_network_target(row.target, settings, protected_assets)
         except ActionValidationError as exc:
             refused.append((row, str(exc)))
             continue
@@ -213,7 +215,7 @@ async def enforceable_gate_rows(
             .scalars()
             .all()
         )
-    allowed, refused = refused_by_settings(rows, s)
+    allowed, refused = refused_by_settings(rows, s, await protected_asset_networks())
     if refused:
         # Not served from now on; the expiry job moves the rows to "reverted" (with an audit entry).
         log.debug("gate policy: %d active actions refused by current settings", len(refused))

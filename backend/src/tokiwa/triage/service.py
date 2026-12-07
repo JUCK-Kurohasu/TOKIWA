@@ -60,7 +60,7 @@ from tokiwa.triage.evidence import (
     alert_subject,
     incident_subject,
     load_context,
-    normalize_action_target,
+    role_filtered_targets,
     rule_actor_type,
     select_alert_evidence,
     select_incident_evidence,
@@ -343,7 +343,9 @@ class TriageService:
             # the analyst just cleared. (A forced re-triage of an alert that already was one proposes as before.)
             log.info("triage: alert %s marked false_positive during triage; proposals withheld", alert_id)
             return alert
-        await self._propose_actions(record, ctx, alert_id=alert.id, incident_id=alert.incident_id)
+        await self._propose_actions(
+            record, ctx, alert_id=alert.id, incident_id=alert.incident_id, subject=subject
+        )
         return alert
 
     # -- incidents --
@@ -420,7 +422,7 @@ class TriageService:
             incident = Incident.model_validate(row)
         self._remember_signature(key, sig)
         await bus.publish("incident.updated", incident)
-        await self._propose_actions(record, ctx, alert_id=None, incident_id=incident.id)
+        await self._propose_actions(record, ctx, alert_id=None, incident_id=incident.id, subject=subject)
         return incident
 
     # -- verdicts --
@@ -563,7 +565,13 @@ class TriageService:
     # -- response proposals --
 
     async def _propose_actions(
-        self, record: TriageRecord, ctx: TriageContext, *, alert_id: str | None, incident_id: str | None
+        self,
+        record: TriageRecord,
+        ctx: TriageContext,
+        *,
+        alert_id: str | None,
+        incident_id: str | None,
+        subject: TriageSubject | None = None,
     ) -> None:
         actions = record.result.recommended_actions
         if not actions:
@@ -576,9 +584,19 @@ class TriageService:
         cfg = get_settings()
         campaigns = _campaign_ips(ctx.events)
         for act in actions:
-            target = normalize_action_target(act.target, evidence_ips)
+            # Audit #217: with detector-assigned roles (attacker_ip / victim_ip) only the attacker is a target.
+            permitted = role_filtered_targets(
+                [act.target],
+                evidence_ips,
+                subject.attacker_ips if subject else (),
+                subject.no_target_ips if subject else (),
+            )
+            target = permitted[0] if permitted else None
             if target is None:
-                log.info("triage: dropping %s proposal; target not an evidenced source IP", act.action_type)
+                log.info(
+                    "triage: dropping %s proposal; target not an evidenced source IP (or a victim)",
+                    act.action_type,
+                )
                 continue
             reason = act.reason
             # ADR-0008 C (#24): an actor rotating addresses inside its prefix gets one proposal for the prefix,

@@ -24,7 +24,7 @@ from tokiwa.llm.mock import register_mock_responder
 from tokiwa.schemas.alerts import AlertCategory
 from tokiwa.schemas.common import ActorType, Severity
 from tokiwa.schemas.triage import ActionType, RecommendedAction, TriageResult
-from tokiwa.triage.evidence import TriageSubject, normalize_action_target
+from tokiwa.triage.evidence import TriageSubject, role_filtered_targets
 
 log = logging.getLogger(__name__)
 
@@ -140,12 +140,13 @@ def _recommend(
     sev = Severity(subject.severity)
     if not sev.at_least(Severity.HIGH):
         return []
-    target = next(
-        (ip for ip in (normalize_action_target(s, evidence_source_ips) for s in subject.source_ips) if ip),
-        None,
+    # Audit #217: a detector-assigned attacker_ip is the target (a victim_ip never is); otherwise an evidenced source.
+    targets = role_filtered_targets(
+        subject.source_ips, evidence_source_ips, subject.attacker_ips, subject.no_target_ips
     )
-    if target is None:
+    if not targets:
         return []
+    target = targets[0]
     ja = lang == "ja"
     if sev == Severity.CRITICAL:
         action, reason = (
@@ -168,11 +169,10 @@ def _recommend(
             if ja
             else "Rate limit based on a high-severity rule verdict",
         )
-    return [
-        RecommendedAction(
-            action_type=action, target=target, reason=reason, ttl_minutes=DEFAULT_ACTION_TTL_MINUTES
-        )
-    ]
+    # The base TTL is the configured default (response.default_ttl_minutes, 60 minutes unless changed). A target that
+    # was blocked before gets a longer one when the proposal is stored (respond.service, audit #129).
+    ttl = min(10080, max(1, get_settings().response.default_ttl_minutes or DEFAULT_ACTION_TTL_MINUTES))
+    return [RecommendedAction(action_type=action, target=target, reason=reason, ttl_minutes=ttl)]
 
 
 def rule_based_triage(

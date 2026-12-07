@@ -72,6 +72,42 @@ proposed ──approve──▶ approved ──executor 成功──▶ active �
 - 取り消しの executor が失敗して `active` に戻っても抑止は残る（抑止は提案を止めるだけで何も実行しない）。
 - 期限切れ（TTL）は人間の判断ではないので抑止を作らない。
 
+### 1.2 提案時の判断材料と TTL の段階延長（監査 #129 / #186 / #187 / #202 / #217）
+
+ネットワーク対象（block_ip / rate_limit / tarpit / deceive / nftables_block）の提案は、作る時点で次を集めて
+`result`（API では `ResponseAction.result`）に記録し、`result.validation_notes` と `reason` の末尾にも日本語で書く。承認する人は
+これを見てから承認できる。**どれも承認を省かない**。変えるのは TTL と、自動承認が止まるかどうかだけ。
+
+| `result` のキー | 内容 | 自動承認への影響 |
+|---|---|---|
+| `ttl_escalation` | `nth_block`（この対象への何回目の遮断か）、`prior_blocks`、`base_ttl_minutes`、`applied`、`ttl_minutes`、`step_minutes`、`skipped`（`auto_approved` / `explicit_ttl` / `not_longer`） | なし |
+| `impact_estimate` | 直近 `impact_window_hours` の `sessions`・`other_sessions`（証拠のセッションを除く）、`user_agents`・`other_user_agents`、`login_users`（認証イベントが無ければ null）、`auth_events`、`limits`、`exceeded`、`truncated` | `exceeded` が空でなければ **自動承認しない**（監査 `response.auto_approve_withheld`、`reason: high_impact`） |
+| `xff_derived` / `xff` | 証拠イベントの送信元が `X-Forwarded-For` 由来（ラベル `gate.peer_ip` があって送信元と違う）。`xff` に件数と TCP 接続元 | なし（フラグと理由文のみ） |
+| `gate_coverage` | 同じ IP の直近 `gate_coverage_window_hours` の dataset 別件数、`non_gate_datasets`、`covered_by_gate`。Gate 以外の dataset があれば注記「この経路は Gate を通らないので遮断されません」 | なし |
+| `flags` | 上のうち該当したもの: `xff_derived` / `high_impact` / `non_gate_path` | - |
+
+**TTL の段階延長（#129 (b)、既定で有効）**: 同じ型・同じ対象（完全一致。重なるプレフィックスは数えない: 期限切れの /24 は
+その中の 1 アドレスの再犯を意味せず、逆も同様）に、過去 `ttl_escalation_lookback_days`（30）日に **実行されて期限切れになった**
+遮断があれば、n 回目の TTL は `max(要求された TTL, steps[n-1])`（既定 steps = 60 → 360 → 1440 分、最後の値を繰り返す）を
+`max_ttl_minutes` で頭打ちにしたもの。初回は要求どおり（60 分）。数えない: 却下・失敗・取り消し（人間か設定が「誤り」と判断した）。
+人が API で明示した TTL は変えない。**自動承認される提案には適用しない**（人が見ていない延長をしないため。`ttl_escalation.skipped =
+auto_approved`、理由文に明記）。実行された対処の期限は実行時に決まる（`expires_at = executed_at + ttl`）。
+
+**期限の延長（#129 (a)、既定 off: `extend_on_evidence`）**: 有効な Gate 対処と同じ型・対象に、**まだ見ていないアラート / インシデント**
+（`alert_id`、なければ `incident_id`）の提案が来たら、期限を `max(今の期限, 今 + default_ttl_minutes)` に延ばす（アラートごとの加算ではなく
+スライド）。`executed_at + max_ttl_minutes` を超えない。監査 `response.extend`（from / to / ref / capped）と `result.extensions`。
+nftables_block は延ばさない（nft の element が自前のカーネル側タイムアウトを持つため）。期限切れ直後の再提案を自動承認する案 (d) は採らない。
+
+**自動承認の推奨範囲（#187）**: 自動承認は `block_ip` ではなく `tarpit` / `rate_limit` / `deceive` に限ることを勧める。遮断は
+共有 IP（公開 VPN・Tor 出口・クラウド NAT。`shared_cidrs` に載っていないもの）で無関係の利用者を巻き込むと影響が大きい。
+`impact_*` のしきい値はその安全弁だが、検出できるのは自分のテレメトリに映った範囲だけ。
+
+**資産の保護（#217）**: 資産台帳の `protected_from_block`（既定 false）が true の資産の IP / CIDR と重なる対象は、`protected_cidrs` と
+同じく提案時・実行直前・Gate への配信時に拒否され（理由に資産名）、有効な対処は 30 秒以内に `reverted`（監査 `response.auto_revert`）。
+侵害された自社サーバーを遮断したいことがあるので既定は off。net_ids 由来のアラートは、エンティティ `attacker_ip` があればそれを対象にし、
+`victim_ip` は決して対象にしない。IDS アラート（`net.ids_alert`）で `attacker_ip` が無いものは、`source_ip`（自組織のホストかもしれない）に
+フォールバックせず対象なしにする。
+
 ## 2. 安全性（FR-12）
 
 1. **承認なしに実行されない**。`_execute()` は DB の行が `approved` かつ `approved_by` / `approved_at` 付きでなければ拒否。
@@ -118,6 +154,7 @@ tarpit は **防御側の資源も消費する**（Gate は要求ごとに接続
 - `protected_cidrs`（既定 `127.0.0.0/8`, `::1/128`）と **重なる**（内包・被内包の両方向）。
 - `protect_server_addresses=true`（既定）のとき、サーバー自身のインタフェースアドレス（psutil、キャッシュ）。
 - `block_private_targets=true` のとき、プライベート / ULA / リンクローカル（管理網保護。ラボでは既定 off）。
+- 資産台帳で `protected_from_block` が true の資産の IP / CIDR と重なる（#217。理由に資産名）。
 
 正規化: ホストビットを落とす（`203.0.113.77/24` → `203.0.113.0/24`）、/32・/128 は素のアドレス、
 IPv4-mapped IPv6 は IPv4 に。未知の params キー、型違い（bool / 文字列の数値）は拒否。
@@ -262,6 +299,10 @@ TODO(verify): 対象ディストリの nft バージョンで上記構文と、�
 | auto_approve_enabled / auto_approve_actions | false / [] | 自動承認の 2 キー |
 | auto_approve_cooldown_minutes | 1440 | 人間が却下・取り消した型 + 対象は、この時間自動承認しない（0 で無効。§1.1） |
 | default_ttl_minutes / max_ttl_minutes | 60 / 10080 | TTL 既定と上限（超過は切り詰め、`result.validation_notes` に記録） |
+| ttl_escalation_enabled / ttl_escalation_steps_minutes / ttl_escalation_lookback_days | true / [60, 360, 1440] / 30 | 再犯の TTL 段階延長（§1.2。値は `TODO(verify)`: 実運用の再犯データで調整） |
+| extend_on_evidence | false | 有効な Gate 対処に新しい証拠が来たら期限を延ばす（§1.2） |
+| impact_window_hours / impact_max_sessions / impact_max_user_agents / impact_max_login_users | 24 / 10 / 4 / 1 | 影響見積もりの窓としきい値（超過で自動承認しない。0 時間で無効。`TODO(verify)`） |
+| gate_coverage_window_hours | 24 | 「Gate を通らない dataset」を調べる窓（0 で無効） |
 | protected_cidrs | 127.0.0.0/8, ::1/128 | 絶対に対象にしない範囲（管理端末・監視系・上流 LB を足す）。追加すると **有効な対処からも** 次の配信で外れ、30 秒以内（または再起動時）に `reverted` |
 | protect_server_addresses | true | サーバー自身の IP を保護 |
 | block_private_targets | false | プライベート宛を拒否（本番の管理網保護） |

@@ -40,6 +40,7 @@ class AssetUpdate(BaseModel):
     owner: str | None = Field(default=None, max_length=128)
     tags: list[str] | None = None
     notes: str | None = None
+    protected_from_block: bool | None = None
 
 
 def _normalize_ips(ips: list[str]) -> list[str]:
@@ -86,6 +87,10 @@ def _values(data: dict[str, Any]) -> dict[str, Any]:
             values[key] = [str(t).strip() for t in (value or []) if str(t).strip()]
         elif key == "hostname":
             values[key] = (value or "").strip() or None
+        elif key == "protected_from_block":
+            if value is None:
+                raise HTTPException(422, "protected_from_block must not be null")
+            values[key] = bool(value)
         else:
             values[key] = value
     return values
@@ -145,7 +150,11 @@ async def create_asset(
     session.add(row)
     await session.flush()
     await record_audit(
-        user.username, "asset.create", target=row.id, details={"name": row.name}, session=session
+        user.username,
+        "asset.create",
+        target=row.id,
+        details={"name": row.name, "protected_from_block": bool(row.protected_from_block)},
+        session=session,
     )
     await session.commit()
     invalidate_asset_index()
@@ -164,13 +173,18 @@ async def update_asset(
 ) -> Asset:
     row = await _get_or_404(session, asset_id)
     values = _values(body.model_dump(exclude_unset=True))
+    details: dict[str, Any] = {"fields": sorted(values)}
+    if "protected_from_block" in values:
+        # Audit #217: switching the protection off lets blocks on this asset's addresses through again.
+        details["protected_from_block"] = {
+            "old": bool(row.protected_from_block),
+            "new": values["protected_from_block"],
+        }
     for key, value in values.items():
         setattr(row, key, value)
     row.updated_at = utcnow()
     await session.flush()
-    await record_audit(
-        user.username, "asset.update", target=row.id, details={"fields": sorted(values)}, session=session
-    )
+    await record_audit(user.username, "asset.update", target=row.id, details=details, session=session)
     await session.commit()
     invalidate_asset_index()
     if "software" in values:

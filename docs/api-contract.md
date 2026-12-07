@@ -92,7 +92,7 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
 | POST | /hosts/baselines/learn | analyst | `{host}` 現在の open listener のうち未許可のものをベースライン化 → **作成した** `PortBaseline[]`（全 IF バインドは allow_public=true。未知ホストは 404） |
 | GET | /assets | user | `?q&kind` → `Page[Asset]` |
 | POST | /assets | analyst | `AssetIn` → `Asset`（201。作成後にバックグラウンドで脆弱性照合） |
-| GET/PATCH/DELETE | /assets/{id} | user/analyst | PATCH は部分更新（software 変更で再照合）、DELETE は 204（一致も削除） |
+| GET/PATCH/DELETE | /assets/{id} | user/analyst | PATCH は部分更新（software 変更で再照合）、DELETE は 204（一致も削除）。`protected_from_block`（既定 false）が true の資産の IP と重なる対象への対処は拒否される（#217。null は 422、変更は監査 `asset.update` に old / new） |
 
 ## 検知・ルール（`routes/detectors.py`, `routes/rules.py`）
 | GET | /detectors | user | → `DetectorInfo[]` |
