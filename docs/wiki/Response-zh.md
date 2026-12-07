@@ -72,6 +72,22 @@ Gate 按“令牌 + 来源地址”区分，因此位于同一反向代理之后
 
 - 默认 60 分钟（`response.default_ttl_minutes`），上限 7 天（`response.max_ttl_minutes`）。超过上限的指定值会被截断。
 - 到期后自动解除。
+- **累犯的 TTL 会变长（默认启用）**。如果在过去 30 天（`response.ttl_escalation_lookback_days`）内，对相同类型、相同目标执行过并已到期的处置，则第 n 次的 TTL 会按阶梯（`response.ttl_escalation_steps_minutes`，默认 60 → 360 → 1440 分钟，之后重复最后一个值）变长。它会像“第 2 次封禁 → TTL 360 分钟”这样 **写在提议的理由中**，批准者可以先看到该值再批准。已拒绝、失败和已撤销的不计入。由人明确指定了 TTL 的提议不会改动。**自动批准的提议不适用阶梯延长**（避免在没有人查看的情况下延长）。可用 `response.ttl_escalation_enabled: false` 关闭。
+- **攻击持续期间的延长（默认 OFF）**：启用 `response.extend_on_evidence` 后，当与生效中的 Gate 处置相同的目标出现新告警的证据时，会把到期时间延长到“现在 + 基本 TTL”（最长为自执行起 `max_ttl_minutes`）。延长会记入审计日志（`response.extend`）。nftables 的封禁不会延长。
+
+## 批准前显示的判断依据
+
+针对网络目标的提议会附带创建时的调查结果（记录在 API 的 `result` 和提议的理由中，以便在批准界面确认）。
+
+- **影响估算**：最近 24 小时（`response.impact_window_hours`）内使用同一 IP 的其他会话数、User-Agent 的种类数，以及登录成功的用户数。只要有一项超过保守的阈值（`impact_max_sessions` 10、`impact_max_user_agents` 4、`impact_max_login_users` 1），就 **不会自动批准** 并附上警告。这是针对未列入 `shared_cidrs` 的共享 IP（公共 VPN、Tor 出口、云 NAT）的安全阀。登录成功的用户数只在遥测中有认证事件时才统计（否则为“未知”）。
+- **来自 X-Forwarded-For**：如果证据的来源是由 `X-Forwarded-For` 决定的（Gate 的标签 `gate.peer_ip` 与来源不同），会附上标志 `xff_derived` 和理由文字“来自 X-Forwarded-For”。该请求头可能被伪造。`gate.trust_forwarded_for` 已启用、`gate.trusted_proxies` 为空且监听所有地址的 Gate，会在启动时以错误日志发出警告（默认行为没有改变）。
+- **不经过 Gate 的路径**：如果同一 IP 的事件中含有 `gate.*` 以外的 dataset（如 nginx.access），会附上“该路径不经过 Gate，因此不会被封禁”以及 dataset 的列表。
+
+> 💡 建议把自动批准限定在 `tarpit` / `rate_limit` / `deceive`，而不是 `block_ip`。封禁一旦波及共享 IP 后面的无关用户，影响很大。
+
+## 保护资产不被封禁
+
+资产台账中的每个资产都可以设置“Protect from blocking（防止被封禁）”（`protected_from_block`，默认 OFF）。与已开启该项的资产 IP 重叠的目标，与 `protected_cidrs` 一样，会在提议、执行和下发的每个阶段被拒绝（理由中会写明资产名称），已经生效的处置会在 30 秒内被撤销。有时需要封禁被入侵的自家服务器，因此默认为 OFF。对于来自 Suricata / Zeek 的告警，只有攻击源（`attacker_ip`）会成为处置的目标，受害方（`victim_ip`）以及攻击源不明的 IDS 告警的来源不会成为目标。
 
 ## 自动批准（默认 OFF）
 
@@ -134,10 +150,12 @@ nft add rule inet tokiwa input ip6 saddr @blocklist6 drop
 | 提议处置 | 作为批准请求发送（可通过 `notify.notify_action_proposals` 停用） |
 
 - 相同内容每 10 分钟最多发送 1 次（`notify.dedup_minutes`）。但严重级别上升时仍会发送。
+- **审批请求没有送达时**：如果 Slack 等返回 429、超时或 5xx，审批请求没有送达，就没有人能批准，处置会停滞。因此只有审批请求会保存在 DB 的发送队列（outbox）中，并以逐渐拉长的间隔（从 30 秒到最长 1 小时，带抖动）重发。超过 `notify.outbox_give_up_hours`（默认 24 小时）后放弃，标记为 `failed` 并记入审计日志。重发也无法解决的失败（401、404 等）一开始就是 `failed`。管理员可以通过 API `GET /api/v1/notify/outbox` 查看重发中和已放弃的通知（界面今后提供）。队列中不保存 Webhook 的 URL 和密码，发送时从渠道的当前设置中读取。偶尔会重复送达（超时但实际上已送达的情况）。
+- **同一活动（campaign）的审批请求会合并发送**：第一条立即发送，在 `notify.proposal_group_seconds`（默认 60 秒，0 表示不合并）内同一活动（没有则为同一事件（incident））新增的部分，会合并为一封“新增 N 条审批请求”。提议会逐条显示在界面中，可以分别批准或拒绝。合并的只是通知。
 - 通知的语言由 `notify.language`（`ja` / `en` / `both`）决定。链接使用 `notify.public_ui_url`。
 - 默认情况下，处置的审批请求只包含类型、目标、TTL、提议者和指向界面的链接。LLM 写的理由和安全事件摘要可能被攻击者诱导、也可能含有个人信息，因此仅在 `notify.include_summary=true` 时包含。若不想包含来源 IP，请设置 `notify.include_source_ip=false`。在 Slack、Discord 和邮件中，正文里的 URL 会改为不可点击的形式（`hxxps://`），并禁用 Discord 的格式。
 - **SSRF 防护**：发送目标仅限 http / https，且不跟随重定向。默认情况下，如果域名解析的结果是私有
   地址（回环地址、内网、云元数据等），则拒绝发送。也可以通过
-  `notify.allowed_hosts` 限定允许的主机。
+  `notify.allowed_hosts` 限定允许的主机。会直接连接到已检查的地址，因此即使检查之后 DNS 的应答被改成内部地址，也无法送达（DNS rebinding 防护；Host、TLS 名称和证书验证仍使用原始主机名）。邮件的发送目标（启用 `notify.smtp_block_private` 时）也一样。使用环境代理（`HTTPS_PROXY`）时，连接和域名解析都由代理完成，因此无法固定地址。
 - 建议不要将邮件密码保存在数据库中，而是通过 `password_env`（环境变量名）传入。可用的环境变量名仅限 `TOKIWA_NOTIFY_SMTP_*` / `TOKIWA_SMTP_PASSWORD*` 以及在设置 `notify.smtp_password_envs` 中列出的名称（TOKIWA 自身的设置 `TOKIWA_*__*` 和 `ANTHROPIC_*` 等 API 密钥即使列出也不能使用）。如果之前使用了其他名称，请重命名该变量或将其加入 `notify.smtp_password_envs`（否则发送会失败并给出原因）。
 - 指定了用户名（SMTP 认证）的渠道必须使用 STARTTLS 或 SSL。更改主机、端口或用户名时请重新输入密码（更改 Webhook 的 URL 时也请重新输入头部值）。
