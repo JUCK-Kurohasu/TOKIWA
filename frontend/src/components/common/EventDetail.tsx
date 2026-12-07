@@ -12,8 +12,10 @@ import type { HttpInfo, TkEvent } from "@/api/types";
 import { Time } from "@/components/common/Time";
 import { Badge } from "@/components/ui";
 
-import { useLocal } from "@/lib/i18n";
+import { type Lang, useLang, useLocal } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { EventNotes } from "./EventNotes";
+import { readSynSummary, synSummaryLine } from "./eventNotes";
 import { JsonView } from "./index";
 import { escapeInvisible } from "./invisible";
 import { fmt } from "./opsLabels";
@@ -169,7 +171,9 @@ function KV({ rows }: { rows: [string, unknown][] }) {
   );
 }
 
-function summaryLine(e: TkEvent): string {
+function summaryLine(e: TkEvent, lang: Lang): string {
+  const syn = readSynSummary(e);
+  if (syn) return synSummaryLine(syn, lang);
   if (e.http) {
     const h = e.http;
     return `${h.method ?? ""} ${h.path ?? ""}${h.query ? `?${h.query}` : ""} → ${h.status ?? "-"}`.trim();
@@ -218,6 +222,7 @@ export function EventDetail({
       message: "Message",
     },
   });
+  const { lang } = useLang();
   const [open, setOpen] = useState(defaultOpen);
   const [raw, setRaw] = useState(false);
   const src = endpoint(event.source);
@@ -248,7 +253,7 @@ export function EventDetail({
         </span>
         {src && <span className="shrink-0 font-mono text-xs">{src}</span>}
         <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted">
-          <SafeText text={summaryLine(event)} />
+          <SafeText text={summaryLine(event, lang)} />
         </span>
         <InvisibleCharsBadge value={event} compact />
         {cited && (
@@ -281,6 +286,8 @@ export function EventDetail({
             {event.source?.geo_country && <span>{event.source.geo_country}</span>}
             {event.source?.asn_org && <span>{event.source.asn_org}</span>}
           </div>
+
+          <EventNotes event={event} />
 
           {event.http && <HttpView http={event.http} />}
 
