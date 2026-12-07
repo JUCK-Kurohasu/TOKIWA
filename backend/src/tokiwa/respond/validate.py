@@ -7,7 +7,7 @@ Everything an executor ever sees comes out of :func:`validate_action`:
 - ``ttl_minutes``: required for reversible actions, capped at ``response.max_ttl_minutes``.
 
 Self-lockout protection: network targets must not overlap ``response.protected_cidrs`` (loopback by default)
-or this server's own interface addresses, must not be broader than ``min_prefix_v4/v6``, and are never
+this server's own interface addresses or an asset flagged ``protected_from_block``, must not be broader than ``min_prefix_v4/v6``, and are never
 unspecified / multicast / broadcast addresses. Private targets can be refused with
 ``response.block_private_targets`` (management networks).
 """
@@ -18,7 +18,7 @@ import ipaddress
 import logging
 import re
 import socket
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
@@ -29,6 +29,10 @@ from tokiwa.schemas.triage import ActionType
 log = logging.getLogger(__name__)
 
 Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+# (network, asset name) of the addresses of assets flagged ``protected_from_block`` (audit #217). The validators are
+# synchronous and the flag lives in the database, so every async caller loads them (:func:`protected_asset_networks`)
+# and passes them in; the default (none) means "no asset protection", never an implicit global lookup.
+ProtectedAssets = Sequence[tuple[Network, str]]
 
 # Actions enforced by the Gate from DB state (GET /api/v1/gate/policy).
 GATE_ACTIONS: frozenset[ActionType] = frozenset(
@@ -161,7 +165,32 @@ def parse_network(target: str) -> Network:
     return net
 
 
-def validate_network_target(target: str, settings: ResponseSettings) -> str:
+async def protected_asset_networks() -> list[tuple[Network, str]]:
+    """Addresses of assets with ``protected_from_block`` set (audit #217). One small query; callers pass the result on."""
+    from sqlalchemy import select
+
+    from tokiwa.db.models.intel import AssetRow
+    from tokiwa.db.session import session_scope
+
+    out: list[tuple[Network, str]] = []
+    async with session_scope() as session:
+        rows = (
+            await session.execute(
+                select(AssetRow.name, AssetRow.ips).where(AssetRow.protected_from_block.is_(True))
+            )
+        ).all()
+    for name, ips in rows:
+        for raw in ips or []:
+            try:
+                out.append((ipaddress.ip_network(str(raw).strip(), strict=False), str(name)))
+            except ValueError:
+                log.error("ignoring invalid address %r of protected asset %r", raw, name)
+    return out
+
+
+def validate_network_target(
+    target: str, settings: ResponseSettings, protected_assets: ProtectedAssets = ()
+) -> str:
     net = parse_network(target)
     min_prefix = settings.min_prefix_v4 if net.version == 4 else settings.min_prefix_v6
     if net.prefixlen < min_prefix:
@@ -174,6 +203,12 @@ def validate_network_target(target: str, settings: ResponseSettings) -> str:
     for p in protected_networks(settings):
         if p.version == net.version and net.overlaps(p):
             raise ActionValidationError(f"target {format_network(net)} overlaps protected network {p}")
+    for asset_net, asset_name in protected_assets:
+        if asset_net.version == net.version and net.overlaps(asset_net):
+            raise ActionValidationError(
+                f"target {format_network(net)} overlaps asset {asset_name!r} ({asset_net}), which is protected "
+                "from blocking (asset setting protected_from_block)"
+            )
     if settings.block_private_targets and (net.is_private or net.is_link_local):
         raise ActionValidationError(
             f"target {format_network(net)} is a private address (response.block_private_targets)"
@@ -253,6 +288,7 @@ def validate_action(
     incident_id: str | None = None,
     alert_id: str | None = None,
     settings: ResponseSettings | None = None,
+    protected_assets: ProtectedAssets = (),
 ) -> ValidatedAction:
     """Validate a proposal (or re-validate a stored action right before execution)."""
     s = settings or get_settings().response
@@ -265,7 +301,7 @@ def validate_action(
     notes: list[str] = []
 
     if atype in NETWORK_ACTIONS:
-        norm_target = validate_network_target(target, s)
+        norm_target = validate_network_target(target, s, protected_assets)
         if atype is ActionType.NFTABLES_BLOCK and "/" in norm_target:
             raise ActionValidationError("nftables_block accepts a single IP address only")
     elif atype is ActionType.DEPLOY_CANARY:
@@ -282,7 +318,9 @@ def validate_action(
             # A webhook usually hands the target to an external firewall/SOAR: same lockout guard as
             # network actions. A notify only mentions it.
             norm_target = (
-                validate_network_target(stripped, s) if atype is ActionType.WEBHOOK else format_network(net)
+                validate_network_target(stripped, s, protected_assets)
+                if atype is ActionType.WEBHOOK
+                else format_network(net)
             )
         elif _SAFE_IDENT.match(stripped):
             norm_target = stripped

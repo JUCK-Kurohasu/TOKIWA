@@ -33,19 +33,21 @@ from sqlalchemy import func, select, update
 
 from tokiwa.audit import record_audit
 from tokiwa.bus import bus
-from tokiwa.config import get_settings
+from tokiwa.config import ResponseSettings, get_settings
 from tokiwa.db.models.response import ResponseActionRow
 from tokiwa.db.models.response_suppression import ResponseSuppressionRow
 from tokiwa.db.session import session_scope
-from tokiwa.respond import suppress
+from tokiwa.respond import insight, suppress
 from tokiwa.respond.executors import ExecutionRequest, ExecutorError, get_executor
 from tokiwa.respond.policy import auto_approve_allowed, refused_by_settings
 from tokiwa.respond.suppress import ActionSuppressed
 from tokiwa.respond.validate import (
+    GATE_ACTIONS,
     NETWORK_ACTIONS,
     ONE_SHOT_ACTIONS,
     ActionValidationError,
     ValidatedAction,
+    protected_asset_networks,
     shared_network,
     validate_action,
 )
@@ -205,8 +207,15 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
 
     A matching suppression (audit #63) drops automated proposals (:class:`ActionSuppressed`, handled by
     :func:`propose_action`) and forbids auto-approval for everything else.
+
+    Everything that needs a query (evidence, impact estimate, earlier blocks ...) is collected *before* the propose
+    lock; inside it only the suppression / duplicate check and the insert run. Whether policy will auto-approve is
+    decided there, once ``hold`` is known, because it decides the TTL: an auto-approved proposal keeps its base TTL
+    (a person never saw an escalated one, audit #129).
     """
-    settings = get_settings().response
+    cfg = get_settings()
+    settings = cfg.response
+    lang = insight.lang_of(cfg.llm.output_language)
     v = validate_action(
         proposal.action_type,
         proposal.target,
@@ -215,17 +224,25 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
         incident_id=proposal.incident_id,
         alert_id=proposal.alert_id,
         settings=settings,
+        protected_assets=await protected_asset_networks(),  # audit #217
     )
     who = actor or proposal.proposed_by.value
     reason = _clean_reason(proposal.reason)
+    evidence = await _evidence(v.alert_id, v.incident_id)
     # Audit #40: gate.* / deception.* events from a token without the gate scope can carry any source IP. An
     # automated proposal founded only on them is not stored; a person may still propose (and must approve).
-    low_trust = await _low_trust_basis(v.alert_id, v.incident_id)
+    low_trust = await _low_trust_basis(v.alert_id, v.incident_id, evidence)
     if low_trust and proposal.proposed_by in AUTOMATED_PROPOSERS:
         raise LowTrustEvidence(v.action_type.value, v.target, low_trust)
     # Audit #23: a target many people share (CGNAT, corporate NAT, an internal proxy) waits for a human.
     shared = shared_network(v.target, settings) if v.action_type in NETWORK_ACTIONS else None
     now = utcnow()
+    facts = await _target_facts(v, evidence, settings, lang, now)
+    # Why auto-approval is withheld, if it is (first match wins; one audit entry is written for it below).
+    auto_type = auto_approve_allowed(v.action_type, settings)
+    blocker: tuple[str, dict[str, Any]] | None = None
+    if auto_type:
+        blocker = await _auto_approve_blocker(v, shared, low_trust, facts, evidence)
     async with _propose_lock(), session_scope() as session:
         # Same transaction as the dedup below, so a concurrent reject / revert is seen by both or neither.
         hold = await suppress.find_suppression(session, v.action_type.value, v.target, now)
@@ -248,6 +265,7 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
         ).scalar_one_or_none()
         if existing is not None:
             noted = False
+            extended: dict[str, Any] | None = None
             if existing.status == ActionStatus.PROPOSED.value:
                 existing.reason = _append_reason(existing.reason, reason)
                 existing.incident_id = existing.incident_id or v.incident_id
@@ -257,6 +275,7 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
                 noted = _add_note(
                     existing, reason=reason, proposer=proposal.proposed_by.value, who=who, v=v, now=now
                 )
+                extended = _extend_active(existing, v, settings, now)  # audit #129 (a); opt-in
             existing.updated_at = now
             await record_audit(
                 who,
@@ -265,9 +284,22 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
                 details={"action_type": v.action_type.value, "target": v.target, "noted": noted},
                 session=session,
             )
+            if extended is not None:
+                await record_audit(
+                    who, "response.extend", target=existing.id, details=extended, session=session
+                )
             merged = _schema(existing)
             created = None
         else:
+            will_auto = auto_type and hold is None and blocker is None
+            ttl_minutes, ttl_info = _decide_ttl(v, facts, will_auto, proposal, settings, lang)
+            reason_out = _clean_reason("\n".join([reason, *facts.reason_lines, *ttl_info["reason_lines"]]))
+            result = _initial_result(
+                (*v.notes, *facts.notes, *ttl_info["notes"]),
+                hold,
+                shared,
+                {**facts.extras, **ttl_info["extras"]},
+            )
             row = ResponseActionRow(
                 id=new_id(),
                 created_at=now,
@@ -275,7 +307,7 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
                 action_type=v.action_type.value,
                 target=v.target,
                 params=dict(v.params),
-                reason=reason,
+                reason=reason_out,
                 proposed_by=proposal.proposed_by.value,
                 # The person behind an API proposal (rule / llm / policy have none). Audit #130.
                 proposed_by_user=actor[:64]
@@ -285,8 +317,8 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
                 alert_id=v.alert_id,
                 status=ActionStatus.PROPOSED.value,
                 reversible=v.reversible,
-                ttl_minutes=v.ttl_minutes,
-                result=_initial_result(v.notes, hold, shared),
+                ttl_minutes=ttl_minutes,
+                result=result,
             )
             session.add(row)
             await record_audit(
@@ -297,7 +329,8 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
                     "action_type": v.action_type.value,
                     "target": v.target,
                     "proposed_by": proposal.proposed_by.value,
-                    "ttl_minutes": v.ttl_minutes,
+                    "ttl_minutes": ttl_minutes,
+                    "flags": list(result.get("flags", [])),
                 },
                 session=session,
             )
@@ -308,47 +341,20 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
         await bus.publish("action.updated", merged)
         return merged
     await bus.publish("action.proposed", created)
+    # The guard is spelled out here (and not via ``auto_type``): tests/respond/test_respond_safety.py checks it.
     if auto_approve_allowed(v.action_type, settings) and hold is None:
-        if shared is not None:
+        if blocker is not None:
+            code, details = blocker
             await record_audit(
                 POLICY_ACTOR,
                 "response.auto_approve_withheld",
                 target=created.id,
-                details={"reason": "shared_address", "shared_cidr": shared},
-            )
-            return created
-        if v.action_type in NETWORK_ACTIONS and _is_range(v.target):
-            # ADR-0008 C: a prefix (e.g. a campaign's /24 or /64) can contain uninvolved users; a human decides.
-            await record_audit(
-                POLICY_ACTOR,
-                "response.auto_approve_withheld",
-                target=created.id,
-                details={"reason": "range_target", "target": v.target},
-            )
-            return created
-        if low_trust:  # only a person's proposal gets here: it still waits for a person's approval
-            await record_audit(
-                POLICY_ACTOR,
-                "response.auto_approve_withheld",
-                target=created.id,
-                details={"reason": "low_trust_evidence", "alerts": low_trust[:20]},
-            )
-            return created
-        weak = await _weak_deception_basis(v.alert_id, v.incident_id)
-        if weak:
-            # Audit #133: a passive / browser-induced canary trip can be caused by a third party (an <img> on
-            # their page makes any visitor's browser "trip" the decoy). Rule triage no longer proposes blocks from
-            # such trips, but an LLM verdict still might — so policy never auto-approves on that evidence alone.
-            await record_audit(
-                POLICY_ACTOR,
-                "response.auto_approve_withheld",
-                target=created.id,
-                details={"reason": "weak_deception_evidence", "alerts": weak},
+                details={"reason": code, **details},
             )
             return created
         log.info("auto-approving %s %s by policy", v.action_type.value, v.target)
         return await approve_action(created.id, actor=POLICY_ACTOR)
-    if hold is not None and auto_approve_allowed(v.action_type, settings):
+    if hold is not None and auto_type:
         await record_audit(
             POLICY_ACTOR,
             "response.auto_approve_suppressed",
@@ -356,6 +362,194 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
             details={"suppression_id": hold.id, "mode": hold.mode},
         )
     return created
+
+
+@dataclass
+class _TargetFacts:
+    """What was found out about the target of a network proposal (audit #129 / #186 / #187 / #202)."""
+
+    reason_lines: list[str]
+    notes: list[str]
+    extras: dict[str, Any]
+    impact: dict[str, Any] | None = None
+    prior_blocks: int = 0
+
+
+_Evidence = tuple[list[tuple[str, str, dict[str, Any] | None, list[str]]], dict[str, dict[str, Any]]]
+
+
+async def _target_facts(
+    v: ValidatedAction, evidence: _Evidence, settings: ResponseSettings, lang: str, now: datetime
+) -> _TargetFacts:
+    facts = _TargetFacts(reason_lines=[], notes=[], extras={})
+    if v.action_type not in NETWORK_ACTIONS:
+        return facts
+    flags: list[str] = []
+    events = evidence[1]
+    xff = insight.xff_summary(events, v.target)
+    if xff is not None:  # audit #186 (B)
+        flags.append("xff_derived")
+        facts.extras["xff_derived"] = True
+        facts.extras["xff"] = xff
+        text = insight.describe("xff", lang, x=xff)
+        facts.reason_lines.append(f"[{text}]")
+        facts.notes.append(text)
+    if v.action_type in GATE_ACTIONS:  # audit #202
+        cov = await insight.gate_coverage(v.target, settings, now)
+        if cov is not None:
+            facts.extras["gate_coverage"] = cov
+            if cov["non_gate_datasets"]:
+                flags.append("non_gate_path")
+                facts.notes.append(insight.describe("non_gate", lang, datasets=cov["non_gate_datasets"]))
+    sess_ids, uas = insight.evidence_session_ids_and_uas(events, v.target)
+    impact = await insight.impact_estimate(  # audit #187 (B)
+        v.target, settings, now, evidence_session_ids=sess_ids, evidence_user_agents=uas
+    )
+    if impact is not None:
+        facts.impact = impact
+        facts.extras["impact_estimate"] = impact
+        if impact["exceeded"]:
+            flags.append("high_impact")
+            text = insight.describe("impact", lang, estimate=impact)
+            facts.reason_lines.append(f"[{text}]")
+            facts.notes.append(text)
+    if settings.ttl_escalation_enabled and v.ttl_minutes:  # audit #129 (b)
+        facts.prior_blocks = await insight.count_prior_blocks(
+            v.action_type.value, v.target, now, settings.ttl_escalation_lookback_days
+        )
+    if flags:
+        facts.extras["flags"] = flags
+    return facts
+
+
+def _decide_ttl(
+    v: ValidatedAction,
+    facts: _TargetFacts,
+    will_auto: bool,
+    proposal: ActionProposal,
+    settings: ResponseSettings,
+    lang: str,
+) -> tuple[int | None, dict[str, Any]]:
+    """The TTL stored with the proposal and its record (``ttl_escalation``), audit #129 (b).
+
+    Escalation never touches: auto-approved proposals (base TTL), a TTL a person chose explicitly, proposals for
+    first-time targets, one-shot / non-network actions.
+    """
+    info: dict[str, Any] = {"reason_lines": [], "notes": [], "extras": {}}
+    base = v.ttl_minutes
+    if base is None or v.action_type not in NETWORK_ACTIONS or not settings.ttl_escalation_enabled:
+        return base, info
+    n = facts.prior_blocks + 1
+    record: dict[str, Any] = {
+        "nth_block": n,
+        "prior_blocks": facts.prior_blocks,
+        "base_ttl_minutes": base,
+        "lookback_days": settings.ttl_escalation_lookback_days,
+        "applied": False,
+    }
+    info["extras"]["ttl_escalation"] = record
+    if facts.prior_blocks < 1:
+        return base, info
+    ttl, step = insight.escalated_ttl(facts.prior_blocks, base, settings)
+    record["step_minutes"] = step
+    text: str | None = None
+    if will_auto:
+        record["skipped"] = "auto_approved"
+        text = insight.describe("ttl_auto", lang, n=n, ttl=base)
+    elif proposal.proposed_by is ActionProposer.USER and proposal.ttl_minutes is not None:
+        record["skipped"] = "explicit_ttl"
+    elif ttl <= base:
+        record["skipped"] = "not_longer"
+    else:
+        record["applied"] = True
+        record["ttl_minutes"] = ttl
+        text = insight.describe(
+            "ttl", lang, n=n, ttl=ttl, step=step, days=settings.ttl_escalation_lookback_days
+        )
+        base = ttl
+    if text:
+        info["reason_lines"].append(f"[{text}]")
+        info["notes"].append(text)
+    return base, info
+
+
+async def _auto_approve_blocker(
+    v: ValidatedAction,
+    shared: str | None,
+    low_trust: list[str],
+    facts: _TargetFacts,
+    evidence: _Evidence,
+) -> tuple[str, dict[str, Any]] | None:
+    """The first reason policy must not auto-approve (None: nothing in the way). Order is part of the contract."""
+    if shared is not None:
+        return "shared_address", {"shared_cidr": shared}
+    if v.action_type in NETWORK_ACTIONS and _is_range(v.target):
+        # ADR-0008 C: a prefix (e.g. a campaign's /24 or /64) can contain uninvolved users; a human decides.
+        return "range_target", {"target": v.target}
+    if low_trust:  # only a person's proposal gets here: it still waits for a person's approval
+        return "low_trust_evidence", {"alerts": low_trust[:20]}
+    weak = await _weak_deception_basis(v.alert_id, v.incident_id, evidence)
+    if weak:
+        # Audit #133: a passive / browser-induced canary trip can be caused by a third party (an <img> on
+        # their page makes any visitor's browser "trip" the decoy). Rule triage no longer proposes blocks from
+        # such trips, but an LLM verdict still might - so policy never auto-approves on that evidence alone.
+        return "weak_deception_evidence", {"alerts": weak}
+    if facts.impact is not None and facts.impact["exceeded"]:
+        # Audit #187: an address with many sessions / agents / logged-in users is probably shared (public VPN, Tor
+        # exit, cloud NAT) although it is not in shared_cidrs.
+        return "high_impact", {
+            "exceeded": facts.impact["exceeded"],
+            "other_sessions": facts.impact["other_sessions"],
+            "other_user_agents": facts.impact["other_user_agents"],
+            "login_users": facts.impact["login_users"],
+        }
+    return None
+
+
+def _extend_active(
+    row: ResponseActionRow, v: ValidatedAction, settings: ResponseSettings, now: datetime
+) -> dict[str, Any] | None:
+    """Audit #129 (a), opt-in: new evidence for an active Gate action pushes its expiry out. Returns the audit details.
+
+    The expiry becomes at least ``now + default_ttl_minutes`` (a sliding window, not an addition per alert) and never
+    passes ``executed_at + max_ttl_minutes``. "New" = an alert / incident this action has not seen yet. nftables_block
+    is left alone: its kernel element has its own timeout and re-applying it is not this function's job.
+    """
+    if (
+        not settings.extend_on_evidence
+        or row.status != ActionStatus.ACTIVE.value
+        or v.action_type not in GATE_ACTIONS
+        or row.expires_at is None
+        or row.executed_at is None
+        or row.expires_at <= now
+    ):
+        return None
+    ref = v.alert_id or v.incident_id
+    result = dict(row.result or {})
+    seen: list[str] = list(result.get("extension_refs") or [])
+    if ref is None or ref in seen or ref in (row.alert_id, row.incident_id):
+        return None
+    seen.append(ref)
+    cap = row.executed_at + timedelta(minutes=settings.max_ttl_minutes)
+    new_expiry = min(max(row.expires_at, now + timedelta(minutes=settings.default_ttl_minutes)), cap)
+    result["extension_refs"] = seen[-200:]
+    if new_expiry <= row.expires_at:
+        row.result = result  # remembered, so the same evidence is not counted again
+        return None
+    old = row.expires_at
+    row.expires_at = new_expiry
+    history = list(result.get("extensions") or [])
+    history.append({"at": now.isoformat(), "ref": ref, "from": old.isoformat(), "to": new_expiry.isoformat()})
+    result["extensions"] = history[-20:]
+    row.result = result
+    return {
+        "ref": ref,
+        "from": old.isoformat(),
+        "to": new_expiry.isoformat(),
+        "capped": new_expiry == cap,
+        "action_type": row.action_type,
+        "target": row.target,
+    }
 
 
 _WEAK_DECEPTION_PROVENANCE = frozenset({"passive", "induced"})
@@ -393,7 +587,9 @@ async def _evidence(
     return rows, events
 
 
-async def _weak_deception_basis(alert_id: str | None, incident_id: str | None) -> list[str]:
+async def _weak_deception_basis(
+    alert_id: str | None, incident_id: str | None, evidence: Any = None
+) -> list[str]:
     """Alert ids, if the proposal rests *only* on evidence a third party can trigger (else ``[]``).
 
     The evidence is the proposal's alert, or every alert of its incident. An alert is "weak" when it is a
@@ -408,7 +604,7 @@ async def _weak_deception_basis(alert_id: str | None, incident_id: str | None) -
     from tokiwa.deception.provenance import induced_by
     from tokiwa.schemas.events import Event
 
-    rows, events = await _evidence(alert_id, incident_id)
+    rows, events = evidence if evidence is not None else await _evidence(alert_id, incident_id)
     if not rows:
         return []
     for _aid, detector, details, ids in rows:
@@ -428,7 +624,7 @@ async def _weak_deception_basis(alert_id: str | None, incident_id: str | None) -
     return [r[0] for r in rows]
 
 
-async def _low_trust_basis(alert_id: str | None, incident_id: str | None) -> list[str]:
+async def _low_trust_basis(alert_id: str | None, incident_id: str | None, evidence: Any = None) -> list[str]:
     """Alert ids, if **every** evidence event of the proposal's alerts is ``ingest.trust=low`` (else ``[]``).
 
     ``ingest.trust=low`` marks ``gate.*`` / ``deception.*`` events sent with a token that lacks the ``gate`` scope
@@ -439,7 +635,7 @@ async def _low_trust_basis(alert_id: str | None, incident_id: str | None) -> lis
     (``TriageService._propose_actions``), always passes one of them; keep it that way for any new producer.
     End to end: tests/api/test_framing_end_to_end.py.
     """
-    rows, events = await _evidence(alert_id, incident_id)
+    rows, events = evidence if evidence is not None else await _evidence(alert_id, incident_id)
     if not rows:
         return []
     for *_, ids in rows:
@@ -458,7 +654,10 @@ def _is_range(target: str) -> bool:
 
 
 def _initial_result(
-    notes: tuple[str, ...], hold: ResponseSuppressionRow | None, shared: str | None = None
+    notes: tuple[str, ...],
+    hold: ResponseSuppressionRow | None,
+    shared: str | None = None,
+    extras: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     all_notes = list(notes)
     if shared is not None:
@@ -467,6 +666,8 @@ def _initial_result(
             "users (carrier-grade NAT, corporate NAT, a proxy); never auto-approved"
         )
     result: dict[str, Any] = {"validation_notes": all_notes} if all_notes else {}
+    if extras:
+        result.update(extras)
     if shared is not None:
         result["shared_address"] = shared
     if hold is not None:
@@ -597,6 +798,7 @@ async def _execute(action_id: str) -> ResponseAction:
             snapshot.ttl_minutes,
             incident_id=snapshot.incident_id,
             alert_id=snapshot.alert_id,
+            protected_assets=await protected_asset_networks(),
         )
         outcome = await get_executor(v.action_type).apply(_request(snapshot, v))
     except (ActionValidationError, ExecutorError) as exc:
@@ -791,7 +993,10 @@ async def expire_due_actions(now: datetime | None = None) -> int:
             res = await session.execute(
                 update(ResponseActionRow)
                 .where(
-                    ResponseActionRow.id == action_id, ResponseActionRow.status == ActionStatus.ACTIVE.value
+                    ResponseActionRow.id == action_id,
+                    ResponseActionRow.status == ActionStatus.ACTIVE.value,
+                    ResponseActionRow.expires_at
+                    <= now,  # not extended meanwhile (response.extend_on_evidence)
                 )
                 .values(status=ActionStatus.EXPIRED.value, updated_at=utcnow())
                 .execution_options(synchronize_session=False)
@@ -837,7 +1042,10 @@ async def revoke_disallowed_actions(now: datetime | None = None) -> int:
             .scalars()
             .all()
         )
-        refused = [(row.id, error) for row, error in refused_by_settings(rows, settings)[1]]
+        refused = [
+            (row.id, error)
+            for row, error in refused_by_settings(rows, settings, await protected_asset_networks())[1]
+        ]
     revoked = 0
     for action_id, error in refused:
         async with session_scope() as session:
