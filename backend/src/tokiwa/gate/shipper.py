@@ -11,7 +11,8 @@ Design constraints (from docs/tasks/gate.md):
   that reaches the server carries a ``gate.health`` event with the counts (built at send time, so it cannot be
   evicted itself), and the ``sensor.events_dropped`` detector alerts on it.
 - Fail-open: server down / slow / erroring never affects proxied traffic. Transient failures (network, 5xx,
-  408, 429) are retried with exponential backoff, keeping the batch at the head of the queue; permanent ones
+  408, 429) are retried with exponential backoff, keeping the batch at the head of the queue (a ``Retry-After`` of a
+  429 / 503, in seconds, lengthens the wait, up to ``MAX_RETRY_AFTER_S``: #171 / #231); permanent ones
   (other 4xx, e.g. a missing scope or a schema mismatch) drop the batch with an error log, because retrying
   them forever would only pin memory.
 - Disk spool (audit #193, :mod:`tokiwa.gate.spool`): when the in-memory queue passes half of ``max_queue``, the
@@ -74,6 +75,23 @@ class ShipperStats:
         d = asdict(self)
         d["last_success"] = self.last_success.isoformat() if self.last_success else None
         return d
+
+
+MAX_RETRY_AFTER_S = 300.0
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    """``Retry-After`` as delta-seconds (RFC 9110 also allows an HTTP date; not handled).
+
+    TODO(verify): the server (tokiwa.api.routes.ingest) only ever sends delta-seconds; a proxy in front that
+    rewrites it to a date would fall back to the normal backoff.
+    """
+    if value is None:
+        return None
+    value = value.strip()
+    if not value.isdigit() or len(value) > 9:
+        return None
+    return float(value)
 
 
 class EventShipper:
@@ -406,7 +424,10 @@ class EventShipper:
             self.stats.last_error = None
             return "ok"
         if resp.status_code in (408, 429) or resp.status_code >= 500:
-            return self._transient(f"HTTP {resp.status_code}")
+            hint = (
+                parse_retry_after(resp.headers.get("retry-after")) if resp.status_code in (429, 503) else None
+            )
+            return self._transient(f"HTTP {resp.status_code}", retry_after=hint)
         if resp.status_code == 401:
             # Keep the events: the operator is expected to write a new token to the token file.
             return self._transient("HTTP 401 (API token rejected; waiting for a new token in the token file)")
@@ -419,13 +440,15 @@ class EventShipper:
         )
         return "drop"
 
-    def _transient(self, reason: str) -> str:
+    def _transient(self, reason: str, retry_after: float | None = None) -> str:
         self.stats.failed_attempts += 1
         self.stats.last_error = reason
         level = logging.WARNING if self._consecutive_failures == 0 else logging.DEBUG
         log.log(level, "gate shipper: send failed (%s); %d events queued, will retry", reason, len(self))
         self._consecutive_failures += 1
         backoff = min(self._max_backoff, self.flush_interval * (2 ** min(self._consecutive_failures - 1, 10)))
+        if retry_after is not None:  # the server said how long; never sooner than our own backoff
+            backoff = max(backoff, min(MAX_RETRY_AFTER_S, retry_after))
         with contextlib.suppress(RuntimeError):
             self._retry_at = asyncio.get_running_loop().time() + backoff
         return "retry"

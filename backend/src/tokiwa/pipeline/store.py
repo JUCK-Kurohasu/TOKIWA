@@ -10,6 +10,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tokiwa.db.models.telemetry import EventRow
+from tokiwa.retention import capacity
+from tokiwa.retention.ingest_guard import is_storage_error
 from tokiwa.schemas.events import Event
 
 log = logging.getLogger(__name__)
@@ -51,28 +53,44 @@ def row_to_event(row: EventRow) -> Event:
     return ev
 
 
-async def store_events(session: AsyncSession, events: Sequence[Event]) -> list[str]:
+async def store_events(
+    session: AsyncSession, events: Sequence[Event], *, slim: bool | None = None
+) -> list[str]:
     """Insert the events; returns the ids that could not be stored (normally none).
 
     The batch goes in one savepoint. If the database rejects it (a concurrent batch inserted the same id, or a
     value the sanitizer did not anticipate), each event is retried in its own savepoint and the rejected ones are
     logged and skipped, so one bad row never costs the rest of the batch (audit #25). Rows added inside a
     rolled-back savepoint are expunged by SQLAlchemy.
+
+    Errors that are not about a row (disk full, lock timeout, lost connection: ``is_storage_error``) are *raised*, not
+    skipped: skipping would turn a full disk into "0 accepted" with a 200, which the shippers read as delivered, and
+    the events would be lost (#171). The ingest route answers 503 + Retry-After.
+
+    ``slim`` (default: the capacity state) stores each event without its large fields (#171 b); detection has
+    already run on the full events.
     """
-    rows = [event_to_row(e) for e in events]
+    if slim is None:
+        slim = capacity.storage_degraded()
+    to_store = [capacity.slim_event(e) for e in events] if slim else list(events)
+    rows = [event_to_row(e) for e in to_store]
     try:
         async with session.begin_nested():
             session.add_all(rows)
-    except DBAPIError:
+    except DBAPIError as exc:
+        if is_storage_error(exc):
+            raise
         log.warning("event batch of %d rejected by the database; storing one by one", len(rows))
     else:
         return []
     failed: list[str] = []
-    for e in events:
+    for e in to_store:
         try:
             async with session.begin_nested():
                 session.add(event_to_row(e))
         except DBAPIError as exc:
+            if is_storage_error(exc):
+                raise
             failed.append(e.id)
             log.error(
                 "event %s not stored: %s", e.id, type(exc.orig).__name__ if exc.orig else type(exc).__name__

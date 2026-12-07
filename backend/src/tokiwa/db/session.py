@@ -55,6 +55,10 @@ def init_engine(url: str | None = None, echo: bool | None = None) -> AsyncEngine
         @event.listens_for(_engine.sync_engine, "connect")
         def _sqlite_pragmas(dbapi_conn, _record):  # type: ignore[no-untyped-def]
             cur = dbapi_conn.cursor()
+            # Before journal_mode: only a database that has no tables yet takes it, and the WAL switch writes the
+            # header. A new database can then give pages freed by the retention purge back to the OS
+            # (tokiwa.retention.purge.reclaim_sqlite); existing ones keep their mode (`tokiwa retention vacuum`).
+            cur.execute("PRAGMA auto_vacuum=INCREMENTAL")
             cur.execute("PRAGMA journal_mode=WAL")
             cur.execute("PRAGMA synchronous=NORMAL")
             cur.execute("PRAGMA foreign_keys=ON")

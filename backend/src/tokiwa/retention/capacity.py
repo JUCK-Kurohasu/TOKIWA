@@ -44,7 +44,9 @@ from tokiwa.util import utcnow
 log = logging.getLogger(__name__)
 
 CACHE_TTL_S = 15.0
-HYSTERESIS_POINTS = 1.0  # a state set below N percent is left again at N + 1 percent (no flapping at the edge)
+HYSTERESIS_POINTS = (
+    1.0  # a state set below N percent is left again at N + 1 percent (no flapping at the edge)
+)
 DEGRADED_TAG = "storage_degraded"
 DEGRADED_LABEL = "ingest.storage"  # server-owned prefix: a sender's own ingest.* labels are dropped at ingest
 DEGRADED_LABEL_VALUE = "degraded"
@@ -109,7 +111,7 @@ def set_state_for_tests(state: CapacityState) -> None:
 # ---------------------------------------------------------------------------------------------------------
 # Measuring
 # ---------------------------------------------------------------------------------------------------------
-def _sqlite_file() -> Path | None:
+def sqlite_file() -> Path | None:
     url = make_url(get_settings().database.url)
     if url.get_backend_name() != "sqlite" or url.database in (None, "", ":memory:"):
         return None
@@ -120,7 +122,7 @@ def is_postgres() -> bool:
     return make_url(get_settings().database.url).get_backend_name().startswith("postgres")
 
 
-def _db_file_bytes(path: Path) -> int:
+def db_file_bytes(path: Path) -> int:
     total = 0
     for suffix in ("", "-wal", "-shm"):
         try:
@@ -140,7 +142,7 @@ def _fraction_below(percent: float, was: bool, free_fraction: float | None) -> b
 def _compute(
     cfg: RetentionSettings, prev: CapacityState, *, db_bytes: int | None, reusable: int
 ) -> CapacityState:
-    sqlite = _sqlite_file()
+    sqlite = sqlite_file()
     disk_path = cfg.disk_path or (sqlite.parent if sqlite else None)
     fractions: list[float] = []
     sources: list[str] = []
@@ -156,7 +158,7 @@ def _compute(
                 fractions.append(min(1.0, (free + reusable) / total))
                 sources.append("disk")
     if sqlite is not None:
-        db_bytes = _db_file_bytes(sqlite)
+        db_bytes = db_file_bytes(sqlite)
     if cfg.max_db_mb > 0 and db_bytes is not None:
         cap = cfg.max_db_mb * 1024 * 1024
         fractions.append(max(0.0, 1.0 - max(0, db_bytes - reusable) / cap))
@@ -232,7 +234,7 @@ async def refresh_full() -> CapacityState:
     reusable = _state.reusable_bytes
     db_bytes: int | None = _state.db_bytes
     try:
-        if _sqlite_file() is not None:
+        if sqlite_file() is not None:
             reusable = await _sqlite_reusable_bytes()
         elif is_postgres() and cfg.max_db_mb > 0:
             db_bytes = await _pg_database_bytes()
