@@ -137,6 +137,29 @@ describe("sensor status panel", () => {
     expect(html).toContain("再起動で空になり");
   });
 
+  it("does not print a sign for an offset that rounds to zero seconds", () => {
+    const html = render([
+      sensor({
+        clock_offset_seconds: -0.3,
+        datasets: [
+          {
+            dataset: "agent.health",
+            offset_seconds: -0.3,
+            state: "ok",
+            since: null,
+            alerting: false,
+            events: 1,
+            clamped_events: 0,
+            last_clamped_at: null,
+            last_clamped_lead_seconds: null,
+          },
+        ],
+      }),
+    ]);
+    expect(html).toContain("0 秒");
+    expect(html).not.toContain("-0 秒");
+  });
+
   it("shows log-source lag, loss as a lower bound and an unknown startup loss", () => {
     const html = render([
       sensor({

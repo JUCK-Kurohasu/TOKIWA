@@ -192,7 +192,9 @@ function ClockHint({ s, L, lang }: { s: SensorStatus; L: Strings; lang: Lang }) 
 }
 
 function DatasetRow({ d, L, lang }: { d: DatasetClockStatus; L: Strings; lang: Lang }) {
-  const sign = d.offset_seconds > 0 ? "+" : d.offset_seconds < 0 ? "-" : "";
+  // No sign when the offset rounds to zero seconds ("-0 秒" from e.g. -0.3 s reads as a real skew).
+  const roundsToZero = Math.round(Math.abs(d.offset_seconds)) === 0;
+  const sign = roundsToZero ? "" : d.offset_seconds > 0 ? "+" : d.offset_seconds < 0 ? "-" : "";
   const mag = skewText(d.offset_seconds, lang);
   // ahead / behind are bounds ("at least"), not exact values.
   const offsetText = d.state === "ok" ? `${sign}${mag}` : `${sign}${fmt(L.atLeast, { x: mag })}`;
