@@ -223,6 +223,11 @@ docker image prune -f      # 古いイメージの掃除（任意）
 
 ## 7. バックアップとリストア
 
+> **本番は PostgreSQL を推奨**（§8。同梱の compose に `postgres` プロファイルがある。既定のままでは SQLite）。SQLite は
+> 書き込みが 1 つずつ直列になるため、負荷や同時書き込みの下で `database is locked` が起き、**LLM の監査記録（`llm_calls`）の書き込みが
+> 失敗して欠けうる**（監査 #78 で再現）。TOKIWA は失敗した行をメモリに溜めて再試行し、その費用を日次予算に含める（下記）が、
+> 溜められるのは上限までで、プロセスが落ちれば溜めた分は消える。SQLite はラボ〜小規模・単一プロセス向け。
+
 `secret.key` を失うと発行済みのログインセッション（JWT）が無効になる（API トークンは DB 内のハッシュなので影響なし）。
 `deception.key`（デセプションの鍵リング、監査 #68）を失うと、デコイ内の派生値（偽 AWS シークレット・DB パスワード・
 デコイ内のカナリア値）が変わり、**既に攻撃者の手に渡った値が検知されなくなる**（警告は出ない）。どちらも DB と一緒に保存すること。
@@ -237,6 +242,59 @@ docker image prune -f      # 古いイメージの掃除（任意）
 - `deception.key` は 1 行 1 鍵（16 進）で、**先頭が現用**（新しい値の描画に使う）、**全行が照合対象**。入れ替えるときは
   新しい鍵（`python -c "import secrets; print(secrets.token_hex(32))"`）を先頭に足し、古い行は残す。古い鍵をいつ消すか
   （配布済みの値をいつまで検知したいか）は運用判断。
+
+### `tokiwa backup` / `tokiwa backup restore`（SQLite、監査 #204）
+
+DB・鍵ファイル・マニフェストを 1 コマンドで取り、検証して戻せる（下の手動手順と同じ内容）。
+
+```bash
+# Docker（コンテナ内の /data/backups に作ってホストへ取り出す。tokiwa サービスは動いたままでよい）
+C="docker compose -f deploy/compose.yaml"
+$C exec tokiwa tokiwa backup create --out /data/backups
+$C cp tokiwa:/data/backups ./backups-incoming          # 取り出したらコンテナ内の /data/backups は消す（下の注意）
+$C exec tokiwa rm -rf /data/backups
+
+# Docker を使わない構成（uv run）: サーバーと同じ設定・同じカレントディレクトリで実行する
+cd backend
+uv run tokiwa backup create --out ~/tokiwa-backups     # ~/tokiwa-backups/tokiwa-backup-<UTC 時刻>/ ができる
+uv run tokiwa backup verify ~/tokiwa-backups/tokiwa-backup-20261207T010203Z
+```
+
+- 含まれるもの: `tokiwa.db`（SQLite のオンラインバックアップ API による一貫したコピー。稼働中でよい。`-wal`/`-shm` の無い 1 ファイル）、
+  `secret.key`、`deception.key`、あれば `gate-policy-signing.key`、`manifest.json`（作成時刻・TOKIWA のバージョン・スキーマの版・
+  ユーザー数・各ファイルの SHA-256 とサイズ）。作成後に `PRAGMA integrity_check` とユーザー数 > 0 を確認し、失敗したらバックアップを残さず
+  終了コード 1 で終わる。
+- **⚠ このバックアップには秘密が平文で入っている**: JWT 署名鍵・デセプションの鍵リング・Gate のポリシー署名鍵、およびパスワードと
+  API トークンのハッシュを含む DB。読める人はログインを偽造でき、デコイを見分けられる。ファイルは 600・ディレクトリは 700 で作るが、
+  **TOKIWA は暗号化しない**。持ち出す前に暗号化し（age・gpg・暗号化ボリュームなど）、管理者だけが読める場所に置くこと。
+  同じボリューム（`/data`）に置いたままではボリュームごと失うと戻せないので、必ずホスト外へ移す。CLI は秘密の中身を表示・記録しない。
+- マニフェストの SHA-256 は **事故（途中で切れたコピー・ビット化け）** の検出用で、改ざんの検出ではない（ディレクトリを書き換えられる人は
+  マニフェストも書き換えられる）。改ざんが心配なら暗号化の際に署名もつける。
+- `tokiwa backup verify DIR` はマニフェストのハッシュ・`integrity_check`・ユーザー数を確かめるだけで何も変えない。
+- **リストア（`tokiwa backup restore DIR`）は必ずサーバーを止めてから**。稼働中に戻すと DB が壊れる。
+
+  ```bash
+  $C stop tokiwa
+  $C cp ./backups-incoming/tokiwa-backup-YYYYMMDDTHHMMSSZ tokiwa:/data/restore-src
+  $C run --rm --user 0 --entrypoint chown tokiwa -R 10001:10001 /data/restore-src   # cp したファイルの所有者は root になる（下の注）
+  $C run --rm --no-deps tokiwa backup restore /data/restore-src
+  $C run --rm --no-deps tokiwa db status                 # 古いバックアップなら未適用の移行が出る → db upgrade（先にもう一度バックアップ）
+  $C run --rm --entrypoint rm tokiwa -rf /data/restore-src   # 秘密を含むコピーを /data に残さない
+  $C start tokiwa
+  ```
+
+  復元先の DB にユーザーがいる、または DB の隣に `-shm`/`-wal` がある（サーバーが動いている・落ちた）ときは **`--force` なしでは拒否**する
+  （終了コード 2）。`--force` を付けても、置き換える前の DB と鍵は `*.before-restore-<時刻>` として残す（削除しない）。
+  マニフェストと `integrity_check` が通らないバックアップは何も変えずに拒否する。鍵ファイルは 600 に直す。空の DB に戻す場合
+  （`<data_dir>/installed` があるのに DB が空で起動できないとき、#160）は `--force` なしで戻せる。
+  「空」の判定はユーザー数（ユーザーがいれば空でない）。ユーザーがいなくてアラートだけ入っている DB は「空」と判定されるが、
+  置き換える前のファイルは `*.before-restore-*` に残る。
+- **PostgreSQL 構成では DB をバックアップしない**: `tokiwa backup create` は `--keys-only` を付けない限り終了コード 2 で拒否する
+  （鍵だけのバックアップを完全なバックアップと取り違えないため。マニフェストに `database.included: false` と書く）。
+  DB は下の `pg_dump` を使い、鍵は `tokiwa backup create --out DIR --keys-only` で取る。SQLite のバックアップを PostgreSQL 構成へ戻そうとすると拒否する
+  （`--keys-only` で鍵だけ戻せる）。
+- バックアップに含まれない物: `installed` マーカー（DB にユーザーがいれば起動時に作り直される）、
+  Gate・エージェントのスプール / 位置ファイル（センサー側の一時データ）、`.env`・`tokiwa.yaml`（設定。別に保管する）。
 
 ### SQLite（既定）
 
@@ -279,7 +337,9 @@ $C exec -T postgres pg_restore -U tokiwa -d tokiwa --clean --if-exists < backups
 $C start tokiwa
 ```
 
-`secret.key` と `deception.key` は PostgreSQL 構成でも `/data`（tokiwa-data ボリューム）にあるので別途保存する。
+`secret.key` と `deception.key`（と `gate-policy-signing.key`）は PostgreSQL 構成でも `/data`（tokiwa-data ボリューム）にあるので別途保存する。
+`tokiwa backup create --out DIR --keys-only` が鍵だけを同じ形式（権限 600・マニフェストつき）で取る。**`pg_dump` のダンプにも鍵のバックアップにも秘密が入る**ので、どちらも暗号化して保管する。
+Docker を使わない構成の `pg_dump` / `pg_restore` は、接続先を `-h` / `-U` / `-d` で指定して同じ形式で実行する（パスワードは `PGPASSFILE`（権限 600）か `PGPASSWORD` で渡し、コマンドラインに書かない）。
 
 ## 8. PostgreSQL への切替
 
