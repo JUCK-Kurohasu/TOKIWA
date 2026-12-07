@@ -157,6 +157,14 @@ class LLMSettings(BaseModel):
     # PUT /llm/config return 409, so e.g. TOKIWA_LLM__PROVIDER=mock really pins "nothing leaves this host" (#172).
     # Only settable from env / YAML (never from the UI).
     allow_ui_override: bool = True
+    # Audit rows that could not be written (e.g. SQLite "database is locked") wait in an in-memory buffer and are
+    # retried in the background; their cost counts against the daily budget meanwhile (#78). A row holds up to
+    # ~200 KB of prompt / response text, so the buffer's worst case is audit_buffer_max x 200 KB. When it is full the
+    # oldest pending row is given up on (counted, never silent). Retries wait audit_retry_base_seconds, then
+    # double each time (capped at 5 minutes); after audit_retry_attempts failed retries the row is given up on.
+    audit_buffer_max: int = Field(default=500, ge=1, le=100_000)
+    audit_retry_attempts: int = Field(default=10, ge=1, le=100)
+    audit_retry_base_seconds: float = Field(default=2.0, ge=0.0, le=3600.0)
 
 
 class WebDetectionSettings(BaseModel):

@@ -3,6 +3,10 @@
 Responsibilities (NFR): tier -> model mapping, daily budget, input size cap, schema validation,
 cost accounting, audit log (``llm_calls`` table) and ``llm.call`` bus events.
 
+Budget (audit #78): the daily budget is the ``llm_calls`` cost of the last 24 hours **plus** the cost of audit rows
+that could not be written (buffered for a retry, or given up on): see :mod:`tokiwa.llm.audit_ledger`. The whole state
+is available from :func:`budget_status` (for the 80 % / 100 % notifications).
+
 OWNER: llm module. Other modules: call ``get_gateway().structured(...)`` / ``.chat(...)`` only.
 """
 
@@ -17,10 +21,10 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select
 
-from tokiwa.bus import bus
 from tokiwa.config import LLMSettings, Settings, anthropic_api_key, get_settings
 from tokiwa.db.models.llm import LLMCallRow
 from tokiwa.db.session import session_scope
+from tokiwa.llm.audit_ledger import AuditStats, BudgetStatus, LedgerConfig, get_ledger, reset_ledger
 from tokiwa.llm.base import (
     ChatTurn,
     LLMProvider,
@@ -35,7 +39,7 @@ from tokiwa.llm.mock import MockProvider
 from tokiwa.llm.models import ModelListCache, ModelListing, builtin_listing
 from tokiwa.llm.pricing import CostBasis, estimate, is_priced
 from tokiwa.llm.prompting import cap_prompt
-from tokiwa.schemas.system import LLMCall, LLMCallStatus
+from tokiwa.schemas.system import LLMCallStatus
 from tokiwa.util import new_id, utcnow
 
 log = logging.getLogger(__name__)
@@ -132,17 +136,75 @@ class LLMGateway:
         self._models_cache.put(models)
         return ModelListing(source="api", models=models)
 
-    async def spent_today_usd(self) -> float:
+    def _ledger_config(self) -> LedgerConfig:
+        return LedgerConfig(
+            buffer_max=self.llm.audit_buffer_max,
+            retry_attempts=self.llm.audit_retry_attempts,
+            retry_base_seconds=self.llm.audit_retry_base_seconds,
+        )
+
+    async def _spent_breakdown(self) -> tuple[float, float, bool]:
+        """(database sum, unwritten cost, database readable) over the last 24 hours.
+
+        Unwritten = audit rows that are buffered or were given up on (:mod:`tokiwa.llm.audit_ledger`), so a failed
+        audit write no longer lets the budget under-count (#78). When the database cannot be read the budget falls
+        back to what this process spent itself (fail-closed for this process, blind to other processes) instead of
+        raising into every caller.
+        """
+        ledger = get_ledger()
         since = utcnow() - timedelta(hours=24)
-        async with session_scope() as session:
-            total = (
-                await session.execute(
-                    select(func.coalesce(func.sum(LLMCallRow.cost_usd), 0.0)).where(
-                        LLMCallRow.created_at >= since
+        try:
+            async with session_scope() as session:
+                total = (
+                    await session.execute(
+                        select(func.coalesce(func.sum(LLMCallRow.cost_usd), 0.0)).where(
+                            LLMCallRow.created_at >= since
+                        )
                     )
-                )
-            ).scalar_one()
-        return float(total or 0.0)
+                ).scalar_one()
+        except Exception as exc:
+            log.warning(
+                "could not read the LLM spend from the database (%s: %s); using this process's own total",
+                type(exc).__name__,
+                str(exc)[:200],
+            )
+            return 0.0, ledger.process_spent_usd(since), False
+        return float(total or 0.0), ledger.unwritten_usd(since), True
+
+    async def spent_today_usd(self) -> float:
+        """Spend of the last 24 hours: database sum + cost not (yet) in the database."""
+        db, unwritten, _ok = await self._spent_breakdown()
+        return db + unwritten
+
+    def audit_stats(self) -> AuditStats:
+        """Pending / dropped audit rows (see :class:`tokiwa.llm.audit_ledger.AuditStats`)."""
+        return get_ledger().stats()
+
+    async def flush_audit(self) -> int:
+        """Retry the buffered audit rows now, ignoring the backoff. Returns how many were written."""
+        return await get_ledger().retry(force=True)
+
+    async def budget_status(self) -> BudgetStatus:
+        """Used amount, limit, ratio and audit-write health in one call (no notification is sent from here)."""
+        db, unwritten, ok = await self._spent_breakdown()
+        spent = db + unwritten
+        budget = float(self.llm.daily_budget_usd)
+        enforced = self.provider.name != "mock" and budget > 0
+        stats = get_ledger().stats()
+        return BudgetStatus(
+            budget_usd=budget,
+            spent_usd=round(spent, 6),
+            db_spent_usd=round(db, 6),
+            unwritten_usd=round(unwritten, 6),
+            ratio=round(spent / budget, 6) if enforced else None,
+            enforced=enforced,
+            exceeded=enforced and spent >= budget,
+            db_ok=ok,
+            pending_audit_rows=stats.pending,
+            dropped_audit_rows=stats.dropped_total,
+            dropped_cost_usd=stats.dropped_cost_usd,
+            recovered_audit_rows=stats.recovered_total,
+        )
 
     async def check_budget(self) -> None:
         if self.provider.name == "mock":
@@ -355,34 +417,33 @@ class LLMGateway:
         request_text: str | None,
         response_text: str | None,
     ) -> str:
-        row = LLMCallRow(
-            id=new_id(),
-            created_at=utcnow(),
-            provider=self.provider.name,
-            model=model,
-            tier=str(tier),
-            purpose=str(purpose),
-            prompt_version=prompt_version,
-            status=status,
-            input_tokens=usage.input_tokens,
-            output_tokens=usage.output_tokens,
-            cache_read_tokens=usage.cache_read_tokens,
-            cache_write_tokens=usage.cache_write_tokens,
-            web_search_requests=usage.web_search_requests,
-            cost_usd=cost,
-            cost_basis=cost_basis,
-            latency_ms=latency,
-            related=related,
-            error=error,
-            request_redacted=(request_text or "")[:100_000],
-            response_text=(response_text or "")[:100_000] or None,
-        )
-        try:
-            async with session_scope() as session:
-                session.add(row)
-            await bus.publish("llm.call", LLMCall.model_validate(row))
-        except Exception:
-            log.exception("failed to write LLM audit record")
+        created_at = utcnow()
+        values: dict[str, Any] = {
+            "id": new_id(),
+            "created_at": created_at,
+            "provider": self.provider.name,
+            "model": model,
+            "tier": str(tier),
+            "purpose": str(purpose),
+            "prompt_version": prompt_version,
+            "status": status,
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "cache_read_tokens": usage.cache_read_tokens,
+            "cache_write_tokens": usage.cache_write_tokens,
+            "web_search_requests": usage.web_search_requests,
+            "cost_usd": cost,
+            "cost_basis": cost_basis,
+            "latency_ms": latency,
+            "related": related,
+            "error": error,
+            "request_redacted": (request_text or "")[:100_000],
+            "response_text": (response_text or "")[:100_000] or None,
+        }
+        ledger = get_ledger()
+        # Before the write: the cost counts for the budget whether or not the audit row reaches the database (#78).
+        ledger.record_spend(created_at, cost)
+        row = await ledger.write(values, config=self._ledger_config())
         return row.id
 
 
@@ -400,3 +461,12 @@ def set_gateway(gw: LLMGateway | None) -> None:
     """Tests / settings changes: replace (or reset with None) the process-wide gateway."""
     global _gateway
     _gateway = gw
+    if (
+        gw is None
+    ):  # a reset (tests, eval harness); replacing the gateway after a settings change keeps the buffer
+        reset_ledger()
+
+
+async def budget_status() -> BudgetStatus:
+    """The process-wide gateway's :meth:`LLMGateway.budget_status` (what the budget notifications call)."""
+    return await get_gateway().budget_status()
