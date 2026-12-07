@@ -29,8 +29,8 @@ export interface UserUpdate {
   password?: string;
 }
 
-export type ApiTokenScope = "ingest" | "gate" | "read";
-export const API_TOKEN_SCOPES: ApiTokenScope[] = ["ingest", "gate", "read"];
+export type ApiTokenScope = "ingest" | "gate" | "read" | "metrics";
+export const API_TOKEN_SCOPES: ApiTokenScope[] = ["ingest", "gate", "read", "metrics"];
 
 export interface ApiTokenCreate {
   name: string;
