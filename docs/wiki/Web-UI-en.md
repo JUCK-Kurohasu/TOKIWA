@@ -125,13 +125,13 @@ When a path, User-Agent, header or body contains **invisible characters or chara
 (the bidirectional control U+202E, the zero-width U+200B, …), each one is shown as `⟨U+202E⟩` in a warning colour and the row or event
 gets a "Contains invisible / bidi control characters" badge (this defeats tricks such as showing `invoice⟨U+202E⟩fdp.exe` as `invoiceexe.pdf`).
 The raw (JSON) view shows them as `\u202E`. Only the display changes; searches and filters use the original string.
+This applies to the event list, event details, alert evidence, session details, and Copilot answers and tool results.
 
 Events that arrived while free space on the storage was low (tag `storage_degraded`) show "Stored without its body because storage was nearly full"
 (the raw record, request body, headers and LLM prompt are not stored; detection ran on the complete event before it was stored).
 Half-open connections (SYN_RECV) from the host sensor arrive not as individual connections but as a **summary** event per port. The screen also shows it as a "SYN_RECV summary",
 with the number of new ones, the total of half-open connections on that port, the number of distinct sources and example sources (up to 8; not all of them), and the source (source) is empty
-(the source of a half-open connection can be spoofed). This applies to the event list,
-event details, alert evidence, session details, and Copilot answers and tool results.
+(the source of a half-open connection can be spoofed). These two notes are shown in the event list and event details.
 
 ## Intelligence
 

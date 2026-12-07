@@ -128,14 +128,14 @@ Si una ruta, un User-Agent, una cabecera o un cuerpo contiene **caracteres invis
 (el control bidireccional U+202E, el de ancho cero U+200B…), cada uno se muestra como `⟨U+202E⟩` en color de advertencia y la fila o el evento
 recibe la insignia "Contains invisible / bidi control characters" (contiene caracteres invisibles o de control bidireccional). Así se evitan trucos
 como mostrar `invoice⟨U+202E⟩fdp.exe` como `invoiceexe.pdf`. La vista de datos sin procesar (JSON) los muestra como `\u202E`.
-Solo cambia la visualización; las búsquedas y los filtros usan la cadena original.
+Solo cambia la visualización; las búsquedas y los filtros usan la cadena original. Se aplica a la lista de eventos, el detalle de eventos,
+la evidencia de alertas, el detalle de sesiones y las respuestas y resultados de herramientas del copiloto.
 
 Los eventos que llegaron mientras quedaba poco espacio libre en el almacenamiento (etiqueta `storage_degraded`) muestran «Stored without its body because storage was nearly full» (guardado sin su cuerpo porque el almacenamiento estaba casi lleno)
 (no se guardan el registro en bruto, el cuerpo de la solicitud, las cabeceras ni el prompt del LLM; la detección se ejecutó sobre el evento completo antes de guardarlo).
 Las conexiones semiabiertas (SYN_RECV) del sensor de host llegan no como conexiones individuales sino como un evento de **resumen** por puerto. La pantalla también lo muestra como «resumen de SYN_RECV»,
 con el número de nuevas, el total de conexiones semiabiertas de ese puerto, el número de orígenes distintos y orígenes de ejemplo (hasta 8; no todos), y el origen (source) está vacío
-(el origen de una conexión semiabierta se puede falsificar). Se aplica a la lista de eventos, el detalle de eventos,
-la evidencia de alertas, el detalle de sesiones y las respuestas y resultados de herramientas del copiloto.
+(el origen de una conexión semiabierta se puede falsificar). Estas dos notas se muestran en la lista de eventos y en el detalle de eventos.
 
 ## Intelligence (Inteligencia)
 

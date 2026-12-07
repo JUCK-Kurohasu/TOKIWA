@@ -77,7 +77,7 @@ Docker で `tokiwa.yaml` をマウントしているのに `config: ...: is a di
 エージェントや Gate が止まった、サーバーまでの経路が切れた、別のトークンに替えた、のどれかです。トークン名はアラートの本文、最後の接続元は
 `details.last_used_ip`（と `tokiwa token list` の `LAST_IP`）にあります。意図して止めたセンサーならトークンを失効させるか `selfmon.silence_exclude` に
 入れます。誤報の典型: サーバーを長く止めた直後（起動の 3 分後までは見ません）、トークンを複数のセンサーで共有している（1 台でも動いていれば
-「生きている」ので逆に見逃す）、古いエージェントがハートビートを送れない（古い TOKIWA にアップグレードしていない。ログだけの静かなサイトだと黙って見える）。
+「生きている」ので逆に見逃す）、古いエージェントがハートビートを送れない（ハートビートに対応した版にアップグレードしていない。ログだけの静かなサイトだと黙って見える）。
 
 **アラート「LLM budget at …」（`system.llm_budget`）・「Triage backlog …」（`system.triage_backlog`）が出た**
 `llm.daily_budget_usd` に対する直近 24 時間の費用が 50 / 80 / 100 % を越えた（100 % では LLM の呼び出しが拒否され、トリアージはルールベースの判定に
@@ -118,7 +118,7 @@ Gate v0.1 は WebSocket に対応していません（501 を返します）。W
 管理者は API `GET /api/v1/notify/outbox` で、再送中（`pending`）と諦めた（`failed`）通知を、チャネル・最後のエラーつきで確認できます。
 `failed` の `last_error` が `HTTP 404` / `HTTP 401` ならチャネルの URL やトークンを直してください（再送しても直りません）。
 `destination refused` は送信先の制限（`notify.allowed_hosts` / `notify.block_private_destinations`）に当たっています。承認待ちの提案は通知が
-届かなくても 画面の「対処」ページに出ています。同じキャンペーンの承認依頼は `notify.proposal_group_seconds` の間まとめて 1 通になります。
+届かなくても画面の「対処」ページに出ています。同じキャンペーンの承認依頼は `notify.proposal_group_seconds` の間まとめて 1 通になります。
 
 **承認待ちの対処が多すぎる**
 同じ種類・同じ対象の提案は 1 つにまとめられますが、送信元ごとには作られます。LLM に回す最低重大度
