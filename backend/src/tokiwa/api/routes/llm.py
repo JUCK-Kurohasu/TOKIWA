@@ -16,9 +16,11 @@ from sqlalchemy import func, select
 from tokiwa.access_log import record_access
 from tokiwa.api.deps import AdminUser, CurrentUser, DbSession
 from tokiwa.audit import record_audit
+from tokiwa.bus import bus
 from tokiwa.db.models.llm import LLMCallRow
 from tokiwa.llm.base import LLMPurpose, LLMTier, StructuredRequest
 from tokiwa.llm.gateway import get_gateway
+from tokiwa.llm.key_crypto import KeyUnreadableError
 from tokiwa.llm.mock import register_mock_responder
 from tokiwa.llm.models import ModelListing
 from tokiwa.llm.pricing import CostBasis
@@ -96,8 +98,13 @@ async def put_config(body: LLMConfigUpdate, user: AdminUser) -> LLMConfigOut:
         gateway, changes = await update_config(body)
     except UIOverrideLockedError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+    except KeyUnreadableError as exc:  # no usable secret.key to encrypt the API key with (#228)
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
+    except ValueError as exc:  # the base URL's host name resolves to an internal / link-local address (#228)
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
     # changes never contains secret values (only "set"/"cleared").
     await record_audit(user.username, "llm.config.update", "llm.config", {"changes": changes})
+    await bus.publish("llm.config.changed", {"actor": user.username, "action": "update", "changes": changes})
     return await config_view(gateway)
 
 
@@ -106,6 +113,10 @@ async def reset_config(user: AdminUser) -> LLMConfigOut:
     """Remove every override saved from the UI; the gateway goes back to env / tokiwa.yaml / defaults (#172)."""
     gateway, cleared = await reset_overrides()
     await record_audit(user.username, "llm.config.reset", "llm.config", {"cleared": cleared})
+    await bus.publish(
+        "llm.config.changed",
+        {"actor": user.username, "action": "reset", "changes": dict.fromkeys(cleared, "reverted")},
+    )
     return await config_view(gateway)
 
 

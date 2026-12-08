@@ -87,7 +87,7 @@ deception:
 | `server.cors_origins` | `["http://localhost:5173"]` | UI を別オリジンから配信する場合のみ。Cookie は使わないので credentials モードは無効（JWT は Authorization ヘッダ。#232） |
 | `server.static_dir` | なし | ビルド済み UI（`frontend/dist`）。指定すると `/` で配信 |
 | `server.data_dir` | `./data` | データの保存先（署名鍵など） |
-| `server.secret_key` | 自動生成 | ログイン（JWT）の署名鍵（32 文字以上）。未設定・空なら `data_dir/secret.key`（権限 0600）に生成・保存 |
+| `server.secret_key` | 自動生成 | ログイン（JWT）の署名鍵（32 文字以上）。未設定・空なら `data_dir/secret.key`（権限 0600）に生成・保存。画面から入れた LLM の API キーの暗号化にも使うので、変更・削除するとそのキーを入れ直す必要がある（LLM のページに表示される） |
 | `server.token_ttl_minutes` | 720 | ログインの有効時間 |
 | `auth.setup_code_required` | `true` | 初回セットアップ（最初の管理者作成）に、起動ログと `data_dir/setup-code` に出る 1 回限りのコードを要求する |
 | `server.max_body_bytes` | 1048576（1 MiB） | リクエストボディの上限。超えると 413。インジェスト以外の全 API に適用 |

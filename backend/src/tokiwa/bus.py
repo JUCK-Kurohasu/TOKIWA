@@ -14,6 +14,8 @@ Topics (payloads are Pydantic models or dicts, documented in docs/architecture.m
 - ``intel.vuln_matched``  VulnMatch
 - ``intel.advisory``      Advisory
 - ``llm.call``            LLMCall                audit record written
+- ``llm.config.changed``  dict                   {actor, action: "update" | "reset", changes: {field: audit-safe text}}
+                                                  (never a key value; the notify module reports it, audit #228)
 
 Handlers run as background tasks so publishers never block on subscribers. Tests call ``await bus.drain()``
 to wait until all handler tasks (including ones they spawn) are finished.

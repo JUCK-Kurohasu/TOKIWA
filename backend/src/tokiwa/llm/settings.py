@@ -7,8 +7,13 @@ on the static settings to build the process-wide :class:`~tokiwa.llm.gateway.LLM
 - Only keys in :data:`EDITABLE_FIELDS` / :data:`SECRET_FIELDS` are honoured; unknown or invalid stored values are
   ignored (logged) so a bad row can never brick startup.
 - ``null`` in an update means "remove the override" (revert to the static value).
-- API keys are write-only: they may be stored in the overlay (plaintext in the DB - prefer env vars; see
-  docs/security/llm-safety.md) but are never returned by :func:`config_view` or written to the audit log.
+- API keys are write-only: they may be stored in the overlay but are never returned by :func:`config_view` or written
+  to the audit log. **They are encrypted in the database (#228)**: ``enc:v1:...`` (AES-GCM, key derived from
+  ``secret.key``; :mod:`tokiwa.llm.key_crypto`). A row stored in plaintext by an older version is read as is and
+  rewritten encrypted at startup / on the next change. When the secret key changed the ciphertext cannot be opened:
+  the key is treated as *not usable* (never as "no key, so mock"): the provider is pinned, calls fail with a message
+  that says to enter the key again, ``GET /llm/config`` lists the provider in ``api_key_unreadable`` and the UI shows
+  it; the ciphertext stays in the row (it opens again if the old ``secret.key`` is restored).
 - Other modules that need runtime LLM values (e.g. ``output_language``) should read ``get_gateway().llm``
   (or :func:`effective_llm_settings`), not ``get_settings().llm``.
 - **API keys are bound to their endpoint (#98).** A runtime ``*_base_url`` must pass
@@ -28,13 +33,15 @@ on the static settings to build the process-wide :class:`~tokiwa.llm.gateway.LLM
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 
 from tokiwa.config import LLMSettings, Settings, anthropic_api_key, get_settings
-from tokiwa.llm.endpoints import validate_runtime_base_url
+from tokiwa.llm import key_crypto
+from tokiwa.llm.endpoints import check_resolved, validate_runtime_base_url
 from tokiwa.llm.gateway import LLMGateway, get_gateway, set_gateway
 from tokiwa.runtime import on_startup
 from tokiwa.settings_store import get_setting, set_setting
@@ -151,6 +158,10 @@ class LLMConfigOut(BaseModel):
     # Providers whose endpoint was changed at runtime but have no key entered for that endpoint (#98): the key must be
     # entered again (static / env keys are never sent to a runtime-set endpoint).
     api_key_rebind_required: list[str] = Field(default_factory=list)
+    # Providers whose stored API key cannot be decrypted with the current secret.key (#228): enter the key again (or
+    # restore the original secret.key). Calls of that provider fail with an explicit error until then; they do not
+    # fall back to mock.
+    api_key_unreadable: list[str] = Field(default_factory=list)
     # Configured models without a price: their calls are charged at the highest known rates (#35). Fix: llm.pricing.
     unpriced_models: list[str] = Field(default_factory=list)
 
@@ -226,17 +237,35 @@ def rebind_required(clean: dict[str, Any]) -> list[str]:
     ]
 
 
-def apply_overlay(base: Settings, overlay: dict[str, Any]) -> Settings:
+def apply_overlay(
+    base: Settings, overlay: dict[str, Any], *, unreadable: frozenset[str] = frozenset()
+) -> Settings:
     """Static settings + runtime overlay -> effective settings (pure function).
 
-    With ``llm.allow_ui_override`` false the overlay is ignored (#172).
+    With ``llm.allow_ui_override`` false the overlay is ignored (#172). ``unreadable``: key fields whose stored value
+    could not be decrypted (#228) - the key is blanked (so neither the static key nor ``ANTHROPIC_API_KEY`` is used in
+    its place) and, with ``provider: auto``, the provider is pinned to the one that owns the key, so the failure is
+    visible instead of ``auto`` quietly resolving to mock.
     """
     if not base.llm.allow_ui_override:
         return base
     clean = clean_overlay(base.llm, overlay)
-    if not clean:
+    if not clean and not unreadable:
         return base
-    return base.model_copy(update={"llm": _validate_with(base.llm, _effective_overlay(clean))})
+    effective = _effective_overlay(clean)
+    for key_field in sorted(unreadable & SECRET_FIELDS):
+        if key_field not in clean:
+            effective[key_field] = SecretStr("")
+    llm = _validate_with(base.llm, effective)
+    eff = base.model_copy(update={"llm": llm})
+    if llm.provider == "auto" and unreadable:
+        resolves_to = (
+            "anthropic" if anthropic_api_key(eff) else ("openai_compat" if llm.openai_base_url else "mock")
+        )
+        pinned = next((p for k, p in _PROVIDER_OF_KEY.items() if k in unreadable), None)
+        if resolves_to == "mock" and pinned is not None:
+            eff = base.model_copy(update={"llm": llm.model_copy(update={"provider": pinned})})
+    return eff
 
 
 def overridden_differences(base: LLMSettings, overlay: dict[str, Any]) -> list[str]:
@@ -255,12 +284,84 @@ def overridden_differences(base: LLMSettings, overlay: dict[str, Any]) -> list[s
     return differ
 
 
+@dataclass
+class StoredOverlay:
+    """The ``llm.config`` row with its API keys decrypted (#228).
+
+    ``overlay``: plaintext view used everywhere else. ``unreadable``: key fields whose ciphertext does not open with the
+    current secret key - absent from ``overlay``, ciphertext kept in ``kept_ciphertext`` so a change of another field
+    does not destroy it. ``legacy_plaintext``: key fields found unencrypted (to be rewritten encrypted).
+    """
+
+    overlay: dict[str, Any] = field(default_factory=dict)
+    unreadable: frozenset[str] = frozenset()
+    kept_ciphertext: dict[str, str] = field(default_factory=dict)
+    legacy_plaintext: frozenset[str] = frozenset()
+
+
+async def read_overlay() -> StoredOverlay:
+    """Read the row and decrypt its keys. Read-only (the migration of legacy rows is :func:`persist_overlay`)."""
+    raw = await get_setting(LLM_CONFIG_KEY, {})
+    out = StoredOverlay(overlay=dict(raw))
+    unreadable: set[str] = set()
+    legacy: set[str] = set()
+    for key_field in SECRET_FIELDS:
+        value = raw.get(key_field)
+        if not isinstance(value, str) or not value:
+            continue
+        if not key_crypto.is_encrypted(value):
+            legacy.add(key_field)
+            continue
+        try:
+            out.overlay[key_field] = key_crypto.decrypt_secret(key_field, value)
+        except key_crypto.KeyUnreadableError:
+            out.overlay.pop(key_field, None)
+            out.kept_ciphertext[key_field] = value
+            unreadable.add(key_field)
+    out.unreadable = frozenset(unreadable)
+    out.legacy_plaintext = frozenset(legacy)
+    return out
+
+
+async def persist_overlay(overlay: dict[str, Any], kept_ciphertext: dict[str, str] | None = None) -> None:
+    """Store ``overlay`` with its API keys encrypted; ``kept_ciphertext`` (unreadable keys) is written back as is.
+
+    Raises :class:`~tokiwa.llm.key_crypto.KeyUnreadableError` when no usable secret key exists (nothing is written).
+    """
+    stored = dict(overlay)
+    for key_field in SECRET_FIELDS:
+        value = stored.get(key_field)
+        if isinstance(value, str) and value:
+            stored[key_field] = key_crypto.encrypt_secret(key_field, value)
+    for key_field, cipher in (kept_ciphertext or {}).items():
+        stored.setdefault(key_field, cipher)
+    await set_setting(LLM_CONFIG_KEY, stored)
+
+
 async def load_overlay() -> dict[str, Any]:
-    return await get_setting(LLM_CONFIG_KEY, {})
+    """The overlay with keys in plaintext (unreadable keys are left out). Never writes."""
+    return (await read_overlay()).overlay
+
+
+async def _migrate_legacy(state: StoredOverlay) -> None:
+    """Rewrite a row that holds plaintext keys (stored by a version before #228) in encrypted form."""
+    if not state.legacy_plaintext:
+        return
+    try:
+        await persist_overlay(state.overlay, state.kept_ciphertext)
+    except key_crypto.KeyUnreadableError:
+        log.warning("could not encrypt the stored LLM API key(s) now (no usable secret.key); will retry")
+    except Exception:
+        log.exception("could not rewrite the stored LLM API key(s) in encrypted form")
+    else:
+        log.info(
+            "stored LLM API key(s) %s were rewritten encrypted", ", ".join(sorted(state.legacy_plaintext))
+        )
 
 
 async def effective_settings() -> Settings:
-    return apply_overlay(get_settings(), await load_overlay())
+    state = await read_overlay()
+    return apply_overlay(get_settings(), state.overlay, unreadable=state.unreadable)
 
 
 def effective_llm_settings() -> LLMSettings:
@@ -268,8 +369,30 @@ def effective_llm_settings() -> LLMSettings:
     return get_gateway().llm
 
 
+def _runtime_endpoints(settings: Settings) -> dict[str, str]:
+    """``*_base_url`` values that came from the UI overlay (differ from the static ones): the ones to resolve and check."""
+    static = get_settings().llm
+    if not static.allow_ui_override:
+        return {}
+    out: dict[str, str] = {}
+    for url_field in sorted(_URL_FIELDS):
+        value = getattr(settings.llm, url_field)
+        if value and value != getattr(static, url_field):
+            out[url_field] = str(value)
+    return out
+
+
 async def rebuild_gateway() -> LLMGateway:
-    gateway = LLMGateway(settings=await effective_settings())
+    state = await read_overlay()
+    await _migrate_legacy(state)
+    base = get_settings()
+    settings = apply_overlay(base, state.overlay, unreadable=state.unreadable)
+    unreadable = state.unreadable if base.llm.allow_ui_override else frozenset()
+    key_crypto.set_unreadable(unreadable)
+    if unreadable:
+        # Names only. Loud on purpose: LLM calls of that provider fail until the key is entered again.
+        log.warning("%s", key_crypto.unreadable_message(unreadable))
+    gateway = LLMGateway(settings=settings, runtime_endpoints=_runtime_endpoints(settings))
     set_gateway(gateway)
     log.info("LLM gateway rebuilt (provider=%s)", gateway.provider.name)
     return gateway
@@ -279,13 +402,22 @@ async def update_config(update: LLMConfigUpdate) -> tuple[LLMGateway, dict[str, 
     """Merge ``update`` into the stored overlay, persist it and rebuild the gateway.
 
     Returns the new gateway and an audit-safe summary of the change (secrets reported as "set"/"cleared").
-    Raises :class:`UIOverrideLockedError` when ``llm.allow_ui_override`` is false.
+    Raises :class:`UIOverrideLockedError` when ``llm.allow_ui_override`` is false, ``ValueError``
+    (:class:`~tokiwa.llm.endpoints.EndpointResolutionError`) when a new base URL's host name resolves to an internal /
+    link-local / metadata address (#228; the lookup runs off the event loop), and
+    :class:`~tokiwa.llm.key_crypto.KeyUnreadableError` when no usable secret.key exists to encrypt a key with.
     """
     if not get_settings().llm.allow_ui_override:
         raise UIOverrideLockedError(
             "LLM settings are pinned by the environment / tokiwa.yaml (llm.allow_ui_override=false)"
         )
-    overlay = await load_overlay()
+    for url_field in sorted(_URL_FIELDS & update.model_fields_set):
+        new_url = getattr(update, url_field)
+        if new_url:
+            await check_resolved(new_url)
+    state = await read_overlay()
+    overlay = state.overlay
+    kept = dict(state.kept_ciphertext)  # unreadable keys stay in the row unless replaced / cleared below
     before = dict(overlay)
     raw_bindings = overlay.pop(KEY_BINDINGS, None)
     bindings: dict[str, str] = dict(raw_bindings) if isinstance(raw_bindings, dict) else {}
@@ -296,14 +428,16 @@ async def update_config(update: LLMConfigUpdate) -> tuple[LLMGateway, dict[str, 
         if isinstance(value, SecretStr):
             value = value.get_secret_value()
         if value is None or (key in SECRET_FIELDS and value == ""):
-            if key in overlay:
-                overlay.pop(key)
+            if key in overlay or key in kept:
+                overlay.pop(key, None)
+                kept.pop(key, None)
                 changes[key] = "cleared" if key in SECRET_FIELDS else "reverted"
             if key in SECRET_FIELDS:
                 bindings.pop(key, None)
             continue
         overlay[key] = value
         if key in SECRET_FIELDS:
+            kept.pop(key, None)
             keys_set.add(key)
             changes[key] = "set"
         elif key in _URL_FIELDS:
@@ -315,14 +449,15 @@ async def update_config(update: LLMConfigUpdate) -> tuple[LLMGateway, dict[str, 
         if key_field in keys_set:
             bindings[key_field] = overlay.get(url_field) or ""
         elif before.get(url_field) != overlay.get(url_field):
-            if key_field in overlay:
-                overlay.pop(key_field)
+            if key_field in overlay or key_field in kept:
+                overlay.pop(key_field, None)
+                kept.pop(key_field, None)
                 changes[key_field] = "cleared (endpoint changed; enter the key again)"
             bindings.pop(key_field, None)
     if bindings:
         overlay[KEY_BINDINGS] = bindings
     # Input was validated by LLMConfigUpdate; clean_overlay additionally guards against stale/corrupt rows.
-    await set_setting(LLM_CONFIG_KEY, overlay)
+    await persist_overlay(overlay, kept)
     return await rebuild_gateway(), changes
 
 
@@ -332,8 +467,8 @@ async def reset_overrides() -> tuple[LLMGateway, list[str]]:
     Allowed even when ``llm.allow_ui_override`` is false (clearing stored rows only ever moves towards the static
     configuration).
     """
-    stored = await load_overlay()
-    cleared = sorted(k for k in stored if k != KEY_BINDINGS)
+    state = await read_overlay()
+    cleared = sorted({*state.overlay, *state.unreadable} - {KEY_BINDINGS})
     await set_setting(LLM_CONFIG_KEY, {})
     return await rebuild_gateway(), cleared
 
@@ -342,8 +477,10 @@ async def config_view(gateway: LLMGateway | None = None) -> LLMConfigOut:
     gw = gateway or get_gateway()
     llm = gw.llm
     static = get_settings().llm
-    stored = clean_overlay(static, await load_overlay())
+    state = await read_overlay()
+    stored = clean_overlay(static, state.overlay)
     overlay = stored if static.allow_ui_override else {}
+    unreadable = state.unreadable if static.allow_ui_override else frozenset()
     try:
         spent = await gw.spent_today_usd()
     except Exception:
@@ -374,6 +511,7 @@ async def config_view(gateway: LLMGateway | None = None) -> LLMConfigOut:
         ui_override_allowed=static.allow_ui_override,
         ignored_overrides=[] if static.allow_ui_override else sorted(stored),
         api_key_rebind_required=rebind_required(overlay),
+        api_key_unreadable=sorted(_PROVIDER_OF_KEY[k] for k in unreadable if k in _PROVIDER_OF_KEY),
         unpriced_models=gw.unpriced_models(),
     )
 
@@ -386,11 +524,12 @@ async def apply_stored_config() -> None:
     otherwise - ``get_gateway()`` already builds one from static settings lazily.
     """
     try:
-        overlay = await load_overlay()
+        state = await read_overlay()
     except Exception:
         log.exception("could not read %s; using static LLM settings", LLM_CONFIG_KEY)
         return
-    if not overlay:
+    overlay = state.overlay
+    if not overlay and not state.unreadable:
         return
     static = get_settings().llm
     if not static.allow_ui_override:
