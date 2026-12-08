@@ -86,6 +86,11 @@ class CopilotMessage(BaseModel):
 class ConversationDetail(BaseModel):
     conversation: Conversation
     messages: list[CopilotMessage]
+    # URLs that appear in this conversation's tool results / context snapshot (telemetry an attacker can write).
+    # The UI must not make a link to any of them clickable, even on an allowed domain (issue #237). Raw strings:
+    # the client normalizes both sides. ``truncated``: the set was cut at its cap, so block every external link.
+    untrusted_urls: list[str] = Field(default_factory=list)
+    untrusted_urls_truncated: bool = False
 
 
 class MessageCreate(BaseModel):
