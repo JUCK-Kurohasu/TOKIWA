@@ -27,7 +27,7 @@ from tokiwa.schemas.alerts import Alert, Incident
 from tokiwa.schemas.common import Severity
 from tokiwa.schemas.response import ActionProposer, ActionStatus, ResponseAction
 
-NotificationKind = Literal["alert", "incident", "action", "test", "digest"]
+NotificationKind = Literal["alert", "incident", "action", "test", "digest", "config"]
 
 # Rule id prefix of the self-monitoring alerts (``tokiwa.selfmon.checks``). Detectors on telemetry use their own
 # prefixes and Sigma rules are ``sigma:<id>``, so a sender cannot produce one.
@@ -416,4 +416,41 @@ def render_test(settings: NotifySettings | None = None) -> Notification:
         severity=Severity.INFO,
         url=ui_link("/", s),
         dedup_key=None,
+    )
+
+
+# Issue #228: who changed which LLM setting. Values are never shown: secrets arrive as "set" / "cleared" (the audit
+# summary of ``PUT /llm/config``), URLs are already masked there, and everything else is cut to a short, cleaned text.
+_CONFIG_CHANGE_FIELDS_SHOWN = 12
+
+
+def render_llm_config_change(
+    *, actor: str, action: str, changes: dict[str, Any], settings: NotifySettings | None = None
+) -> Notification:
+    """High-priority notice that the LLM settings were changed from the UI (``llm.config.update`` / ``.reset``)."""
+    s = settings or get_settings().notify
+    who = clean(actor, 80) or "?"
+    names = sorted(str(k) for k in changes)
+    shown = [f"{clean(k, 60)}: {clean(changes[k], 80)}" for k in names[:_CONFIG_CHANGE_FIELDS_SHOWN]]
+    more = len(names) - len(shown)
+    detail = "\n".join(f"- {line}" for line in shown) or "-"
+    if more > 0:
+        detail += f"\n...(+{more})"
+    reset = action == "reset"
+    head_ja = (
+        "LLM 設定が初期化されました（画面からの上書きを全削除）" if reset else "LLM 設定が変更されました"
+    )
+    head_en = "LLM settings were reset (all UI overrides removed)" if reset else "LLM settings were changed"
+    ja = f"{head_ja}: 実行者 {who}\n{detail}\n心当たりがなければ、そのアカウントのセッションを失効させ、API キーを再発行してください。"
+    en = f"{head_en}: by {who}\n{detail}\nIf this was not you, revoke that account's sessions and rotate the API key."
+    return Notification(
+        kind="config",
+        title=_title(f"[TOKIWA] LLM 設定の変更（{who}）", f"[TOKIWA] LLM settings changed ({who})", s),
+        text=_body(ja, en, s),
+        severity=Severity.HIGH,
+        url=ui_link("/llm", s),
+        dedup_key=None,  # every change is reported: it is rare, and a second change may be the attacker's
+        fields={"actor": who, "action": action, "changed": clean(", ".join(names), 300) or "-"},
+        data={"actor": who, "action": action, "fields": names},
+        reliable=True,
     )

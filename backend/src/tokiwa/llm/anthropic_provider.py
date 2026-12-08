@@ -37,6 +37,7 @@ from anthropic.types.beta import BetaMessage
 from pydantic import BaseModel
 
 from tokiwa.config import Settings, anthropic_api_key
+from tokiwa.llm import key_crypto
 from tokiwa.llm.base import (
     ChatTurn,
     LLMProvider,
@@ -283,6 +284,8 @@ class AnthropicProvider(LLMProvider):
         if self._client is None:
             key = anthropic_api_key(self.settings)
             if not key:
+                if "anthropic_api_key" in key_crypto.unreadable_fields():
+                    raise key_crypto.KeyUnreadableError(key_crypto.unreadable_message({"anthropic_api_key"}))
                 raise RuntimeError(
                     "Anthropic API key is not configured (ANTHROPIC_API_KEY or llm.anthropic_api_key)"
                 )

@@ -27,6 +27,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from tokiwa.config import Settings
+from tokiwa.llm import key_crypto
 from tokiwa.llm.base import ChatTurn, LLMProvider, LLMUsage, ProviderResponse, ToolCall, ToolSpec
 
 log = logging.getLogger(__name__)
@@ -200,6 +201,9 @@ class OpenAICompatProvider(LLMProvider):
         base = self.settings.llm.openai_base_url
         if not base:
             raise RuntimeError("openai_base_url is not configured")
+        if "openai_api_key" in key_crypto.unreadable_fields():
+            # Do not send the request without its key: the 401 would hide why (audit #228).
+            raise key_crypto.KeyUnreadableError(key_crypto.unreadable_message({"openai_api_key"}))
         async with httpx.AsyncClient(
             timeout=self.settings.llm.request_timeout_seconds, transport=self._transport
         ) as client:

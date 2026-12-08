@@ -7,6 +7,7 @@ Subscriptions (registered at startup):
 - ``incident.created``  -> same threshold rule
 - ``incident.updated``  -> only when the severity went up (previous severity is remembered in memory)
 - ``action.proposed``   -> approval request (severity "high"), unless ``notify.notify_action_proposals`` is off
+- ``llm.config.changed`` -> "LLM settings were changed (who, which fields; never a value)" (severity "high", audit #228)
 
 Dedup: the same target (alert source IP, incident id, action type+target) is notified at most once per
 ``notify.dedup_minutes`` unless the severity is higher than what was last sent. State is in-memory (resets on
@@ -60,6 +61,7 @@ from tokiwa.notify.render import (
     render_alert,
     render_digest,
     render_incident,
+    render_llm_config_change,
     render_test,
 )
 from tokiwa.runtime import on_shutdown, on_startup, periodic
@@ -149,7 +151,7 @@ _held: dict[str, list[str]] = {}  # channel id -> titles held back by the budget
 _send_slots: asyncio.Semaphore | None = None
 _send_slots_size = 0
 # Approval requests and tests always go out; only alert / incident traffic is budgeted.
-_UNBUDGETED_KINDS = frozenset({"action", "test", "digest"})
+_UNBUDGETED_KINDS = frozenset({"action", "test", "digest", "config"})
 _MAX_HELD_TITLES = 200
 
 
@@ -436,6 +438,20 @@ async def on_incident_updated(payload: Any) -> None:
     await dispatch(render_incident(incident, previous=previous))
 
 
+async def on_llm_config_changed(payload: Any) -> None:
+    """``{"actor", "action": "update" | "reset", "changes": {field: audit-safe text}}`` from ``PUT/DELETE /llm/config``."""
+    if not isinstance(payload, dict):
+        return
+    changes = payload.get("changes")
+    await dispatch(
+        render_llm_config_change(
+            actor=str(payload.get("actor") or ""),
+            action=str(payload.get("action") or "update"),
+            changes=changes if isinstance(changes, dict) else {},
+        )
+    )
+
+
 async def _group_scope(action: ResponseAction) -> tuple[str, str] | None:
     """The campaign (ADR-0008 C, from the alert that triggered the proposal) or else the incident this approval request
     belongs to; None when it has neither (such a request is always sent on its own)."""
@@ -563,6 +579,7 @@ async def _subscribe() -> None:
     bus.subscribe("incident.created", on_incident_created)
     bus.subscribe("incident.updated", on_incident_updated)
     bus.subscribe("action.proposed", on_action_proposed)
+    bus.subscribe("llm.config.changed", on_llm_config_changed)
 
 
 # ---------------------------------------------------------------- used by the respond "notify" executor

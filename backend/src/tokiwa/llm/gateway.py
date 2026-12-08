@@ -35,6 +35,7 @@ from tokiwa.llm.base import (
     StructuredResult,
     ToolSpec,
 )
+from tokiwa.llm.endpoints import EndpointResolutionError, check_resolved
 from tokiwa.llm.mock import MockProvider
 from tokiwa.llm.models import ModelListCache, ModelListing, builtin_listing
 from tokiwa.llm.pricing import CostBasis, estimate, is_priced
@@ -70,10 +71,30 @@ def build_provider(settings: Settings | None = None) -> LLMProvider:
     return MockProvider()
 
 
+# How long a name-resolution check of a runtime-set endpoint is reused (audit #228). Short enough that a name that
+# starts pointing at an internal address is noticed, long enough not to resolve on every LLM call.
+ENDPOINT_CHECK_TTL_SECONDS = 60.0
+
+_PROVIDER_URL_FIELD = {"anthropic": "anthropic_base_url", "openai_compat": "openai_base_url"}
+
+
 class LLMGateway:
-    def __init__(self, provider: LLMProvider | None = None, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        provider: LLMProvider | None = None,
+        settings: Settings | None = None,
+        *,
+        runtime_endpoints: dict[str, str] | None = None,
+    ) -> None:
+        """``runtime_endpoints``: ``*_base_url`` fields (-> URL) that came from the UI overlay, not from env / YAML.
+
+        Only those are resolved and checked (:meth:`ensure_endpoint_safe`); a URL the operator put in env / YAML is
+        theirs (docs/security/llm-safety.md).
+        """
         self.settings = settings or get_settings()
         self.provider = provider or build_provider(self.settings)
+        self._runtime_endpoints = dict(runtime_endpoints or {})
+        self._endpoint_check: tuple[float, str | None] | None = None  # (monotonic time, error text or None)
         self._models_cache = ModelListCache()
         unpriced = self.unpriced_models()
         if unpriced:
@@ -86,6 +107,29 @@ class LLMGateway:
     @property
     def llm(self) -> LLMSettings:
         return self.settings.llm
+
+    async def ensure_endpoint_safe(self) -> None:
+        """Resolve the runtime-set endpoint of the active provider and refuse one that points at an internal address.
+
+        Runs before every provider call (cached for :data:`ENDPOINT_CHECK_TTL_SECONDS`) so it also covers the moment the
+        provider builds its HTTP client. Raises :class:`~tokiwa.llm.endpoints.EndpointResolutionError`.
+        TODO(verify): the check and the connection resolve separately (DNS rebinding); see tokiwa.llm.endpoints.
+        """
+        url = self._runtime_endpoints.get(_PROVIDER_URL_FIELD.get(self.provider.name, ""), "")
+        if not url:
+            return
+        now = time.monotonic()
+        cached = self._endpoint_check
+        if cached is None or now - cached[0] >= ENDPOINT_CHECK_TTL_SECONDS:
+            try:
+                await check_resolved(url, require_resolvable=False)
+                cached = (now, None)
+            except EndpointResolutionError as exc:
+                log.warning("LLM endpoint refused: %s", exc)
+                cached = (now, str(exc))
+            self._endpoint_check = cached
+        if cached[1] is not None:
+            raise EndpointResolutionError(cached[1])
 
     def model_for(self, tier: LLMTier) -> str:
         return self.llm.model_fast if tier == LLMTier.FAST else self.llm.model_deep
@@ -127,6 +171,7 @@ class LLMGateway:
         if cached is not None:
             return ModelListing(source="api", models=cached)
         try:
+            await self.ensure_endpoint_safe()
             models = await self.provider.list_models()
         except Exception as exc:
             log.warning("could not list Anthropic models: %s", exc)
@@ -243,6 +288,7 @@ class LLMGateway:
                 [],
             )
         try:
+            await self.ensure_endpoint_safe()
             resp = await self.provider.complete_structured(
                 model=model,
                 system=req.system,
@@ -360,6 +406,7 @@ class LLMGateway:
         usage = LLMUsage()
         try:
             await self.check_budget()
+            await self.ensure_endpoint_safe()
             turn = await self.provider.chat(
                 model=model,
                 system=system,

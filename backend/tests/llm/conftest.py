@@ -7,6 +7,7 @@ request building and response parsing still run, only the network is replaced.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from collections.abc import Callable
 from typing import Any
@@ -14,6 +15,8 @@ from typing import Any
 import httpx2
 import pytest
 from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
+
+from tokiwa.llm import endpoints
 
 Responder = Callable[[dict[str, Any]], tuple[int, dict[str, Any]]]
 
@@ -91,3 +94,22 @@ def fake_anthropic() -> FakeAnthropicServer:
 @pytest.fixture
 def msg() -> Callable[..., dict[str, Any]]:
     return anthropic_message
+
+
+@pytest.fixture(autouse=True)
+def stub_dns(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
+    """Name resolution of runtime-set LLM endpoints (#228) never touches the network in tests.
+
+    Every name resolves to a documentation-range public address unless a test adds an entry to the returned
+    mapping (``host -> [address, ...]``) or sets ``["!nxdomain"]`` for a name that does not resolve.
+    """
+    table: dict[str, list[str]] = {}
+
+    def fake_resolve(host: str) -> list[endpoints.IPAddress]:
+        answers = table.get(host, ["203.0.113.10"])
+        if answers == ["!nxdomain"]:
+            raise OSError("Name or service not known")
+        return [ipaddress.ip_address(a) for a in answers]
+
+    monkeypatch.setattr(endpoints, "_resolve", fake_resolve)
+    return table
