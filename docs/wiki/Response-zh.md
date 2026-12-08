@@ -144,7 +144,7 @@ nft add rule inet tokiwa input ip6 saddr @blocklist6 drop
 
 | 触发事件 | 条件 |
 |---|---|
-| 创建告警 | 达到该渠道的最低严重级别及以上 |
+| 创建告警 | 达到该渠道的最低严重级别及以上（自监控的 `system.*` 不论严重级别，发送到所有渠道：`notify.system_alerts_ignore_min_severity`） |
 | 创建安全事件 | 同上 |
 | 更新安全事件 | 仅在严重级别上升时 |
 | 提议处置 | 作为批准请求发送（可通过 `notify.notify_action_proposals` 停用） |

@@ -144,7 +144,7 @@ When you register Webhook / Slack / Discord / email under **Settings → Notific
 
 | Trigger | Condition |
 |---|---|
-| Alert created | At or above the channel's minimum severity |
+| Alert created | At or above the channel's minimum severity (self-monitoring `system.*` alerts go to every channel whatever their severity: `notify.system_alerts_ignore_min_severity`) |
 | Incident created | Same as above |
 | Incident updated | Only when the severity increases |
 | Response action proposed | Sent as an approval request (can be turned off with `notify.notify_action_proposals`) |

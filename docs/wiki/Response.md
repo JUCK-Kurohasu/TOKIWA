@@ -146,7 +146,7 @@ nft add rule inet tokiwa input ip6 saddr @blocklist6 drop
 
 | きっかけ | 条件 |
 |---|---|
-| アラート作成 | チャネルの最低重大度以上 |
+| アラート作成 | チャネルの最低重大度以上（自己監視の `system.*` は重大度に関係なく全チャネル: `notify.system_alerts_ignore_min_severity`） |
 | インシデント作成 | 同上 |
 | インシデント更新 | 重大度が上がったときだけ |
 | 対処の提案 | 承認依頼として送る（`notify.notify_action_proposals` で停止可） |
