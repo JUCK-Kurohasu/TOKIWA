@@ -207,6 +207,30 @@ async def test_retry_once_when_no_valid_evidence(
     assert rec.tier == "fast" and rec.rejected_evidence_ids == ["forged-1"]
 
 
+async def test_events_left_out_of_the_prompt_cannot_be_cited(
+    settings: Settings, mock_llm: MockProvider, add_alert, add_events, make_http_event
+) -> None:
+    """#58: an id the model was not shown (cut for size) is as invalid as a forged one."""
+    settings.triage.evidence_block_chars = 2_000  # far too small for 25 events: only some are shown
+    ip = "203.0.113.10"
+    ids = await add_events(*[make_http_event(f"/p{i}", ip=ip) for i in range(25)])
+    a = await add_alert(source_ip=ip, evidence=ids)
+    seen: dict[str, list[str]] = {}
+
+    def responder(system: str, user: str) -> dict[str, Any]:
+        shown = _shown_ids(user)
+        seen["shown"] = shown
+        hidden = next(i for i in a.evidence_event_ids if i not in shown)
+        return _verdict(evidence_ids=[hidden, shown[0]]).model_dump(mode="json")
+
+    mock_llm._local["TriageResult"] = responder
+    await get_triage_service().triage_alert(a.id)
+    _, rec = await _stored(a.id)
+    assert 0 < len(seen["shown"]) < 25
+    assert rec.result.evidence_ids == [seen["shown"][0]]
+    assert len(rec.rejected_evidence_ids) == 1 and rec.rejected_evidence_ids[0] not in seen["shown"]
+
+
 async def test_still_invalid_after_retry_falls_back(
     mock_llm: MockProvider, add_alert, add_events, make_http_event
 ) -> None:
