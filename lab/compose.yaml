@@ -9,6 +9,11 @@
 # UI/API: http://localhost:8788   Gate (in front of the victim): http://localhost:8080
 # The TOKIWA image is built from deploy/Dockerfile (owned by devops). See lab/README.md.
 #
+# Networks (audit #106): the attack surface and the defence plane are on separate networks. `victimnet` holds the victim, the
+# nginx front and the attacker side (sim); `controlnet` holds the TOKIWA server (API/UI), the agent and the token init.
+# Only the gate is on both (it must reach the victim and report to the server). From the victim, http://tokiwa:8788 does
+# not resolve and no route exists. lab/README.md has the table.
+#
 # Sensors see only their own token (audit #71): each mounts one subdirectory of the data volume
 # (volume subpath: Docker Engine 26+), never the database, secret.key or the other components' tokens.
 
@@ -24,7 +29,8 @@ x-tokiwa: &tokiwa
     dockerfile: deploy/Dockerfile
     args: [NODE_IMAGE, PYTHON_IMAGE, UV_IMAGE]  # passed only when set (audit #82); else deploy/Dockerfile's pins
   init: true
-  networks: [labnet]
+  # No default network here on purpose: every service names its own network(s) below (a default would silently put a new
+  # service on the control plane, or on the victim's network).
   read_only: true
   tmpfs:
     - /tmp
@@ -42,6 +48,7 @@ services:
   tokiwa-init:
     <<: *tokiwa
     command: ["sh", "/lab/scripts/init-tokens.sh"]
+    networks: [controlnet]
     environment:
       TOKIWA_HEALTHCHECK_URL: "none"
     volumes:
@@ -52,6 +59,7 @@ services:
   tokiwa:
     <<: *tokiwa
     command: ["serve"]
+    networks: [controlnet]  # not on victimnet: the victim must not reach the API/UI (audit #106)
     environment:
       TOKIWA_LLM__PROVIDER: "${TOKIWA_LLM_PROVIDER:-mock}"   # set to auto + ANTHROPIC_API_KEY for a real LLM
       # Taken from your shell when set, left out otherwise (no empty variable in `docker inspect`). A key in a file:
@@ -75,7 +83,7 @@ services:
     image: tokiwa-lab-victim:latest
     environment:
       LAB_AI_CANARY: "${LAB_AI_CANARY:-1}"
-    networks: [labnet]
+    networks: [victimnet]  # only the victim network: no route to tokiwa:8788
     expose: ["3000"]
     # Non-root (uid 10001), no file writes (victim/app.py keeps everything in memory), port above 1024.
     read_only: true
@@ -104,8 +112,9 @@ services:
       TOKIWA_GATE__SENSOR_ID: lab-gate
       # Lab only: lets `tokiwa sim run --spoof-xff` emulate many distinct source IPs from one container.
       TOKIWA_GATE__TRUST_FORWARDED_FOR: "true"
-      # Only peers on the lab network (sim / the host's port mapping) may claim an address (audit #22).
-      TOKIWA_GATE__TRUSTED_PROXIES: '["172.28.0.0/24"]'
+      # Only peers on the lab networks (sim on victimnet / the host's port mapping) may claim an address (audit #22).
+      # Both subnets are trusted because which one the host's forwarded traffic arrives from is unverified (no Docker here).
+      TOKIWA_GATE__TRUSTED_PROXIES: '["172.28.0.0/24", "172.28.1.0/24"]'
       TOKIWA_HEALTHCHECK_URL: http://127.0.0.1:8080/__tokiwa/health
     volumes:
       - type: volume
@@ -117,8 +126,11 @@ services:
       - ./scripts:/lab/scripts:ro
     ports:
       - "127.0.0.1:8080:8080"
+    # The only service on both networks (audit #106): victimnet (upstream + the attacker side) and controlnet (server).
     networks:
-      labnet:
+      victimnet:
+        ipv4_address: 172.28.1.10
+      controlnet:
         ipv4_address: 172.28.0.10
     depends_on:
       tokiwa-init:
@@ -143,6 +155,8 @@ services:
       - --time-scale
       - "${SIM_TIME_SCALE:-1.0}"
       - --spoof-xff
+    # The attacker side: reaches the gate (and, as any peer on that segment would, the victim), never the TOKIWA server.
+    networks: [victimnet]
     environment:
       TOKIWA_HEALTHCHECK_URL: "none"
     depends_on:
@@ -155,6 +169,7 @@ services:
     profiles: ["ingest"]
     command: ["sh", "/lab/scripts/with-token.sh", "tokiwa", "sim", "ingest", "--server", "http://tokiwa:8788",
               "--profile", "${SIM_PROFILE:-mixed}", "--seed", "${SIM_SEED:-1}"]
+    networks: [controlnet]
     environment:
       TOKIWA_TOKEN_FILE: /run/tokiwa-token/token
       TOKIWA_TOKEN_ENV: TOKIWA_SIM_TOKEN
@@ -200,13 +215,14 @@ services:
       - nginx-logs:/var/log/nginx
     ports:
       - "127.0.0.1:8081:8081"
-    networks: [labnet]
+    networks: [victimnet]
     depends_on: [victim]
 
   agent:
     <<: *tokiwa
     profiles: ["agent"]
     command: ["sh", "/lab/scripts/with-token.sh", "tokiwa", "agent", "run"]
+    networks: [controlnet]  # reads the nginx logs through the nginx-logs volume, so it needs no route to the victim
     environment:
       TOKIWA_TOKEN_FILE: /run/tokiwa-token/token
       TOKIWA_TOKEN_ENV: TOKIWA_AGENT__INGEST_TOKEN
@@ -230,10 +246,16 @@ services:
         condition: service_started
 
 networks:
-  labnet:
+  # TOKIWA server (API/UI), agent, token init, sim-ingest. Not reachable from the victim.
+  controlnet:
     ipam:
       config:
         - subnet: 172.28.0.0/24
+  # Victim, nginx front, sim (attacker side). The gate is the bridge to controlnet.
+  victimnet:
+    ipam:
+      config:
+        - subnet: 172.28.1.0/24
 
 volumes:
   tokiwa-data:
