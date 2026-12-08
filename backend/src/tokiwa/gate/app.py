@@ -44,6 +44,7 @@ from starlette.routing import Mount, Route
 
 from tokiwa.config import ConfigError, GateSettings, RedactionSettings, get_settings, strict_config_enabled
 from tokiwa.gate.capture import BodyCapture, EventBuilder, Exchange, mime_type
+from tokiwa.gate.honey import honey_key_from
 from tokiwa.gate.inflight import InflightTracker, progress_event
 from tokiwa.gate.netmatch import IpTable, client_bucket_key, parse_ip, resolve_forwarded_client
 from tokiwa.gate.policy import (
@@ -190,6 +191,8 @@ class Gate:
             pinned_keys=pinned_keys_from(settings),
             clock=clock,
             on_event=self._policy_event,
+            # Audit #233: the key for honeytoken values the server leaves out of the policy (deception.gate_derive_key).
+            honey=honey_key_from(get_settings().deception),
         )
         self.shipper = EventShipper(
             self.server_client,
@@ -342,6 +345,10 @@ class Gate:
             reasons.append(
                 f"protected_paths_rejected: {len(self.protected_rejected)} entr(y/ies) would match the whole site "
                 f"and are ignored ({self.protected_rejected[0]!r})"
+            )
+        if self.policy.honey_problem:
+            reasons.append(
+                f"deception_derive_key: {self.policy.honey_problem} (decoys and the AI canary of this policy are not served)"
             )
         if self.policy.content_rejections:
             reasons.append(

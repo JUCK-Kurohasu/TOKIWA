@@ -37,6 +37,13 @@ from tokiwa.db.models.deception import DeceptionTripRow
 from tokiwa.db.models.response import DeceptionAssetRow
 from tokiwa.db.session import session_scope
 from tokiwa.deception import render
+from tokiwa.deception.gate_derive import (
+    DERIVATION_VERSION,
+    GateDeriveError,
+    GateKeys,
+    load_gate_keys,
+    usable_id,
+)
 from tokiwa.deception.labyrinth import normalize_base
 from tokiwa.deception.matcher import DeceptionIndex, Trip, match_event
 from tokiwa.deception.tokens import derive_key, derive_keys, flavor_for, generate_token, validate_token
@@ -45,6 +52,7 @@ from tokiwa.runtime import on_startup
 from tokiwa.schemas.common import Page
 from tokiwa.schemas.deception import DeceptionAssetUpdate, DeceptionPreview
 from tokiwa.schemas.events import DeceptionInfo, Endpoint, Event, EventKind, HttpInfo
+from tokiwa.schemas.honey import HoneyDerivation
 from tokiwa.schemas.response import DeceptionAsset, DeceptionAssetIn, DeceptionKind, DecoyRoute
 from tokiwa.util import ensure_utc, new_id, utcnow
 
@@ -111,13 +119,29 @@ class _Cache:
     index: DeceptionIndex
     key: bytes
     decoys: tuple[list[DecoyRoute], str | None] | None = None
+    # Audit #233: the Gate derivation keys (None = values are rendered into the policy) and why they are unusable.
+    gate_keys: GateKeys | None = None
+    gate_error: str | None = None
 
-    def site(self) -> render.SiteContext:
-        return render.SiteContext(self.settings.deception, self.key, [a for a in self.assets if a.enabled])
+    def site(self, *, for_gate: bool = False) -> render.SiteContext:
+        """Rendering context. With a Gate derivation key: ``for_gate`` renders placeholders (the policy), otherwise the
+        real derived values (preview)."""
+        assets = [a for a in self.assets if a.enabled]
+        if self.gate_keys is None:
+            return render.SiteContext(self.settings.deception, self.key, assets)
+        usable = [a for a in assets if usable_id(a.id)]
+        if len(usable) != len(assets):
+            log.warning(
+                "deception: %d asset(s) have an id that cannot be a placeholder; not served",
+                len(assets) - len(usable),
+            )
+        derivation = render.Derivation(None if for_gate else self.gate_keys.active)
+        return render.SiteContext(self.settings.deception, self.key, usable, derivation=derivation)
 
 
 _generation = 0
 _cache: _Cache | None = None
+_reported_gate_errors: set[str] = set()
 
 
 def invalidate() -> None:
@@ -172,8 +196,29 @@ async def get_cache(*, force: bool = False) -> _Cache:
             ttl = _RETRY_SECONDS
     keys = derive_keys() if engine is not None else [b""]
     key = keys[0]
-    index = DeceptionIndex.build(assets, key=key, settings=settings.deception, older_keys=keys[1:])
-    _cache = _Cache(engine, settings, gen, now, ttl, assets, index, key)
+    gate_keys: GateKeys | None = None
+    gate_error: str | None = None
+    try:
+        gate_keys = load_gate_keys(settings.deception)
+    except GateDeriveError as exc:
+        # Fail closed: a key that is set but unusable must neither put the values into the policy (the operator asked
+        # for them to stay out) nor pass unnoticed. The policy carries no decoys until it is fixed.
+        gate_error = str(exc)
+        if gate_error not in _reported_gate_errors:
+            _reported_gate_errors.add(gate_error)
+            log.error(
+                "deception: %s; the Gate policy carries no decoys or AI canary until it is fixed", gate_error
+            )
+    index = DeceptionIndex.build(
+        assets,
+        key=key,
+        settings=settings.deception,
+        older_keys=keys[1:],
+        gate_keys=gate_keys.all() if gate_keys is not None else (),
+    )
+    _cache = _Cache(
+        engine, settings, gen, now, ttl, assets, index, key, gate_keys=gate_keys, gate_error=gate_error
+    )
     return _cache
 
 
@@ -195,10 +240,20 @@ def cached_index() -> DeceptionIndex | None:
 async def gate_decoys() -> tuple[list[DecoyRoute], str | None]:
     """Rendered decoys for the Gate policy (cached until the next asset change)."""
     cache = await get_cache()
+    if cache.gate_error is not None:
+        return [], None
     if cache.decoys is None:
-        cache.decoys = render.render_site(cache.site())
+        cache.decoys = render.render_site(cache.site(for_gate=True))
     routes, html = cache.decoys
     return [r.model_copy(deep=True) for r in routes], html
+
+
+async def gate_derivation() -> HoneyDerivation | None:
+    """What the policy says about derived values (audit #233); None = the values are in the policy (or none served)."""
+    cache = await get_cache()
+    if cache.gate_keys is None or cache.gate_error is not None:
+        return None
+    return HoneyDerivation(version=DERIVATION_VERSION, key_fingerprint=cache.gate_keys.fingerprint)
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -444,7 +499,7 @@ async def preview_asset(asset_id: str, path: str | None = None) -> DeceptionPrev
     if asset is None:
         return None
     cache = await get_cache()
-    site = cache.site()
+    site = cache.site()  # with a Gate key: the real derived values, i.e. what the Gate will serve (#233)
     if not site.key:
         site.key = derive_key()
     return render.preview(asset, site, path)
@@ -679,6 +734,25 @@ async def _on_events_ingested(events: Sequence[Event]) -> None:
         log.exception("deception: recording trips failed")
 
 
+def _warn_gate_values(settings: Settings) -> None:
+    """Audit #233: say it at startup when the Gate policy carries the honeytoken values (the default)."""
+    try:
+        keys = load_gate_keys(settings.deception)
+    except GateDeriveError as exc:
+        log.error("deception: %s; the Gate policy carries no decoys or AI canary until it is fixed", exc)
+        return
+    if keys is None:
+        log.warning(
+            "deception: the Gate policy carries the honeytoken / AI-canary values, so a leaked gate-scoped API token "
+            "reveals them (and the decoy layout). If you run TOKIWA Gate, set deception.gate_derive_key on the server "
+            "and on every Gate (docs/deception.md section 6)"
+        )
+    else:
+        log.info(
+            "deception: Gate policy values are derived on the Gate (key fingerprint %s)", keys.fingerprint
+        )
+
+
 @on_startup
 async def _deception_startup() -> None:
     bus.subscribe("event.ingested", _on_events_ingested)
@@ -692,6 +766,7 @@ async def _deception_startup() -> None:
         )
     if not settings.deception.enabled:
         return
+    _warn_gate_values(settings)
     try:
         created = await seed_defaults()
         if created:

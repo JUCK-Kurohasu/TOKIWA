@@ -157,6 +157,40 @@ def policy_key(
     )
 
 
+@app.command("derive-key")
+def derive_key(
+    fingerprint_only: bool = typer.Option(
+        False,
+        "--fingerprint",
+        help="Print the fingerprint of the configured deception.gate_derive_key instead of a new key",
+    ),
+) -> None:
+    """Make (or check) the key behind ``deception.gate_derive_key`` (audit #233).
+
+    Without options: prints a new random key (64 hex characters) to put into the server's AND every Gate's
+    ``TOKIWA_DECEPTION__GATE_DERIVE_KEY`` (or a secret file named by ``TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE``) - never
+    through the policy API, never into a repository. With ``--fingerprint``: prints the short check value of the key
+    configured in *this* process (the policy carries the server's; the Gate refuses to serve decoys when they differ),
+    so compare the output on the server and on each Gate. The key itself is never printed in that mode.
+    """
+    import secrets
+
+    from tokiwa.deception.gate_derive import GateDeriveError, load_gate_keys
+
+    if not fingerprint_only:
+        typer.echo(secrets.token_hex(32))
+        return
+    try:
+        keys = load_gate_keys(get_settings().deception)
+    except GateDeriveError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if keys is None:
+        typer.echo("deception.gate_derive_key is not set in this process", err=True)
+        raise typer.Exit(1)
+    typer.echo(keys.fingerprint)
+
+
 @app.command("run")
 def run(
     upstream: str | None = typer.Option(None, help="Upstream base URL, e.g. http://127.0.0.1:3000"),

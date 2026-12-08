@@ -578,6 +578,22 @@ class DeceptionSettings(BaseModel):
     # no AI attribution, never a block basis - a third-party page can make any visitor send them (audit #133).
     # A client can claim these headers itself to lower its trips to low (still alerted); false = old behaviour.
     downgrade_browser_induced: bool = True
+    # Audit #233: the Gate policy used to carry the honeytoken / canary VALUES (rendered decoy bodies, the canary
+    # sentences, the /api/internal/<value> landing path), so whoever held a ``gate``-scoped token - and the Gate host
+    # holds one - could read every value and then avoid them. With a key here, the policy carries placeholders plus
+    # the derivation inputs (asset id, slot) instead, and the Gate derives each value itself:
+    # HMAC-SHA512(key, label | slot | asset id), formatted like the other values (tokiwa.deception.gate_derive).
+    # The server derives the same values, so ``deception.trip`` keeps working. The key must reach the server AND every
+    # Gate OUTSIDE the policy API (this setting on both: environment or TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE with a
+    # secret file). >= 16 bytes as hex: python -c "import secrets; print(secrets.token_hex(32))". A server and a Gate
+    # with different keys miss every trip: the policy carries a short fingerprint of the key and the Gate refuses to
+    # serve (and reports, ``tokiwa gate derive-key --fingerprint`` shows it) on a mismatch. Unset (default) = the
+    # behaviour before #233: values in the policy, warned about at startup and in /api/v1/health. Update every Gate
+    # before setting it on the server: a Gate from before #233 would serve the placeholders as text.
+    gate_derive_key: SecretStr | None = None
+    # Retired derivation keys (comma / whitespace separated hex), server side only: values derived with them keep
+    # tripping after a rotation, like the old lines of data_dir/deception.key. Remove them when they should not.
+    gate_derive_old_keys: SecretStr | None = None
 
 
 class GateSettings(BaseModel):
