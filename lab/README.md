@@ -4,11 +4,40 @@
 攻撃トラフィックは `tokiwa sim`（シミュレータ）または ARTEX（docs/purple-team.md）で流す。
 
 ```
- sim / ARTEX ──▶ gate:8080 (TOKIWA Gate: 捕捉 + 遮断) ──▶ victim:3000 (デモショップ, 脆弱性なし)
-                     │ POST /api/v1/ingest/events
-                     ▼
-               tokiwa:8788 (API + UI)  ◀── agent (任意: nginx JSON ログ / ホスト)
+ [victimnet 172.28.1.0/24]                          [controlnet 172.28.0.0/24]
+ sim / ARTEX ──▶ gate:8080 (TOKIWA Gate) ─────────▶ tokiwa:8788 (API + UI)  ◀── agent (任意)
+                    │  捕捉 + 遮断      POST /api/v1/ingest/events
+                    ▼
+              victim:3000 (デモショップ, 脆弱性なし)       ← victim から tokiwa には届かない
 ```
+
+## ネットワーク構成（監査 #106）
+
+攻撃を受ける側と TOKIWA の管理側は別のネットワークです。**Gate だけが両方に所属**します。victim のコンテナから
+`http://tokiwa:8788`（`/api/v1/health`・`/api/docs`・UI）には、名前が引けず経路もありません。
+
+| ネットワーク | サブネット | 所属 | 備考 |
+|---|---|---|---|
+| `victimnet` | 172.28.1.0/24 | `victim`, `nginx`（agent プロファイル）, `sim`, `gate`（172.28.1.10） | 攻撃対象の面。`sim` は `http://gate:8080` を叩く |
+| `controlnet` | 172.28.0.0/24 | `tokiwa`, `tokiwa-init`, `agent`, `sim-ingest`, `gate`（172.28.0.10） | 防御側の管理面（API/UI・ingest トークン） |
+
+- ホストへの公開ポートは従来どおり（`127.0.0.1:8788` UI/API、`127.0.0.1:8080` Gate、agent プロファイルで `127.0.0.1:8081` nginx）。
+- ARTEX はホスト側から `127.0.0.1:8080`（Gate）を狙うので、経路は変わらない。コンテナで動かす場合は `victimnet` に繋ぐ（`controlnet` には繋がない）。
+- `sim` は `victimnet` にいるため、Gate を通さず `victim:3000` を直接叩くこともできる（同じ面にいる攻撃者と同じ。`sim` 自身は Gate だけを狙う）。
+- `agent` は nginx のログを `nginx-logs` ボリューム経由で読むので、victim 側には繋がない。
+- Gate の `gate.trusted_proxies` は両サブネット（172.28.0.0/24 と 172.28.1.0/24）を信頼する（`sim --spoof-xff` と、ホストからのポート転送用）。
+- 構造の検査は `backend/tests/eval/test_lab_files.py`（victim と tokiwa がネットワークを共有しない / 両方に所属するのは gate だけ / 各サービスが名指しする相手と同じ網にいる）。
+
+**未検証（Docker デーモンが無い環境で作ったため。`docker compose config` の構文確認と構造テストだけ実施）**:
+
+- 実際に起動して victim から `tokiwa` が名前解決できないこと、`curl http://tokiwa:8788/api/v1/health` が届かないこと。
+- 2 つのネットワークに繋いだ Gate のポート公開（`127.0.0.1:8080`）が、どちらのネットワークから転送されるか（`trusted_proxies` に両方を入れたのはこのため）。
+  TODO(verify)
+- `victimnet` は `internal: true` にしていない（Gate のポート公開と外向き通信への影響が未確認のため）。victim の外向き通信を止めたければ
+  `victimnet` を internal にして Gate のポート公開が通るか確かめること。
+- `docs/audit/2026-11/repro/L14/lab-override.yaml` などの監査時の override は旧ネットワーク名（`labnet`）を前提にしている場合は更新が要る（このリポジトリの検索範囲では参照なし）。
+
+## サービス一覧
 
 | サービス | 役割 | 備考 |
 |---|---|---|
@@ -101,7 +130,7 @@ uv run tokiwa eval run --dataset ../eval/datasets/live-ai.jsonl     # 実応答�
 **既知の問題（監査で登録済み）**
 
 - ラボのコンテナに read_only / cap_drop / no-new-privileges が無い（#105）。ネットワークがフラットで victim から
-  TOKIWA の API/UI に到達できる（#106）。`ANTHROPIC_API_KEY` がコンテナの環境変数として見える（#108）。
+  TOKIWA の API/UI に到達できる（#106）— 2 つのネットワークに分けた（上の「ネットワーク構成」。実機での起動は未確認）。`ANTHROPIC_API_KEY` がコンテナの環境変数として見える（#108）。
 - 承認から遮断の反映まで数秒の遅延がある（#112）。
 
 `agent` はコンテナ内で動くため、ホストセンサーが見るのはコンテナ自身のポートのみ（ホスト全体を見るなら

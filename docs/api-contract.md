@@ -108,6 +108,7 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
 ## インテル（`routes/intel.py`）
 | GET | /intel/vulns | user | `?q&kev&min_epss&min_cvss&matched&source&severity&limit&offset` → `Page[VulnRecord]`（既定順: KEV→EPSS→CVSS→modified） |
 | GET | /intel/vulns/{id} | user | → `{vuln: VulnRecord, matches: VulnMatch[], advisories: Advisory[]}`（id は CVE または GHSA/JVNDB エイリアス） |
+| GET | /intel/version-preview | user | `?version&ecosystem` → `{input, upstream, revision, kind, normalized}`（#120。資産フォームのプレビュー用。`kind` は `distro` / `maven` / `build` / null。規則は `intel.matcher.split_version` だけが持つ） |
 | GET | /intel/matches | user | `?status&asset_id&vuln_id&kev&min_confidence` → `Page[VulnMatch]`（追加: `asset_name, asset_criticality, vuln_title, kev, epss, cvss_score, vuln_withdrawn_at, vuln_withdrawn`。後ろ 2 つは監査 #132: 提供元が脆弱性全体を取り下げた日時（`data.withdrawn_at`）と、取り下げられたアドバイザリ ID → 日時（`data.withdrawn`、一部のみのこともある）。KEV→EPSS→confidence 順） |
 | PATCH | /intel/matches/{id} | analyst | `{status}` |
 | POST | /intel/matches/rescan | analyst | 全資産×全脆弱性を再照合 → `{evaluated_vulns, matches, new, updated, closed}` |

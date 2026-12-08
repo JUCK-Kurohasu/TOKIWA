@@ -37,6 +37,10 @@ cd <artex>   # 別ホスト/別ディレクトリ。DB(PostgreSQL)・LLM キー�
 ./start.sh -addr :8787 -proxy :18788
 ```
 
+ラボのネットワークは 2 つに分かれている（監査 #106）。攻撃対象側（victim・nginx・sim）の `victimnet` と、TOKIWA 側（サーバー・agent）の
+`controlnet` で、**両方に所属するのは Gate だけ**。victim のコンテナから `http://tokiwa:8788`（API・UI）には届かない
+（名前も引けない）。ARTEX と sim の経路は変わらず Gate（`:8080`）を通る。構成の表は `lab/README.md`。
+
 ARTEX をラボと同じホストで動かすなら、ターゲットは `http://<ホストのラボ IP>:8080`。Gate はホストの
 `127.0.0.1:8080` にだけ公開しているので、別ホストから使う場合は compose の `ports` を演習用に一時変更する
 （演習後に戻す）。
@@ -102,6 +106,11 @@ TODO(verify): ARTEX の UI でのターゲット/スコープ指定の正確な�
 | インシデント | 同一送信元で束ねられ、kill chain が recon → initial_access と進む。actor_type = ai_agent |
 | トリアージ | `ai_agent_likelihood` が高く、根拠（evidence_ids）が実在イベントを指す |
 | 対処提案 | block/tarpit/deceive が **proposed** で止まり、人間承認まで実行されない |
+
+**承認してから遮断が効くまでの遅延**（監査 #112）: Gate はポリシーを `policy_refresh_seconds`（既定 5 秒、±10% のジッタ）ごとに取りに行くので、
+`block_ip` を承認した直後のリクエストは **最大約 5.5 秒（既定）** は 200 で通り、その後に 403 になる（ラボ実測は約 4〜8 秒）。
+演習の評価では、承認時刻より後のこの数秒のイベントを「遮断の失敗」と数えない。サーバーに繋がらない間は上限が無い。短くする方法と
+その代償（サーバーへの取得負荷）は `docs/gate.md` §9。承認時に Gate へ即時に通知する仕組みは無い（設計上の選択）。
 
 ## 5. 事後評価: ARTEX の記録をラベル付きデータセットにする
 
