@@ -578,6 +578,20 @@ class DeceptionSettings(BaseModel):
     # no AI attribution, never a block basis - a third-party page can make any visitor send them (audit #133).
     # A client can claim these headers itself to lower its trips to low (still alerted); false = old behaviour.
     downgrade_browser_induced: bool = True
+    # ---- p9-decoy (audit #226): "does the upstream already serve this path?" check ------------------------------
+    # Creating a decoy (or moving one to another path / enabling one) first looks for recent ``gate.http`` events of the
+    # same path (Gate-normalised; a prefix decoy matches by prefix) that the *upstream* answered with 2xx/3xx
+    # (``gate.action`` = proxy; an answer the Gate gave itself - decoy, deceive, block - never counts). Found: 409,
+    # unless the request carries ``force: true`` (recorded in the audit log). The seeded defaults are checked the same
+    # way and are not created when the upstream already serves that path (reported at GET /api/v1/deception/diagnostics).
+    # Only what the Gate has reported can be seen: with no gate.http event in the window nothing is verified.
+    # window_days: how far back to look (events older than retention.events_days are gone anyway). max_events: at
+    # most this many matching events are read per check (a path hit by more is reported as "at least N"); the
+    # query is narrowed by the indexed timestamp / dataset columns and a case-insensitive match on the path's last
+    # segment, so it does not scan the whole events table. false = never check (old behaviour).
+    upstream_check_enabled: bool = True
+    upstream_check_window_days: int = Field(default=7, ge=1, le=90)
+    upstream_check_max_events: int = Field(default=5000, ge=100, le=100_000)
 
 
 class GateSettings(BaseModel):
