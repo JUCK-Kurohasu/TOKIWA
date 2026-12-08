@@ -194,7 +194,12 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
   `error {code: error|budget_exceeded|refused|max_tool_iterations|busy|internal, error, message_id?}` / `done {conversation_id, stop_reason: end_turn|llm_not_configured|refused|max_tool_iterations|error|busy, message_id, iterations, llm_call_ids}`。必ず `done` で終わる。
 - LLM 未設定（mock）時は設定案内を `text` で返し `stop_reason=llm_not_configured`。
 - ツール（参照専用のみ）: search_events, get_alert, list_alerts, get_incident, list_incidents, get_session, top_sources, lookup_vuln, list_vuln_matches, get_asset, list_actions。
-- 設定 `copilot.*`: `enabled`, `max_tool_iterations`(chat 呼び出し上限), `max_history_messages`, `tier`(fast|deep, 既定 deep), `max_tool_result_chars`(既定 12000), `min_role`(既定 analyst), `messages_per_minute`(既定 6)。
+- 設定 `copilot.*`: `enabled`, `max_tool_iterations`(chat 呼び出し上限), `max_history_messages`, `tier`(fast|deep, 既定 deep), `max_tool_result_chars`(既定 12000), `min_role`(既定 analyst), `messages_per_minute`(既定 6), `link_allowed_domains`(既定は NVD/MITRE/CISA/JVN/OSV/FIRST。`example.com`=そのホストのみ、`.example.com`=ドメイン+サブドメイン), `block_tool_result_urls`(既定 true)。
+- ツール結果由来の URL（issue #237）: `text` / `done` イベントと `GET /copilot/conversations/{id}` に `untrusted_urls: string[]`（その会話のツール結果・文脈スナップショットに現れた URL。生の文字列で、`host`+`path` の組も URL にして含む）と `untrusted_urls_truncated: bool`（上限 500 件で切った。true なら UI はすべての外部リンクを無効にする）を付ける。`text` イベントは「それまでの累積」を毎回送る。UI は正規化（スキーム・フラグメント・ホスト大文字小文字・末尾 `/`・既定ポートを無視）して比較し、一致するリンクを許可ドメイン上でもクリック不可にする。保存済みの assistant メッセージは書き換えない（モデルへそのまま再送するため）。`copilot.block_tool_result_urls=false` なら常に空。
+
+| GET | /copilot/link-policy | user | → `{allowed_domains, default_domains, source: "config"|"runtime", block_tool_result_urls, updated_at?, updated_by?}`（実効の許可ドメイン） |
+| PUT | /copilot/link-policy | admin | `{allowed_domains: string[]}`（最大 100。ホスト名のみ・`*`/IP/スキーム/ポート/パス/公開サフィックスは 422）→ 上と同じ。監査 `copilot.link_policy.update`（before/after）。設定キー `copilot.link_policy` |
+| DELETE | /copilot/link-policy | admin | 上書きを消して `copilot.link_allowed_domains` に戻す。監査 `copilot.link_policy.reset` |
 
 ## システム（`routes/system.py`）・ストリーム（`routes/stream.py`）
 | GET | /system/info | user | → `SystemInfo`。`config_hash` = 静的な設定（環境変数・設定ファイル・既定値）の短いハッシュ（複数台の設定のずれの確認用。秘密は有無だけ。#206） |
