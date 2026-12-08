@@ -17,7 +17,12 @@ What is masked (the value only; the option name stays so an analyst still sees *
   user%pass`` (password part);
 * environment assignments ``NAME=value`` whose name ends in KEY / TOKEN / SECRET / PASS... (``ARTEX_KEY=X``,
   ``-e STRIPE_KEY=X``), and openssl's ``pass:X`` password sources;
-* URL credentials with an empty user (``redis://:X@host``; ``user:pass@`` is already handled by ``redact_text``).
+* URL credentials with an empty user (``redis://:X@host``; ``user:pass@`` is already handled by ``redact_text``);
+* signatures of signed URLs: the query values of ``sig`` / ``signature`` / ``X-Amz-Signature`` / ``X-Goog-Signature``
+  (decided 2026-12-08). A presigned / SAS URL is a bearer credential until it expires and the signature is what makes
+  it usable. ``key=`` stays (a common place for honeytokens, which are matched only on what survives masking) and so
+  does ``code=`` (a generic name - country / promo codes - and OAuth codes are single-use and short-lived).
+  ``token=`` / ``api_key=`` ... are masked by ``redact_text``.
 
 Never masked: the program (first token, or a token naming a known program such as ``ssh`` after ``sshpass -p X``),
 option names, and path-like values. The result is idempotent (masking a masked line returns it unchanged).
@@ -124,6 +129,9 @@ _ENV_SECRET_SUFFIXES = frozenset(
 )
 _ENV_ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.+)$", re.S)
 _EMPTY_USER_URL = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://):([^/\s@]+)@")
+# Signed-URL signature parameters: Azure SAS ``sig``, AWS SigV2 ``Signature``, SigV4 ``X-Amz-Signature``, GCS V4
+# ``X-Goog-Signature``. TODO(verify): the parameter names are from memory of the vendors' docs (not re-checked here).
+_URL_SIGNATURE = re.compile(r"(?i)([?&](?:sig|signature|x-amz-signature|x-goog-signature)=)([^&#\s'\"]+)")
 _PATH_PREFIXES = ("/", "./", "../", "~/")
 _QUOTES = "'\""
 
@@ -307,8 +315,10 @@ def mask_argv(argv: Sequence[str] | str) -> str:
         if core.startswith("pass:") and len(core) > 5 and not core[5:].startswith(MASK[:10]):
             tokens[i] = f"pass:{MASK}"  # openssl -passin pass:X
     parts[0::2] = tokens
-    out = "".join(parts)
-    return _EMPTY_USER_URL.sub(lambda m: f"{m.group(1)}{_URL_MASK}@", out)
+    out = _EMPTY_USER_URL.sub(lambda m: f"{m.group(1)}{_URL_MASK}@", "".join(parts))
+    return _URL_SIGNATURE.sub(
+        lambda m: m.group(0) if m.group(2).startswith(MASK[:10]) else f"{m.group(1)}{MASK}", out
+    )
 
 
 # Interpreter names that may run the ``tokiwa`` console script or ``-m tokiwa`` (python, python3, python3.12, pythonw).

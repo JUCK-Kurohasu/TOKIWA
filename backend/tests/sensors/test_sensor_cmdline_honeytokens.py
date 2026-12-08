@@ -106,6 +106,7 @@ SURVIVES: dict[str, tuple[list[str], Slot]] = {
     # queries whose name is not secret-like survive (`key=` included); secret-like names are in MASKED below
     "url_query_key": (["curl", f"https://shop.example/api?key={API}"], Slot.API_KEY),
     "url_query_neutral_name": (["curl", f"https://shop.example/api?ref={API}"], Slot.API_KEY),
+    "url_query_code": (["curl", f"https://shop.example/cb?code={API}"], Slot.API_KEY),
     "aws_key_id_env": (["env", f"AWS_ACCESS_KEY_ID={AKID}", "aws", "s3", "ls"], Slot.AWS_KEY_ID),
     "aws_configure_key_id": (["aws", "configure", "set", "aws_access_key_id", AKID], Slot.AWS_KEY_ID),
     # the pair's password is masked, but the DB user name alone still trips
@@ -144,6 +145,9 @@ MASKED: dict[str, tuple[list[str], str]] = {
     "canary_header": (["curl", "-H", f"x-debug-auth: {CANARY}", "https://shop.example/"], CANARY),
     "url_query_token": (["curl", f"https://shop.example/api?token={API}"], API),
     "url_query_api_key": (["curl", f"https://shop.example/api?api_key={API}"], API),
+    # signed-URL signatures (decided 2026-12-08): masked by mask_argv, so a honeytoken placed there does not trip
+    "url_query_signature": (["curl", f"https://b.example/f?X-Amz-Signature={API}&X-Amz-Expires=60"], API),
+    "url_query_sas_sig": (["curl", f"https://b.example/f?sv=1&sig={API}"], API),
     "aws_secret_env": (["env", f"AWS_SECRET_ACCESS_KEY={ASECRET}", "aws", "s3", "ls"], ASECRET),
     "mysql_password_only": (["mysql", "-u", "root", f"-p{DBPASS}", "-h", "db"], DBPASS),
     # URL credentials are masked as a whole, so even the decoy DB user name is lost
