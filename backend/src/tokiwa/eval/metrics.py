@@ -25,6 +25,8 @@ detection hypotheses (detectors were written and tuned against them), ``holdout`
 tuning (``Profile.holdout``), ``artex`` = imported ARTEX recordings, ``other`` = anything else. Read the holdout /
 artex rows as the generalisation estimate; the scripted rows mostly show the detectors recognise their own script.
 ``ai_attribution.per_profile`` gives the AI-flag rate per profile.
+``campaigns`` (:mod:`tokiwa.eval.campaigns`) adds time-to-first-alert per attack session; ``triage_ablation``
+(:mod:`tokiwa.eval.triage_ablation`) the AI attribution with the triage term fixed / removed (#238, #239).
 ``alerts.attributed_by_ip_fallback`` counts alerts tied to sessions only through ``source_ip``: that works because
 the simulator gives every session its own address, and would not hold behind NAT / CDNs / rotating IPs.
 
@@ -550,6 +552,10 @@ def compute_metrics(truth: Truth, res: RunResults, *, ai_threshold: float | None
     alerts, per_rule = _alerts(truth, att)
     llm = _llm(truth, att, threshold)
     ai = _ai_attribution(truth, att, threshold)
+    # imported here: both modules import this one for the shared attribution helpers
+    from tokiwa.eval.campaigns import campaign_metrics
+    from tokiwa.eval.triage_ablation import triage_ablation
+
     return {
         "detection": detection,
         "per_profile": per_profile,
@@ -559,6 +565,8 @@ def compute_metrics(truth: Truth, res: RunResults, *, ai_threshold: float | None
         "llm": llm,
         "intervals": _intervals(detection, per_profile, alerts, ai, llm),
         "by_generator": _by_generator(truth, att, ai),
+        "campaigns": campaign_metrics(truth, att.session_alerts, res, generator_of),
+        "triage_ablation": triage_ablation(truth, att, res, threshold),
         "cost": _cost(res, llm["triaged"]),
         "latency": _latency(res),
         "pipeline": {

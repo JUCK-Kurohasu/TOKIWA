@@ -171,6 +171,44 @@ def split_truth(events: Iterable[Event]) -> tuple[list[Event], Truth]:
     return clean, truth
 
 
+def sample_sessions(
+    events: Iterable[Event], max_sessions: int, *, seed: int = 0
+) -> tuple[list[Event], dict[str, Any]]:
+    """Keep at most ``max_sessions`` labelled sessions, spread over the profiles (round-robin, deterministic).
+
+    For opt-in runs that cost money (``tokiwa eval run --llm live --max-sessions N``): every profile in the dataset
+    keeps at least one session while the cap allows, then the rest are dealt out in turn, so a small sample still
+    contains attackers and benign users. Which sessions of a profile are kept depends only on ``seed`` and the
+    session names. Events without a label are dropped when a cap applies. Returns (events, info).
+    """
+    import random
+
+    originals = list(events)
+    truth = Truth.from_events(originals)
+    total = len(truth.sessions)
+    info: dict[str, Any] = {"max_sessions": max_sessions, "sessions_before": total, "seed": seed}
+    if max_sessions <= 0 or total <= max_sessions:
+        info["sessions_after"] = total
+        return originals, info
+    by_profile: dict[str, list[str]] = defaultdict(list)
+    for st in truth.sessions.values():
+        by_profile[st.profile].append(st.session)
+    rng = random.Random(seed)
+    for names in by_profile.values():
+        names.sort()
+        rng.shuffle(names)
+    chosen: set[str] = set()
+    queues = {p: list(v) for p, v in sorted(by_profile.items())}
+    while len(chosen) < max_sessions and any(queues.values()):
+        for profile in sorted(queues):
+            if queues[profile] and len(chosen) < max_sessions:
+                chosen.add(queues[profile].pop())
+    kept = [e for e in originals if (e.labels.get("session") or f"ip:{e.source_ip or '-'}") in chosen]
+    info["sessions_after"] = len(chosen)
+    info["events_after"] = len(kept)
+    return kept, info
+
+
 def dataset_summary(events: Iterable[Event]) -> dict[str, Any]:
     events = list(events)
     truth = Truth.from_events(events)
