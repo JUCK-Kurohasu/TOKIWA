@@ -96,13 +96,11 @@ class DeployCanaryExecutor(Executor):
             path=req.target,
             description=f"deployed by response action {req.action_id}",
         )
+        # Never force=True: the upstream-route check (409, #226) must stand. A DeceptionError (422 / 409) is
+        # reported on the action ("deploy_canary refused: ...") instead of a bare "executor error".
         try:
-            asset = await create(
-                asset_in
-            )  # never force=True: the upstream-route check (409, #226) must stand
-        except (
-            ValueError
-        ) as exc:  # DeceptionError (422 / 409): say why on the action instead of "executor error"
+            asset = await create(asset_in)
+        except ValueError as exc:
             if getattr(exc, "status_code", None) is None:
                 raise
             raise ExecutorError(f"deploy_canary refused: {exc}") from None
