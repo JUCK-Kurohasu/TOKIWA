@@ -6,6 +6,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
 
+from tokiwa.access_log import record_access_detached
 from tokiwa.api.deps import AnalystUser, CurrentUser
 from tokiwa.api.visibility import project_events
 from tokiwa.deception import service
@@ -86,6 +87,9 @@ async def list_trips(
 ) -> Page[Event]:
     page = await service.list_trips(asset_id=asset_id, source_ip=source_ip, limit=limit, offset=offset)
     page.items = project_events(page.items, user)  # viewers: masked bodies / canary values (audit #157)
+    # audit #235: the service opens its own session, so the record uses one too. There is no trip detail route.
+    filters = {"asset_id": asset_id, "source_ip": source_ip, "offset": offset or None}
+    await record_access_detached(user, "deception.trips.list", filters=filters, count=len(page.items))
     return page
 
 

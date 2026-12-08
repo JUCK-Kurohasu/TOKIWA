@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import func, select
 
 from tokiwa.config import Settings, reset_settings_cache
+from tokiwa.db.models.access import AccessLogRow
 from tokiwa.db.models.core import AuditRow
 from tokiwa.db.models.deception import DeceptionTripRow
 from tokiwa.db.models.detection import AlertRow, IncidentRow
@@ -201,6 +202,34 @@ async def test_audit_days_is_an_explicit_opt_in(settings: Settings, monkeypatch:
         s.add(AuditRow(id="au-new", created_at=utcnow() - timedelta(days=1), actor="x", action="y"))
     await run_purge(time_limit=None)
     assert "au-old" not in await _ids(AuditRow) and "au-new" in await _ids(AuditRow)
+
+
+def _access(rid: str, days: int) -> AccessLogRow:
+    t = utcnow() - timedelta(days=days)
+    return AccessLogRow(id=rid, created_at=t, last_at=t, actor="a", route="events.list", hits=1, items=1)
+
+
+async def test_access_log_is_kept_by_default_even_under_pressure() -> None:
+    """#235: the read-access log is an audit record; the default (0 days) never deletes it."""
+    async with session_scope() as s:
+        s.add_all([_access("ac-old", 3000), _access("ac-new", 1)])
+    await run_purge(time_limit=None)
+    await run_purge(time_limit=None, force_pressure=True)
+    assert await _ids(AccessLogRow) == {"ac-old", "ac-new"}
+
+
+async def test_access_log_days_is_an_explicit_opt_in(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TOKIWA_RETENTION__ACCESS_LOG_DAYS", "30")
+    reset_settings_cache()
+    async with session_scope() as s:
+        s.add_all([_access("ac-old", 100), _access("ac-new", 1)])
+    dry = await run_purge(time_limit=None, dry_run=True)
+    assert any(st.name == "access_log" and st.would == 1 for st in dry.steps)
+    assert await _ids(AccessLogRow) == {"ac-old", "ac-new"}  # a dry run changes nothing
+    await run_purge(time_limit=None)
+    assert await _ids(AccessLogRow) == {"ac-new"}
 
 
 async def test_event_age_needs_both_timestamp_and_ingest_time() -> None:

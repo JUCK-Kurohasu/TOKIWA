@@ -10,12 +10,13 @@ import { useHasRole } from "@/hooks/useRole";
 import { useSearchState } from "@/hooks/useSearchState";
 import { useLocal } from "@/lib/i18n";
 import type { AppRoute } from "@/routes";
+import { AccessTab } from "./AccessTab";
 import { NotifyTab } from "./NotifyTab";
 import { SystemTab } from "./SystemTab";
 import { TokensTab } from "./TokensTab";
 import { UsersTab } from "./UsersTab";
 
-const TABS = ["users", "tokens", "notify", "system"] as const;
+const TABS = ["users", "tokens", "notify", "system", "access"] as const;
 type Tab = (typeof TABS)[number];
 
 function SettingsPage() {
@@ -27,6 +28,7 @@ function SettingsPage() {
       tokens: "API トークン",
       notify: "通知チャネル",
       system: "システム",
+      access: "閲覧記録",
       adminOnly: "管理者のみが利用できます",
       adminOnlyHint: "admin ロールのアカウントでログインしてください",
     },
@@ -37,6 +39,7 @@ function SettingsPage() {
       tokens: "API tokens",
       notify: "Notifications",
       system: "System",
+      access: "Read access",
       adminOnly: "Administrators only",
       adminOnlyHint: "Sign in with an account that has the admin role",
     },
@@ -71,6 +74,7 @@ function SettingsPage() {
       {tab === "tokens" && <TokensTab flash={flash} />}
       {tab === "notify" && <NotifyTab flash={flash} />}
       {tab === "system" && <SystemTab flash={flash} />}
+      {tab === "access" && <AccessTab />}
       {node}
     </div>
   );

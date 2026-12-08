@@ -7,10 +7,11 @@ id, route, target and filter -- within ``WINDOW`` share one row:
 - the first read of a window INSERTs the row (in the request's session, so it is durable with the request);
 - further reads in the window only bump in-memory counters (no DB write);
 - the counters are written back (one UPDATE by primary key) when the window rolls over for that key, when the
-  open set is trimmed, and before an admin reads the log (``GET /api/v1/audit/access``).
+  open set is trimmed, before an admin reads the log (``GET /api/v1/audit/access``), and on a clean shutdown
+  (the ``on_shutdown`` hook at the bottom of this module, #235).
 
-Trade-offs (documented, deliberate): counts of the last window can be lost on a crash (the first read always
-survives), and each worker process keeps its own windows. Keys use the user *id*, never the username, so a
+Trade-offs (documented, deliberate): counts of the last window can be lost on a crash or a kill (the first read
+always survives; a clean stop now writes the last window's counters), and each worker process keeps its own windows. Keys use the user *id*, never the username, so a
 re-created user does not inherit another account's open row.
 """
 
@@ -27,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tokiwa.db.models.access import AccessLogRow
 from tokiwa.db.session import session_scope
+from tokiwa.runtime import on_shutdown
 from tokiwa.schemas.system import User
 from tokiwa.util import new_id, utcnow
 
@@ -171,3 +173,13 @@ async def record_access_detached(
             await access_logger.record(s, user, route, filters=filters, count=count)
     except Exception:
         log.exception("access log: failed to record %s for %s", route, user.username)
+
+
+@on_shutdown
+async def _flush_on_shutdown() -> None:
+    """Write the counters of the windows still open, so a clean restart does not drop the last <= 5 minutes of hits
+    (#235). ``runtime.stop()`` runs this before the engine is disposed; a failure is logged there, never raised."""
+    if not any(o.dirty for o in access_logger._open.values()):
+        return  # nothing to write: no database round trip (also keeps tests without a database quiet)
+    async with session_scope() as s:
+        await access_logger.flush(s)

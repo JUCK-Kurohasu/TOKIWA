@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 
 from tokiwa.access_log import AccessLogger, clean_filters
 from tokiwa.db.models.access import AccessLogRow
+from tokiwa.db.models.detection import AlertRow, IncidentRow
 from tokiwa.db.models.llm import LLMCallRow
 from tokiwa.db.session import session_scope
 from tokiwa.pipeline.store import store_events
@@ -121,3 +122,76 @@ def test_clean_filters() -> None:
     out = clean_filters({"a": None, "b": "", "c": [], "q": "x" * 500, "n": 3, "obj": {"k": [1, 2]}})
     assert set(out) == {"q", "n", "obj"}
     assert len(out["q"]) == 200 and out["n"] == 3 and out["obj"] == '{"k": [1, 2]}'
+
+
+async def test_alert_incident_and_trip_reads_are_logged(
+    client: httpx.AsyncClient, role_headers: dict[str, dict[str, str]]
+) -> None:
+    """#235: alerts, incidents and deception trips are recorded like events (5-minute window per key)."""
+    admin, viewer = role_headers["admin"], role_headers["viewer"]
+    now = utcnow()
+    async with session_scope() as s:
+        s.add(
+            IncidentRow(
+                id="inc-1", title="i", severity="high", status="open", category="exploit_attempt",
+                first_seen=now, last_seen=now,
+            )
+        )  # fmt: skip
+        s.add(
+            AlertRow(
+                id="al-1", fingerprint="al-1", rule_id="r", detector="d", title="t", severity="high",
+                category="exploit_attempt", evidence_event_ids=[], incident_id="inc-1",
+                first_seen=now, last_seen=now,
+            )
+        )  # fmt: skip
+    for _ in range(3):  # polling merges into one row
+        assert (
+            await client.get("/api/v1/alerts", params={"severity": "high"}, headers=viewer)
+        ).status_code == 200
+    assert (await client.get("/api/v1/alerts/al-1", headers=viewer)).status_code == 200
+    assert (await client.get("/api/v1/incidents", headers=viewer)).status_code == 200
+    assert (await client.get("/api/v1/incidents/inc-1", headers=viewer)).status_code == 200
+    assert (
+        await client.get("/api/v1/deception/trips", params={"source_ip": "198.51.100.7"}, headers=viewer)
+    ).status_code == 200
+
+    rows = {(r["route"], r["target"]): r for r in await _access(client, admin)}
+    alerts = rows[("alerts.list", None)]
+    assert alerts["hits"] == 3 and alerts["items"] == 3 and alerts["filters"] == {"severity": "high"}
+    assert alerts["role"] == "viewer"
+    assert rows[("alerts.get", "al-1")]["hits"] == 1
+    assert rows[("incidents.list", None)]["items"] == 1
+    assert rows[("incidents.get", "inc-1")]["items"] == 2  # the incident + its one alert
+    assert rows[("deception.trips.list", None)]["filters"] == {"source_ip": "198.51.100.7"}
+
+
+async def test_last_window_counters_are_written_on_shutdown(db: None) -> None:
+    """#235: a clean stop writes the open window's counters (they only lived in memory before)."""
+    from tokiwa import access_log as mod
+
+    user = User(id=new_id(), username="u-shutdown", role=Role.VIEWER, created_at=utcnow())
+    mod.access_logger.reset()
+    try:
+        async with session_scope() as s:
+            for _ in range(4):
+                await mod.access_logger.record(s, user, "alerts.list", count=2)
+        async with session_scope() as s:
+            row = (
+                await s.execute(select(AccessLogRow).where(AccessLogRow.actor == "u-shutdown"))
+            ).scalar_one()
+            assert (row.hits, row.items) == (1, 2)  # only the first read reached the database
+        await mod._flush_on_shutdown()
+        async with session_scope() as s:
+            row = (
+                await s.execute(select(AccessLogRow).where(AccessLogRow.actor == "u-shutdown"))
+            ).scalar_one()
+            assert (row.hits, row.items) == (4, 8)
+    finally:
+        mod.access_logger.reset()
+
+
+async def test_shutdown_hook_is_registered_with_the_runtime() -> None:
+    from tokiwa import access_log as mod
+    from tokiwa import runtime
+
+    assert mod._flush_on_shutdown in runtime._shutdown
