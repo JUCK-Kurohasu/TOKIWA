@@ -67,11 +67,7 @@ def test_victim_and_tokiwa_share_no_network() -> None:
 def test_only_the_gate_is_on_both_networks() -> None:
     services = _compose()["services"]
     victim_side, control_side = _nets(services["victim"]), _nets(services["tokiwa"])
-    both = [
-        n
-        for n, svc in services.items()
-        if _nets(svc) & victim_side and _nets(svc) & control_side
-    ]
+    both = [n for n, svc in services.items() if _nets(svc) & victim_side and _nets(svc) & control_side]
     assert both == ["gate"]
 
 

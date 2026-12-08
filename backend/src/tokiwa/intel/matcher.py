@@ -23,9 +23,16 @@ Version ranges are read leniently from the affected entries because several feed
 
 Version comparison uses a small self-contained comparator (:func:`compare_versions`) that understands
 dotted numbers, epochs (``1:2.3``), pre-releases (``1.0rc1 < 1.0``), post/patch suffixes (``8.0p1 > 8.0``),
-OpenSSL letters (``1.1.1w > 1.1.1``) and distro revisions (``2.4.58-1ubuntu1 > 2.4.58``). ``packaging`` is only a
-dev dependency (via pytest), so it is not used at runtime. When a comparison is impossible the match is kept
-with a *low* confidence instead of being silently dropped.
+OpenSSL letters (``1.1.1w > 1.1.1``) and, in the raw comparison, distro revisions as post-releases
+(``2.4.58-1ubuntu1 > 2.4.58``). ``packaging`` is only a dev dependency (via pytest), so it is not used at runtime.
+When a comparison is impossible the match is kept with a *low* confidence instead of being silently dropped.
+
+Package-manager versions (audit #120): an asset's version is often what the package manager reports
+(``2.4.49-1``, ``1.18.0-6ubuntu14.4``, ``5.3.17.RELEASE``), but advisories state *upstream* versions. Before judging a
+range, :func:`split_version` separates the upstream version from the packaging revision, and the range is judged on the
+upstream part (the revision is kept for display). Because a distribution may have backported the fix without changing
+the upstream version, a match decided that way carries a note in its reason, and an exact-version entry that only
+matches on the upstream part is kept at ``CONF_INCONCLUSIVE`` instead of being dropped.
 
 Confidence levels are module constants below - adjust them there.
 """
@@ -62,7 +69,9 @@ CONF_EXACT = 0.95  # CPE + exact version
 CONF_RANGE = 0.9  # CPE + version inside a parsed range
 CONF_ALL_VERSIONS_CPE = 0.6  # CPE says every version is affected
 CONF_ALL_VERSIONS_NAME = 0.5  # name-only entry without any version information
-CONF_INCONCLUSIVE = 0.35  # version strings could not be compared
+CONF_INCONCLUSIVE = (
+    0.35  # version strings could not be compared, or an exact entry matches only the upstream part
+)
 CONF_UNKNOWN_VERSION = 0.3  # the asset does not record a version
 PENALTY_NAME_CONFIRMED = 0.15  # name match, vendor or ecosystem agree
 PENALTY_NAME_ONLY = 0.25  # name match, neither vendor nor ecosystem known on both sides
@@ -214,6 +223,122 @@ def _norm_version_text(v: str) -> str:
     return v.strip().lower().removeprefix("v")
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Packaging revisions (audit #120)
+# ---------------------------------------------------------------------------------------------------------------
+#
+# Which suffixes count as a *revision* (not part of the upstream version), and why:
+#
+# - Debian / Ubuntu: ``[epoch:]upstream_version[-debian_revision]``. The revision is split at the LAST hyphen and
+#   "may contain only alphanumerics and the characters + . ~" (Debian Policy Manual, section "Version"). We take a
+#   hyphen suffix as a revision only when it STARTS WITH A DIGIT (``-1``, ``-6ubuntu14.4``, ``-0.1``,
+#   ``-1+deb11u1``). Policy does not require a leading digit, but real revisions start with one, and requiring it keeps
+#   ``-rc1``, ``-beta``, ``-alpha.1``, ``-SNAPSHOT``, ``-M1`` (pre-releases) out. A ``~`` in the upstream part
+#   (``1.0~rc1``) is a Debian pre-release marker and is left alone. TODO(verify): re-read the Policy text.
+# - RPM: ``name-version-release``. ``version`` cannot contain a hyphen, so the hyphen suffix is the release
+#   (``-5.el9``, ``-1.fc38``, ``-1.amzn2``); it also starts with a digit, so the same rule covers it. An ``N:`` epoch
+#   is dropped too. TODO(verify): RPM's own spec for which characters a release may contain.
+# - Build metadata: ``+build5`` (SemVer 2.0.0 section 10: build metadata MUST be ignored when determining
+#   precedence) and the Debian repack markers ``+dfsg`` / ``+ds`` / ``+repack`` that follow the upstream version.
+#   Other ``+`` suffixes (``+really``, ``+git2021...``) are NOT stripped: they can mean a different upstream version.
+# - Maven / Java: a trailing ``.RELEASE`` / ``.Final`` / ``.GA`` (or ``-RELEASE`` ...) is the same release in Maven's
+#   version ordering (``ga``, ``final``, ``release`` are treated like an empty qualifier). TODO(verify) against the
+#   Maven "version order specification". This is not a distribution revision, so no backport note is attached.
+#
+# Not touched, so they keep the current comparison: pre-releases (``-rc1``, ``-beta``, ``~rc1``), ISO dates
+# (``2024-01-15``), kernel ABI strings (``5.15.0-91-generic``: the last hyphen suffix is not a revision).
+# TODO(verify): Alpine ``-r4``, FreeBSD ``_1``, Arch ``-1`` with ``pkgver`` rules are not handled.
+#
+# Ecosystems whose own rules differ: in npm / Go / crates.io / RubyGems / NuGet / Packagist ``-1`` is a SemVer
+# pre-release, and in PyPI ``1.0-1`` is the post-release ``1.0.post1`` (PEP 440). Splitting there would make a
+# pre-release look like its release, so nothing is split.
+
+_NO_SPLIT_ECOSYSTEMS = frozenset(
+    {
+        "npm",
+        "go",
+        "crates.io",
+        "cargo",
+        "rubygems",
+        "nuget",
+        "packagist",
+        "composer",
+        "pypi",
+        "hex",
+        "pub",
+        "swift",
+    }
+)
+_REVISION = re.compile(r"^\d[0-9A-Za-z.+~]*$")
+_BUILD_TAIL = re.compile(r"\+(?:build|dfsg|ds|repack)[0-9A-Za-z.]*$", re.IGNORECASE)
+_MAVEN_TAIL = re.compile(r"[.-](?:release|final|ga)$", re.IGNORECASE)
+_DATE_LIKE = re.compile(r"^\d{4}-\d{2}(?:-\d{2})?$")
+
+
+@dataclass(frozen=True)
+class VersionSplit:
+    """An installed version split into the upstream part (used for range checks) and the packaging revision."""
+
+    original: str
+    upstream: str
+    revision: (
+        str | None
+    )  # what was removed, for display ("-1", "-6ubuntu14.4", ".RELEASE", "epoch 1, -1"); None = nothing
+    kind: str | None  # "distro" (Debian/RPM revision, epoch) | "maven" | "build"; None = nothing was removed
+
+    @property
+    def normalized(self) -> bool:
+        return self.revision is not None
+
+
+def split_version(value: object, ecosystem: str | None = None) -> VersionSplit:
+    """Separate the upstream version from the packaging revision (rules above). Never raises.
+
+    ``ecosystem`` (OSV style, any case): for npm, Go, PyPI etc. nothing is split.
+    """
+    text = "" if value is None else str(value).strip()
+    plain = VersionSplit(text, text, None, None)
+    if not text or parse_version(text) is None or (ecosystem or "").strip().lower() in _NO_SPLIT_ECOSYSTEMS:
+        return plain
+    rest, kind, epoch = text, None, ""
+    m = _EPOCH.match(rest)
+    if m:
+        epoch, rest, kind = m.group(1), m.group(2), "distro"
+    head, sep, tail = rest.rpartition("-")
+    if (
+        sep
+        and head
+        and _REVISION.match(tail)
+        and not _DATE_LIKE.match(rest)
+        and parse_version(head) is not None
+    ):
+        rest, kind = head, "distro"
+    m = _BUILD_TAIL.search(rest)
+    if m and m.start() > 0:
+        rest, kind = rest[: m.start()], kind or "build"
+    m = _MAVEN_TAIL.search(rest)
+    if m and m.start() > 0 and rest[: m.start()][:1].isdigit():
+        rest, kind = rest[: m.start()], kind or "maven"
+    removed = text[len(epoch) + (1 if epoch else 0) + len(rest) :]
+    parts = ([f"epoch {epoch}"] if epoch else []) + ([removed] if removed else [])
+    if not parts:
+        return plain
+    return VersionSplit(text, rest, ", ".join(parts), kind)
+
+
+_TAIL_SEPARATORS = "-_+~"
+
+
+def _upstream_prefix_equal(version: str, exact: str) -> bool:
+    """``2.4.49-custom`` / ``2.4.49_1`` vs ``2.4.49``: the installed version is the exact one plus a suffix that is
+    neither a number-continuation (``2.4.49.1`` is a different release) nor a pre-release (``2.4.49-rc1``)."""
+    v, e = _norm_version_text(version), _norm_version_text(exact)
+    if not e or not v.startswith(e) or len(v) == len(e) or v[len(e)] not in _TAIL_SEPARATORS:
+        return False
+    tail = parse_version(f"0{v[len(e) :]}")  # leading "0" so that a tail starting with a letter still parses
+    return tail is not None and not any(t[0] == -1 for t in tail[1])
+
+
 @dataclass(frozen=True)
 class Bound:
     version: str
@@ -264,11 +389,38 @@ class VersionSpec:
         items += [f"'{u}'" for u in self.unparsed]
         return " | ".join(items) or "unspecified"
 
-    def evaluate(self, version: str) -> tuple[bool | None, str]:
-        """(verdict, how). verdict None = could not decide (comparison failed)."""
+    def _carries_revision(self) -> bool:
+        """Does a bound / listed version itself have a packaging revision (``fixed: 2.4.52-1ubuntu4.3``)?
+
+        Then the entry is written in the packager's own version scheme and must be compared as is: dropping the
+        revision from the installed version only would turn an already-fixed ``2.4.52-1ubuntu4.3`` into ``2.4.52``,
+        which is below the fix, i.e. "vulnerable".
+        """
+        values = list(self.exact)
+        for iv in self.intervals:
+            values.extend(b.version for b in (iv.lower, iv.upper) if b is not None)
+        return any(split_version(v).normalized for v in values)
+
+    def split_for(self, version: str, ecosystem: str | None = None) -> VersionSplit | None:
+        """The split that :meth:`evaluate` judges ``version`` by, or None when it is judged as written."""
+        if self.all_versions or self._carries_revision():
+            return None
+        sp = split_version(version, ecosystem)
+        return sp if sp.normalized else None
+
+    def evaluate(self, version: str, ecosystem: str | None = None) -> tuple[bool | None, str]:
+        """(verdict, how). verdict None = could not decide (comparison failed).
+
+        ``how`` is "all" / "exact" / "range" (True), "outside" (False), "unknown" (None), or "exact_upstream" (None):
+        an exact entry that is not the installed version but equals its upstream part. The caller keeps that as an
+        inconclusive match. Ranges are judged on the upstream part when :meth:`split_for` applies (audit #120).
+        """
         if self.all_versions:
             return True, "all"
+        sp = self.split_for(version, ecosystem)
+        probe = sp.upstream if sp is not None else version
         unknown = bool(self.unparsed)
+        upstream_only = False
         for e in self.exact:
             c = compare_versions(version, e)
             if c is None:
@@ -277,15 +429,23 @@ class VersionSpec:
                 unknown = True
             elif c == 0:
                 return True, "exact"
+            elif (sp is not None and compare_versions(probe, e) == 0) or (
+                (ecosystem or "").strip().lower() not in _NO_SPLIT_ECOSYSTEMS
+                and not self._carries_revision()
+                and _upstream_prefix_equal(version, e)
+            ):
+                upstream_only = True
         for p in self.patterns:
-            if fnmatch.fnmatchcase(_norm_version_text(version), p.lower()):
+            if fnmatch.fnmatchcase(_norm_version_text(probe), p.lower()):
                 return True, "range"
         for iv in self.intervals:
-            r = iv.contains(version)
+            r = iv.contains(probe)
             if r:
                 return True, "range"
             if r is None:
                 unknown = True
+        if upstream_only:
+            return None, "exact_upstream"
         return (None, "unknown") if unknown else (False, "outside")
 
 
@@ -645,16 +805,23 @@ def match_software(asset_item: Mapping[str, Any], affected: Mapping[str, Any]) -
     elif a.version is None:
         base, vdesc = CONF_UNKNOWN_VERSION, f"asset version unknown (affected: {spec.describe()})"
     else:
-        verdict, how = spec.evaluate(a.version)
+        verdict, how = spec.evaluate(a.version, a.ecosystem)
+        sp = spec.split_for(a.version, a.ecosystem)
+        shown = a.version if sp is None else f"{a.version} (upstream {sp.upstream})"
         if verdict is False:
             return None
-        if verdict is None:
+        if how == "exact_upstream":
+            base = CONF_INCONCLUSIVE
+            vdesc = f"version {shown} equals only the upstream part of the listed version {spec.describe()}"
+        elif verdict is None:
             base = CONF_INCONCLUSIVE
             vdesc = f"version comparison inconclusive: {a.version} vs {spec.describe()}"
         elif how == "exact":
             base, vdesc = CONF_EXACT, f"version {a.version} listed as affected"
         else:
-            base, vdesc = CONF_RANGE, f"version {a.version} within {spec.describe()}"
+            base, vdesc = CONF_RANGE, f"version {shown} within {spec.describe()}"
+        if sp is not None and (verdict is True or how == "exact_upstream"):
+            vdesc += "; " + _revision_note(sp)
     if not use_cpe:
         base -= PENALTY_NAME_CONFIRMED if (vendor_confirmed or eco_confirmed) else PENALTY_NAME_ONLY
     confidence = round(max(0.0, min(1.0, base)), 2)
@@ -668,6 +835,22 @@ def match_software(asset_item: Mapping[str, Any], affected: Mapping[str, Any]) -
         head = f"Name match '{v.display}' ({basis})"
     return SoftwareMatch(
         confidence, f"{head} <- asset software '{a.display}'; {vdesc}", "cpe" if use_cpe else "name"
+    )
+
+
+def _revision_note(sp: VersionSplit) -> str:
+    """Why a match was decided on the upstream part of the installed version (goes into the match ``reason``)."""
+    if sp.kind == "maven":
+        return (
+            f"NOTE: compared as upstream {sp.upstream}; the qualifier '{sp.revision}' does not change the release "
+            "in Maven ordering (TODO(verify))"
+        )
+    if sp.kind == "build":
+        return f"NOTE: compared as upstream {sp.upstream}; build metadata '{sp.revision}' ignored"
+    return (
+        f"NOTE: compared as upstream {sp.upstream}; packaging revision '{sp.revision}' ignored. The distribution may "
+        "have backported the fix, so check its security advisory / package changelog "
+        "(ディストリのバックポート修正の可能性あり)"
     )
 
 
