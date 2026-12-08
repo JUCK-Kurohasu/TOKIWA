@@ -113,7 +113,7 @@ def apply_profile(event: dict[str, Any], p: Profile) -> dict[str, Any]:
 
 def stub_event(event: dict[str, Any]) -> dict[str, Any]:
     """Last resort: who (id, time, source) and what was requested (method, the start of the path)."""
-    out = {k: event[k] for k in ("id", "ts", "src") if k in event}
+    out: dict[str, Any] = {k: event[k] for k in ("id", "ts", "src") if k in event}
     http = event.get("http")
     if isinstance(http, dict):
         stub = {"method": http.get("method"), "path": clip_strings(http.get("path") or "", _STUB_PATH_CHARS)}
