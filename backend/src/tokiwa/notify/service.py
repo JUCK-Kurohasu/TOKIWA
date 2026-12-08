@@ -1,7 +1,8 @@
 """Notification service: bus subscriptions, channel fan-out, threshold + dedup, channel CRUD.
 
 Subscriptions (registered at startup):
-- ``alert.created``     -> every channel whose ``min_severity`` <= alert severity
+- ``alert.created``     -> every channel whose ``min_severity`` <= alert severity (a self-monitoring ``system.*`` alert:
+  every channel, unless ``notify.system_alerts_ignore_min_severity`` is off)
 - ``alert.escalated``   -> same, when a merged alert's severity went up (audit #74)
 - ``incident.created``  -> same threshold rule
 - ``incident.updated``  -> only when the severity went up (previous severity is remembered in memory)
@@ -355,7 +356,13 @@ async def dispatch(
         t
         for t in await load_channels(s)
         if (channel_id is None or t.id == channel_id)
-        and (not respect_threshold or n.severity.at_least(t.min_severity))
+        and (
+            not respect_threshold
+            or n.severity.at_least(t.min_severity)
+            or (
+                n.system and s.system_alerts_ignore_min_severity
+            )  # #79: self-monitoring must not be filtered out
+        )
     ]
     budgeted = respect_threshold and n.kind not in _UNBUDGETED_KINDS
     sendable: list[ChannelTarget] = []

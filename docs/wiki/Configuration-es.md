@@ -261,7 +261,7 @@ Las evidencias de incidentes abiertos, respuestas propuestas o activas y activac
 
 ### Automonitorización (`selfmon.*`)
 
-Los problemas del propio TOKIWA (un sensor callado, el presupuesto del LLM, una cola de triaje) se convierten en alertas internas `system.*` (#79). Una explicación detallada, los límites y la configuración de Prometheus están en «14. Métricas que vigilar y automonitorización» de la [guía de despliegue y operación](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md). Los valores por defecto son estimaciones iniciales (todavía no hay datos de operación real). Tenga en cuenta que solo se notifican las alertas con la severidad mínima del canal de notificación o superior; con el valor por defecto de `notify.default_min_severity` (`high`), las alertas medium solo aparecen en la lista.
+Los problemas del propio TOKIWA (un sensor callado, el presupuesto del LLM, una cola de triaje) se convierten en alertas internas `system.*` (#79). Una explicación detallada, los límites y la configuración de Prometheus están en «14. Métricas que vigilar y automonitorización» de la [guía de despliegue y operación](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md). Los valores por defecto son estimaciones iniciales (todavía no hay datos de operación real). Las alertas `system.*` se notifican a todos los canales habilitados, sea cual sea la severidad mínima del canal (`notify.system_alerts_ignore_min_severity`).
 
 | Clave | Por defecto | Descripción |
 |---|---|---|
@@ -281,6 +281,7 @@ Los problemas del propio TOKIWA (un sensor callado, el presupuesto del LLM, una 
 |---|---|---|
 | `notify.default_webhook_url` | Ninguno | Webhook por defecto, utilizable sin registrarlo en la interfaz |
 | `notify.default_min_severity` | `high` | Severidad mínima del webhook por defecto |
+| `notify.system_alerts_ignore_min_severity` | true | Notifica las alertas de automonitorización (`system.*`, sin IP de origen) a todos los canales habilitados, sea cual sea la severidad mínima del canal (un sensor callado no genera alertas propias). false: siguen la severidad mínima del canal como las demás alertas |
 | `notify.public_ui_url` | Ninguno | Destino de los enlaces a la interfaz incluidos en las notificaciones |
 | `notify.language` | `both` | Idioma de las notificaciones |
 | `notify.dedup_minutes` | 10 | Tiempo durante el que se suprimen las notificaciones idénticas |

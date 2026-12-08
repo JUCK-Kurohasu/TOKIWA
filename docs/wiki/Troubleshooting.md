@@ -83,7 +83,7 @@ Docker で `tokiwa.yaml` をマウントしているのに `config: ...: is a di
 `llm.daily_budget_usd` に対する直近 24 時間の費用が 50 / 80 / 100 % を越えた（100 % では LLM の呼び出しが拒否され、トリアージはルールベースの判定に
 なる。検知は止まらない）、または判定待ちのアラートが溜まっています。LLM 画面の費用・`triage.min_severity_for_llm`・アラートの急増を確認してください。
 `system.llm_audit_gap` は呼び出しの監査行が DB に書けていない（予算の数字が実際より低い）ことを表すので、`/api/v1/health/ready` と DB の空きを見ます。
-通知に届くのは通知チャネルの最小重大度以上だけです（既定 `high`）。しきい値などは `selfmon.*`（[設定リファレンス](Configuration)）。
+これらのアラートは通知チャネルの最小重大度に関係なく通知されます（`notify.system_alerts_ignore_min_severity`、既定 true）。しきい値などは `selfmon.*`（[設定リファレンス](Configuration)）。
 
 **Prometheus から `/api/v1/metrics` が 401 / 403 になる**
 管理者が作った **`metrics` スコープのトークン**が必要です（`tokiwa token create prometheus --scope metrics`、または UI の **設定 → API トークン**）。

@@ -792,6 +792,12 @@ class NotifySettings(BaseModel):
     # Minimal env-configured default channel; richer channels are managed in the DB/UI.
     default_webhook_url: str | None = None
     default_min_severity: Literal["info", "low", "medium", "high", "critical"] = "high"
+    # Self-monitoring alerts (``system.*``: a silent sensor, the LLM budget, a triage backlog, #79) reach every enabled
+    # channel whatever its minimum severity. They report that the rest of the alerting may have stopped working (a
+    # silent sensor sends no alerts of its own), so a channel left at the default ``high`` must not drop them as
+    # "medium". Only alerts without a source IP count (the self-monitoring job raises them; detectors on telemetry
+    # never use the ``system.`` prefix). Off: ``system.*`` alerts follow the channel's minimum severity like others.
+    system_alerts_ignore_min_severity: bool = True
     public_ui_url: str | None = None
     # Message language: Japanese, English, or both (ja first).
     language: Literal["ja", "en", "both"] = "both"

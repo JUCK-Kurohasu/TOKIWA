@@ -29,6 +29,10 @@ from tokiwa.schemas.response import ActionProposer, ActionStatus, ResponseAction
 
 NotificationKind = Literal["alert", "incident", "action", "test", "digest"]
 
+# Rule id prefix of the self-monitoring alerts (``tokiwa.selfmon.checks``). Detectors on telemetry use their own
+# prefixes and Sigma rules are ``sigma:<id>``, so a sender cannot produce one.
+SYSTEM_RULE_PREFIX = "system."
+
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 # Bidi overrides / isolates and zero-width characters: they can make a target or a link read differently from
 # what it is (e.g. reversed text in an approval request).
@@ -50,6 +54,9 @@ class Notification(BaseModel):
     # Issue #199: a channel that does not accept it (429 / timeout / 5xx ...) leaves it in the notification outbox to
     # be retried. Only for messages a person has to act on (approval requests), not for alert / incident traffic.
     reliable: bool = False
+    # A self-monitoring alert (``system.*`` without a source IP, #79): with ``notify.system_alerts_ignore_min_severity``
+    # it reaches every channel whatever the channel's minimum severity.
+    system: bool = False
 
 
 def clean(value: object, limit: int = 300) -> str:
@@ -171,6 +178,7 @@ def render_alert(alert: Alert, settings: NotifySettings | None = None) -> Notifi
             "ai_score": alert.ai_score,
             "incident_id": alert.incident_id,
         },
+        system=alert.rule_id.startswith(SYSTEM_RULE_PREFIX) and alert.source_ip is None,
     )
 
 
