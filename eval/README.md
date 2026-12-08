@@ -76,8 +76,45 @@ llm_calls を読み戻して採点する。時刻は「最後のイベント = �
 **Clopper–Pearson の正確な両側区間**。`tokiwa/eval/stats.py` に Wilson も実装）を持つ。`n < 30` は `reference_only: true`
 で、report.md では「参考値」と表示する。lab-mini（正常 3・AI 2 セッション）では「誤検知 0/3」の 95% 区間は 0〜70.8%、
 「AI 再現率 2/2」は 15.8〜100% で、点推定だけでは何も言えない。イベント単位の率（event recall / event FPR）は
-セッション内で相関するため区間が狭く出すぎる（`clustered: true`）。複数シードの平均±SD、母比率を変えた PR 曲線、
-time-to-first-alert は未実装（docs/handoff/2026-11-21-audit-eval-docs.md）。
+セッション内で相関するため区間が狭く出すぎる（`clustered: true`）。複数シードの平均±SD・母比率を変えた適合率の曲線・
+time-to-first-alert・アブレーションは次の節（#238 / #222 / #239）。
+
+## 複数シード・良性比率・time-to-first-alert・アブレーション（#238 #222 #239）
+
+```bash
+uv run tokiwa sim generate --profile ci --seed 7 --benign-ratio 0.9 --out x.jsonl   # 良性が全体の 90%（攻撃セッションはそのまま）
+uv run tokiwa eval multiseed --profile ci --seeds 7-11 --jobs 2                       # 5 シード: seeds.md / seeds.json
+uv run tokiwa eval sweep-ratio --ratio 0.5 --ratio 0.9 --ratio 0.95 --seed 7          # ratio-sweep.md（適合率・再現率 vs 良性比率）
+uv run tokiwa eval ablate --dataset x.jsonl --jobs 3                                  # UA・ヘッダ特徴を外したアブレーション
+uv run tokiwa eval run --dataset x.jsonl --llm live --budget-usd 1 --max-sessions 30  # 実 LLM の小規模評価（手動・既定 OFF）
+```
+
+- **`--benign-ratio`**（`sim generate`）: 良性セッションを足して全体の割合を `r` にする。攻撃セッションと元の良性は同じ seed で
+  変わらない（ratio を指定しない `ci` データセットはバイト単位で同一）。足した良性は `100.64.0.0/10` から 1 セッション 1 アドレスで、
+  /24 がばらける（既存の 3 つのドキュメント用 /24 に数百セッションを詰めると、/24 単位で集計する検知（`web.bola` の campaign 単位など）が
+  良性に反応する。それはシミュレータのアドレス設計の副作用で、良性トラフィックの性質ではない）。
+- **`eval sweep-ratio`**: 同じ攻撃セッションに良性を増やして再生し、セッション単位の適合率（medium+ のアラートが付いた攻撃 /
+  付いた全セッション）・再現率・FPR・アラート適合率・AI の適合率を出す。誤検知 0 だと点推定の適合率はどの比率でも 1.0 になるので、
+  再現率の下限と FPR の上限（95% 区間）から出した「悲観値」と、最大の点から良性比率 0.99 / 0.999 / 0.9999 に外挿した適合率
+  （再現率・FPR が比率で変わらない仮定の計算。測定ではない）を併記する。
+- **`eval multiseed`**: 同じミックスを複数 seed で生成・再生し、主要指標の平均 ± SD（標本 SD、n−1）・最小〜最大・
+  プールした x / n と 95% 区間を `seeds.md` に出す（シード数を明記）。1 seed の `eval run` の出力は変わらない。
+- **time-to-first-alert**（`metrics.campaigns`、report.md の「Campaigns」）: キャンペーン = 攻撃ラベルのセッション。攻撃開始（最初の
+  攻撃ラベルのイベント）から、最初のアラート・最初の medium+ アラート・インシデントに紐づいたアラートまでの **データセット上の時刻** の差。
+  分布は検知できたキャンペーンの中央値と p90、検知できなかった割合は別に出す。分解能は再生バッチ（1 秒）で、インシデント化の
+  非同期の遅れ（相関ハンドラの処理時間）は含まない（機械の速さに依存するため）。
+- **`eval ablate`**（`ablation.py`）: UA・ヘッダ由来の信号（`ai_declared_client` `llm_sdk_headers` `automation_client`
+  `browser_claim_mismatch` `scanner_client` `browser_consistent` `multi_tool_source`）を 1 つずつ・全部・UA を読む検知器も止めた
+  場合・入力から UA とヘッダを消した場合で再生し、AI 再現率・AI と誤判定された非 AI・medium+ 検知・AUC の差、セッションごとの
+  入れ替わり（符号検定）を出す。何を外していないか（セッションのキー、Sigma、相関のアクター推定、トリアージの根拠）は
+  `ablation.py` の docstring。実在の AI 攻撃ツールの被害側ログでの検証は **未着手（データ待ち）**。
+- **トリアージのアブレーション**（`metrics.triage_ablation`）: AI 判定のスコアは `max(行動, アラート, トリアージ)`。トリアージを
+  外した場合・0 に固定（すべて benign）・1 に固定（すべて malicious）した場合と、トリアージ単独の AUC と行動スコアの AUC を
+  **同じセッション（トリアージ結果のあるもの）で** 比べた差（ブートストラップ区間付き）を、再生のやり直しなしで計算する。
+  `--llm mock` ではトリアージがルール fallback（アラートのスコアのコピー）なので、LLM の評価ではない。
+- **実 LLM の小規模評価（#239 (3)）**: `--llm live` は `--budget-usd`（日次予算 = 打ち切り）を必須とし、`--max-sessions`
+  （既定 60、プロファイルで層別に間引く。0 で無制限）で費用の上限を二重に掛ける。CI では使わない。手順は
+  docs/tasks/wave2-live-llm-eval.md。この環境ではキーとネットワークが無いため **実測は未実施**。
 
 ## 回帰比較（要件 7-6）
 

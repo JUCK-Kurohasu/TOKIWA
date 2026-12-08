@@ -365,8 +365,9 @@ def render_ratio(result: dict[str, Any]) -> str:
     lines += [
         "",
         "*precision, pessimistic*: recall at the lower end and FPR at the upper end of their 95 % intervals together "
-        "(not a joint 95 % bound). With 0 false positives the point precision is 1.0 at any share; this column is the "
-        "only one that reflects how many benign sessions were actually tested.",
+        "(not a joint 95 % bound). With 0 false positives the point precision is 1.0 at any share; this column is "
+        "what the numbers can support at that share (it is limited by the number of attack sessions as much as by "
+        "the benign ones; the extrapolation below is where the benign count matters).",
         "",
     ]
     ex = result.get("extrapolation") or []
