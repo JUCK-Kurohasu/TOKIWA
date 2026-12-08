@@ -204,9 +204,12 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
 | GET | /audit/access | admin | `?actor&route(完全一致 or 末尾*で前方一致)&target&since&limit&offset` → `Page[AccessLogEntry {id, created_at, last_at, actor, actor_id, role, route, target, filters, hits, items}]`（閲覧監査、監査 #167。`routes/access_log.py`） |
 
 閲覧監査（`tokiwa.access_log`、テーブル `access_log`）: `events.list` / `events.get` / `sessions.list` / `sessions.get` /
-`llm.calls.get` / `copilot.tool.<name>` を記録。同じ actor(id)・route・target・filter の閲覧は 5 分窓で 1 行にまとめ
+`llm.calls.get` / `copilot.tool.<name>` に加え、`alerts.list` / `alerts.get` / `incidents.list` / `incidents.get` /
+`deception.trips.list`（トリップの詳細用ルートは無い）を記録（監査 #235）。同じ actor(id)・route・target・filter の閲覧は 5 分窓で 1 行にまとめ
 （`hits` = 回数、`items` = 返した件数の合計）、窓の最初の 1 回だけ INSERT、以降はメモリ上で加算し窓の切替時と
-`GET /audit/access` の直前に書き戻す（ポーリングで行が増えず、GET が毎回書き込みにならない）。
+`GET /audit/access` の直前・正常終了時（シャットダウンフック）に書き戻す（ポーリングで行が増えず、GET が毎回書き込みにならない）。
+kill / クラッシュでは最後の窓の加算分（`hits` / `items`）を失うことがある（最初の 1 回は残る）。保持期間は `retention.access_log_days`
+（既定 0 = 無期限。消さない）。UI は 設定 →「閲覧記録」タブ。
 | POST | /stream/ticket | user（ヘッダの JWT） | `{"ticket": "...", "expires_in": 60}`（`Cache-Control: no-store`）。`GET /stream?ticket=` 用の 1 回限りの券 |
 | GET | /stream | user(`?ticket` / `Authorization`) | **SSE**: `data: {"topic": "...", "data": {...}}`（alert/incident/action/deception/llm.call） |
 
