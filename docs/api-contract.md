@@ -137,9 +137,10 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
 
 ## デセプション（`routes/deception.py`）
 | GET | /deception/assets | user | `?kind&enabled` → `DeceptionAsset[]` |
-| POST | /deception/assets | analyst | `DeceptionAssetIn` → `DeceptionAsset`（422 検証 / 409 重複） |
+| POST | /deception/assets | analyst | `DeceptionAssetIn` + `force`（既定 false）→ `DeceptionAsset`（422 検証 / 409 重複・上流がそのパスに 2xx/3xx を返している（#226、`force: true` で上書き。監査に記録）） |
 | GET | /deception/assets/{id} | user | → `DeceptionAsset` |
-| PATCH | /deception/assets/{id} | analyst | `DeceptionAssetUpdate`（`schemas/deception.py`。`token: null` でローテーション） |
+| PATCH | /deception/assets/{id} | analyst | `DeceptionAssetUpdate`（`schemas/deception.py`。`token: null` でローテーション。パス変更・有効化は上流確認の対象で `force` を受ける） |
+| GET | /deception/diagnostics | user | → `DeceptionDiagnostics`（`{upstream_check{enabled, window_days, max_events, gate_events_in_window}, seed_skipped[], seed_unverified[]}`） |
 | DELETE | /deception/assets/{id} | analyst | 204 |
 | GET | /deception/trips | user | `?asset_id&source_ip&limit&offset` → `Page[Event]`（トリップしたイベント。`deception` 情報付き） |
 | GET | /deception/preview/{id} | analyst | `?path` → `DeceptionPreview`（`{asset_id, path, content_type, body, status_code, headers, served, extra_paths}`） |
