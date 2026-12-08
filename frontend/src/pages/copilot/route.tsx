@@ -20,6 +20,7 @@ import { useLocal, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { AppRoute } from "@/routes";
 import { ChatView } from "./ChatView";
+import { LinkPolicyButton } from "./LinkPolicyCard";
 import { useCopilotStream } from "./useCopilotStream";
 
 const strings = {
@@ -182,6 +183,9 @@ function CopilotPage() {
                 </li>
               ))}
             </ul>
+          </div>
+          <div className="border-t border-line px-2 py-1.5">
+            <LinkPolicyButton />
           </div>
         </Card>
 

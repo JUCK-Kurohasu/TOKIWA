@@ -26,6 +26,22 @@ export interface StreamState {
   steps: ToolStep[];
   phase: "streaming" | "finishing" | "stopped" | "error";
   error?: unknown;
+  /** URLs the server saw in tool results so far (cumulative, issue #237): never clickable in the answer. */
+  untrustedUrls: string[];
+  untrustedTruncated: boolean;
+}
+
+/** The server repeats the whole set on `text` / `done` events; take the latest one. */
+export function applyUrlFields(s: StreamState, ev: Record<string, unknown>): StreamState {
+  if (!Array.isArray(ev.untrusted_urls) && ev.untrusted_urls_truncated !== true) return s;
+  const urls = Array.isArray(ev.untrusted_urls)
+    ? (ev.untrusted_urls as unknown[]).filter((u): u is string => typeof u === "string")
+    : s.untrustedUrls;
+  return {
+    ...s,
+    untrustedUrls: urls,
+    untrustedTruncated: s.untrustedTruncated || ev.untrusted_urls_truncated === true,
+  };
 }
 
 function asText(v: unknown): string {
@@ -74,7 +90,15 @@ export function useCopilotStream(onConversationCreated: (id: string) => void) {
           qc.invalidateQueries({ queryKey: ["copilot", "conversations"] });
         }
         const id = convId;
-        setStream({ convId: id, userText: content, text: "", steps: [], phase: "streaming" });
+        setStream({
+          convId: id,
+          userText: content,
+          text: "",
+          steps: [],
+          phase: "streaming",
+          untrustedUrls: [],
+          untrustedTruncated: false,
+        });
         if (!conversationId) onConversationCreated(id);
 
         let sawError: string | null = null;
@@ -85,7 +109,8 @@ export function useCopilotStream(onConversationCreated: (id: string) => void) {
             const type = ev.type;
             if (type === "text") {
               const chunk = pickString(ev, "text", "delta", "content") ?? "";
-              if (chunk) setStream((s) => (s ? { ...s, text: s.text + chunk } : s));
+              // The URL set must be applied together with the text it protects (same state update).
+              if (chunk) setStream((s) => (s ? applyUrlFields({ ...s, text: s.text + chunk }, ev) : s));
             } else if (type === "tool_call") {
               seq.current += 1;
               const step: ToolStep = {
@@ -122,6 +147,8 @@ export function useCopilotStream(onConversationCreated: (id: string) => void) {
                 }
                 return { ...s, steps };
               });
+            } else if (type === "done") {
+              setStream((s) => (s ? applyUrlFields(s, ev) : s));
             } else if (type === "error") {
               sawError = pickString(ev, "error", "message", "detail") ?? "error";
             }
@@ -150,7 +177,16 @@ export function useCopilotStream(onConversationCreated: (id: string) => void) {
                 ),
               }
             : convId
-              ? { convId, userText: content, text: "", steps: [], phase: "error", error: err }
+              ? {
+                  convId,
+                  userText: content,
+                  text: "",
+                  steps: [],
+                  phase: "error",
+                  error: err,
+                  untrustedUrls: [],
+                  untrustedTruncated: false,
+                }
               : null,
         );
         if (!convId && !aborted) throw err;

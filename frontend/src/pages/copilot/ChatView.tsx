@@ -27,6 +27,7 @@ import { Button, Textarea } from "@/components/ui";
 
 import { useLang, useLocal } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { type ChatLinkOptions, useChatLinkOptions } from "./linkPolicyView";
 import type { StreamState, ToolStep } from "./useCopilotStream";
 
 const strings = {
@@ -209,7 +210,18 @@ function Avatar({ who }: { who: "user" | "assistant" }) {
   );
 }
 
-function MessageBubble({ m }: { m: CopilotMessage }) {
+function AnswerMarkdown({ text, links }: { text: string; links: ChatLinkOptions }) {
+  return (
+    <SafeMarkdown
+      text={text}
+      allowlist={links.allowlist}
+      blockedUrls={links.blockedUrls}
+      blockAllExternal={links.blockAllExternal}
+    />
+  );
+}
+
+function MessageBubble({ m, links }: { m: CopilotMessage; links: ChatLinkOptions }) {
   if (m.role === "user") {
     return (
       <div className="flex justify-end gap-2">
@@ -227,7 +239,7 @@ function MessageBubble({ m }: { m: CopilotMessage }) {
     <div className="flex gap-2">
       <Avatar who="assistant" />
       <div className="min-w-0 max-w-[85%] rounded-lg rounded-tl-sm border border-ai/20 bg-surface px-3 py-2">
-        {m.content ? <SafeMarkdown text={m.content} /> : null}
+        {m.content ? <AnswerMarkdown text={m.content} links={links} /> : null}
         {m.tool_calls && m.tool_calls.length > 0 && <ToolCallsUsed calls={m.tool_calls} />}
         <div className="mt-1 text-[10px] text-muted">
           <Time iso={m.created_at} />
@@ -237,7 +249,7 @@ function MessageBubble({ m }: { m: CopilotMessage }) {
   );
 }
 
-function LiveBubble({ stream }: { stream: StreamState }) {
+function LiveBubble({ stream, links }: { stream: StreamState; links: ChatLinkOptions }) {
   const L = useLocal(strings);
   return (
     <>
@@ -258,7 +270,7 @@ function LiveBubble({ stream }: { stream: StreamState }) {
             </ul>
           )}
           {stream.text ? (
-            <SafeMarkdown text={stream.text} />
+            <AnswerMarkdown text={stream.text} links={links} />
           ) : stream.phase === "streaming" && !stream.steps.some((s) => s.status === "running") ? (
             <div className="flex items-center gap-1.5 text-xs text-ai">
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
@@ -301,6 +313,13 @@ export function ChatView({
   });
 
   const live = stream && stream.convId === conversationId ? stream : null;
+  // Which links may be clickable: the server's allowed domains, minus URLs from tool results (issue #237).
+  const links = useChatLinkOptions(
+    detail.data?.untrusted_urls,
+    detail.data?.untrusted_urls_truncated,
+    live?.untrustedUrls,
+    live?.untrustedTruncated,
+  );
   const messages = (detail.data?.messages ?? []).filter((m) => m.role === "user" || m.role === "assistant");
   const incidentId =
     typeof detail.data?.conversation.context?.incident_id === "string"
@@ -376,9 +395,9 @@ export function ChatView({
           </div>
         )}
         {messages.map((m) => (
-          <MessageBubble key={m.id} m={m} />
+          <MessageBubble key={m.id} m={m} links={links} />
         ))}
-        {live && <LiveBubble stream={live} />}
+        {live && <LiveBubble stream={live} links={links} />}
       </div>
 
       <div className="border-t border-line p-3">
