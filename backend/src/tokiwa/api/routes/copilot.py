@@ -108,9 +108,12 @@ async def create_conversation(
 async def get_conversation(conversation_id: str, session: DbSession, user: CurrentUser) -> ConversationDetail:
     row = await _get_viewable(session, conversation_id, user)
     messages = await service.load_messages(session, row.id)
+    untrusted = service.untrusted_urls_of(messages, row.context)
     return ConversationDetail(
         conversation=Conversation.model_validate(row),
         messages=[service.message_out(m) for m in messages],
+        untrusted_urls=untrusted.as_list(),
+        untrusted_urls_truncated=untrusted.truncated,
     )
 
 

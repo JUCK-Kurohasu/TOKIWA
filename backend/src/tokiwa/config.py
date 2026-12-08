@@ -883,6 +883,30 @@ class CopilotSettings(BaseModel):
     min_role: Literal["viewer", "analyst", "admin"] = "analyst"
     # Per-user messages per minute (0 = unlimited).
     messages_per_minute: int = 6
+    # --- links in answers (audit #97 / #237) ---
+    # External domains whose https links an answer may make clickable ("example.com" = that host only,
+    # ".example.com" = the domain and every subdomain; same format as notify.allowed_hosts). Admins can override the
+    # list at run time (Copilot page -> link domains; stored in settings_kv "copilot.link_policy"); that override wins
+    # until it is reset. The defaults equal the front end's built-in list (nothing changes on upgrade). Deliberately
+    # no general hosting sites (github.com, *.github.io, pastebins ...).
+    link_allowed_domains: list[str] = Field(
+        default_factory=lambda: [
+            ".nvd.nist.gov",
+            ".cve.org",
+            ".cve.mitre.org",
+            ".attack.mitre.org",
+            ".cwe.mitre.org",
+            ".capec.mitre.org",
+            ".cisa.gov",
+            ".jvn.jp",
+            ".osv.dev",
+            ".first.org",
+        ]
+    )
+    # A URL that appeared in a tool result of the conversation (telemetry an attacker can write) is never
+    # clickable in an answer, even on an allowed domain. Turn off only if analysts need to follow reference
+    # links that lookup_vuln returns (they are then unfiltered).
+    block_tool_result_urls: bool = True
 
 
 class RetentionSettings(BaseModel):

@@ -207,11 +207,22 @@ export interface CopilotMessage {
 export interface CopilotConversationDetail {
   conversation: CopilotConversation;
   messages: CopilotMessage[];
+  /** URLs seen in this conversation's tool results / context snapshot: never clickable (issue #237). */
+  untrusted_urls?: string[];
+  /** The list was cut at the server's cap: block every external link. */
+  untrusted_urls_truncated?: boolean;
 }
 
 /** SSE payloads from POST /copilot/conversations/{id}/messages */
 export type CopilotStreamEvent =
-  | { type: "text"; text?: string; content?: string; delta?: string }
+  | {
+      type: "text";
+      text?: string;
+      content?: string;
+      delta?: string;
+      untrusted_urls?: string[];
+      untrusted_urls_truncated?: boolean;
+    }
   | { type: "tool_call"; id?: string; name?: string; input?: unknown }
   | {
       type: "tool_result";
@@ -221,7 +232,12 @@ export type CopilotStreamEvent =
       content?: unknown;
       is_error?: boolean;
     }
-  | { type: "done"; message_id?: string }
+  | {
+      type: "done";
+      message_id?: string;
+      untrusted_urls?: string[];
+      untrusted_urls_truncated?: boolean;
+    }
   | { type: "error"; error?: string; message?: string; detail?: string };
 
 // ---------- helpers ----------

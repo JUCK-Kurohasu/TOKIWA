@@ -9,6 +9,8 @@
  * - external links: only https hosts on the allowlist; always shown with the real host name next to the label,
  *   with a warning when a URL-shaped label disagrees with the destination. Other external URLs stay plain text
  *   (with their host shown), other schemes (javascript:, data:, vbscript:) stay plain text.
+ * - tool-result URLs (issue #237, optional `blockedUrls` / `blockAllExternal`): a link to a URL the server saw in a
+ *   tool result of the conversation is never clickable, even on an allowed host; the reason is shown.
  *
  * Supported: paragraphs, line breaks, # headings, - / * / 1. lists (one nesting level by indent), > quotes,
  * ``` fenced code, `inline code`, **bold**, *italic* / _italic_, [text](url), bare URLs, --- rules, GFM tables.
@@ -18,7 +20,7 @@ import { Link } from "react-router";
 import { getLang, type Lang, useLang } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { hasInvisible } from "./invisible";
-import { type LinkTarget, labelMismatch, safeHref } from "./linkPolicy";
+import { type LinkTarget, labelMismatch, safeHref, urlKey } from "./linkPolicy";
 import { SafeText } from "./SafeText";
 
 export { safeHref };
@@ -29,6 +31,12 @@ export interface MarkdownOptions {
   /** "allowlist" (default): only allow-listed https hosts are clickable. "any": every http(s) URL is. */
   externalLinks: "allowlist" | "any";
   lang: Lang;
+  /** Allowed external hosts ("example.com" exact, ".example.com" domain + subdomains). Default: built-in list. */
+  allowlist?: readonly string[];
+  /** `urlKey()`s of URLs that came out of tool results: never clickable (issue #237). */
+  blockedUrls?: ReadonlySet<string>;
+  /** The server could not list every tool-result URL: no external link is clickable (fail closed). */
+  blockAllExternal?: boolean;
   /** Internal: true while rendering a link label (no nested autolinks / anchors). */
   inLink?: boolean;
 }
@@ -39,12 +47,19 @@ const linkStrings = {
     blockedExternal: "許可リスト外の外部リンクのため、クリックできないようにしています",
     blockedOther: "安全でないリンク先のため、クリックできないようにしています",
     mismatch: "表示とリンク先が異なります",
+    taintedShort: "ツール結果由来",
+    tainted:
+      "このリンクはツール結果（テレメトリ。攻撃者が書ける）に現れた URL のため、クリックできないようにしています",
+    blockAll: "ツール結果の URL を一覧しきれなかったため、外部リンクはクリックできないようにしています",
   },
   en: {
     blocked: "link disabled",
     blockedExternal: "Not clickable: this external host is not on the allowlist",
     blockedOther: "Not clickable: unsafe link target",
     mismatch: "label and destination differ",
+    taintedShort: "from a tool result",
+    tainted: "Not clickable: this URL appeared in a tool result (telemetry, which an attacker can write)",
+    blockAll: "Not clickable: the list of tool-result URLs was incomplete, so no external link is clickable",
   },
 };
 
@@ -65,7 +80,7 @@ function renderLink(
 ): ReactNode {
   const S = linkStrings[opts.lang];
   const isBare = labelText === href;
-  const safe: LinkTarget | null = safeHref(href);
+  const safe: LinkTarget | null = safeHref(href, opts.allowlist);
   if (!safe) {
     if (isBare) return <Fragment key={key}>{label}</Fragment>;
     return (
@@ -89,6 +104,23 @@ function renderLink(
         </Link>
         {mismatch}
       </Fragment>
+    );
+  }
+  // Issue #237: a URL that appeared in a tool result is attacker-writable text, whatever its host.
+  const tainted = opts.blockAllExternal === true || opts.blockedUrls?.has(urlKey(safe.href) ?? "\0") === true;
+  if (tainted) {
+    return (
+      <span
+        key={key}
+        title={`${opts.blockAllExternal ? S.blockAll : S.tainted}: ${safe.href}`}
+        className="break-all"
+      >
+        {label}
+        <span className="ml-1 text-[11px] text-muted">
+          [<span className="font-mono">{safe.host}</span> — {S.blocked}: {S.taintedShort}]
+        </span>
+        {mismatch}
+      </span>
     );
   }
   if (!safe.allowed && opts.externalLinks !== "any") {
@@ -347,14 +379,23 @@ export function SafeMarkdown({
   text,
   className,
   externalLinks = "allowlist",
+  allowlist,
+  blockedUrls,
+  blockAllExternal,
 }: {
   text: string;
   className?: string;
   /** See {@link MarkdownOptions}. Keep the default for anything a model (or telemetry) wrote. */
   externalLinks?: MarkdownOptions["externalLinks"];
+  /** Effective allowed hosts (Copilot: from the server). Omit for the built-in list. */
+  allowlist?: readonly string[];
+  /** `buildBlockedKeys()` of the URLs the server saw in tool results (Copilot answers). */
+  blockedUrls?: ReadonlySet<string>;
+  /** The server's URL list was cut: no external link is clickable. */
+  blockAllExternal?: boolean;
 }) {
   const { lang } = useLang();
-  const opts: MarkdownOptions = { externalLinks, lang };
+  const opts: MarkdownOptions = { externalLinks, lang, allowlist, blockedUrls, blockAllExternal };
   const blocks = parseBlocks(text);
   return (
     <div className={cn("space-y-2.5 text-sm leading-relaxed break-words", className)}>
