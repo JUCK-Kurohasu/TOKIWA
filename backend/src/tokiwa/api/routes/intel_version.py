@@ -36,6 +36,6 @@ async def version_preview(
         input=sp.original,
         upstream=sp.upstream,
         revision=sp.revision,
-        kind=sp.kind,  # type: ignore[arg-type]
+        kind=sp.kind,
         normalized=sp.normalized,
     )

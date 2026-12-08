@@ -5,8 +5,12 @@ from __future__ import annotations
 import httpx
 
 
-async def test_preview_shows_the_upstream_part(client: httpx.AsyncClient, admin_headers: dict[str, str]) -> None:
-    r = await client.get("/api/v1/intel/version-preview", params={"version": "2.4.49-1"}, headers=admin_headers)
+async def test_preview_shows_the_upstream_part(
+    client: httpx.AsyncClient, admin_headers: dict[str, str]
+) -> None:
+    r = await client.get(
+        "/api/v1/intel/version-preview", params={"version": "2.4.49-1"}, headers=admin_headers
+    )
     assert r.status_code == 200
     assert r.json() == {
         "input": "2.4.49-1",
