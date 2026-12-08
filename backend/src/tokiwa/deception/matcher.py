@@ -36,6 +36,7 @@ from urllib.parse import unquote, unquote_plus
 
 from tokiwa.config import DeceptionSettings
 from tokiwa.deception import labyrinth
+from tokiwa.deception.gate_derive import derive_value, usable_id
 from tokiwa.deception.provenance import Provenance, field_is_link_reachable, induced_by
 from tokiwa.deception.templates import CANARY_PATH_PREFIX
 from tokiwa.deception.tokens import MIN_TOKEN_LEN, Slot, honey_values
@@ -194,8 +195,14 @@ class DeceptionIndex:
         key: bytes,
         settings: DeceptionSettings,
         older_keys: Iterable[bytes] = (),
+        gate_keys: Iterable[bytes] = (),
     ) -> DeceptionIndex:
-        """``key`` renders decoys; values derived with ``older_keys`` (key ring, #68) are matched as well."""
+        """``key`` renders decoys; values derived with ``older_keys`` (key ring, #68) are matched as well.
+
+        ``gate_keys`` (audit #233): the Gate derives its values from (key, slot, asset id) instead of the stored token
+        (:mod:`tokiwa.deception.gate_derive`), so those values - for every key given, active and retired - are indexed
+        too. The values of the stored token stay indexed: they still trip wherever they leak from.
+        """
         keys = list(dict.fromkeys([key, *older_keys]))
         tokens: dict[str, TokenRef] = {}
         exact: dict[str, IndexedAsset] = {}
@@ -210,6 +217,11 @@ class DeceptionIndex:
             if ia.kind == DeceptionKind.LABYRINTH and not settings.labyrinth_enabled:
                 continue
             by_id[ia.id] = ia
+            if gate_keys and usable_id(ia.id):
+                for gk in gate_keys:
+                    for slot in Slot:
+                        value = derive_value(gk, ia.id, slot)
+                        tokens.setdefault(value, TokenRef(ia, slot, value))
             if ia.token:
                 for k in keys:
                     for slot, value in honey_values(ia.kind, ia.token, k).items():

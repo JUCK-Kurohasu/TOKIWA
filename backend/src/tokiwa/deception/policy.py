@@ -14,6 +14,7 @@ decoy responses are recorded as ONE event with ``deception.asset_id`` set.
 from __future__ import annotations
 
 from tokiwa.config import get_settings
+from tokiwa.schemas.honey import HoneyDerivation
 from tokiwa.schemas.response import DecoyRoute
 
 
@@ -29,3 +30,12 @@ async def build_gate_decoys() -> tuple[list[DecoyRoute], str | None]:
     from tokiwa.deception.service import gate_decoys
 
     return await gate_decoys()
+
+
+async def honey_derivation() -> HoneyDerivation | None:
+    """Set when the decoys above hold placeholders the Gate derives itself (audit #233, ``deception.gate_derive_key``)."""
+    if not get_settings().deception.enabled:
+        return None
+    from tokiwa.deception.service import gate_derivation
+
+    return await gate_derivation()

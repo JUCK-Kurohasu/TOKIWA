@@ -21,7 +21,8 @@ def system_checks(*, admin: bool) -> dict[str, dict[str, Any]]:
 
     ``sigma``: a missing rule directory or a directory without valid rules leaves Sigma detecting nothing while
     the process is otherwise healthy (the old CWD-relative default did this silently). Directory paths are
-    shown to admins only.
+    shown to admins only. ``deception_policy`` (audit #233): ``warning`` while the Gate policy carries the honeytoken
+    values (no ``deception.gate_derive_key``), ``degraded`` when the key is set but unusable.
     """
     try:
         from tokiwa.detect.engine import get_detection_engine
@@ -34,7 +35,14 @@ def system_checks(*, admin: bool) -> dict[str, dict[str, Any]]:
     except Exception:
         log.exception("health: sigma check failed")
         sigma = {"status": "unknown"}
-    return {"sigma": sigma}
+    try:
+        from tokiwa.deception.gate_derive import check as deception_policy_check
+
+        deception_policy = deception_policy_check()
+    except Exception:
+        log.exception("health: deception policy check failed")
+        deception_policy = {"status": "unknown"}
+    return {"sigma": sigma, "deception_policy": deception_policy}
 
 
 @router.get("/health")

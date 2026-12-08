@@ -250,6 +250,10 @@ services:
       TOKIWA_DECEPTION__UPSTREAM_CHECK_ENABLED:
       TOKIWA_DECEPTION__UPSTREAM_CHECK_WINDOW_DAYS:
       TOKIWA_DECEPTION__UPSTREAM_CHECK_MAX_EVENTS:
+      TOKIWA_DECEPTION__GATE_DERIVE_KEY:
+      TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE:
+      TOKIWA_DECEPTION__GATE_DERIVE_OLD_KEYS:
+      TOKIWA_DECEPTION__GATE_DERIVE_OLD_KEYS_FILE:
       TOKIWA_GATE__LISTEN_HOST:
       TOKIWA_GATE__LISTEN_PORT:
       TOKIWA_GATE__UPSTREAM:
@@ -540,6 +544,10 @@ services:
       TOKIWA_LLM__REDACTION__MASK_IPS:
       TOKIWA_LLM__REDACTION__MAX_FIELD_CHARS:
       TOKIWA_DECEPTION__CANARY_HEADER:
+      # Audit #233: the key the Gate derives honeytoken / AI-canary values with. Must equal the server's (the policy does
+      # not carry the values then); prefer the *_FILE form with a Compose secret. `tokiwa gate derive-key` makes one.
+      TOKIWA_DECEPTION__GATE_DERIVE_KEY:
+      TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE:
     tmpfs:
       - /tmp
     volumes:
