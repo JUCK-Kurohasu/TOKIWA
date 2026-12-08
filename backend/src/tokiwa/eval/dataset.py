@@ -95,6 +95,11 @@ class SessionTruth:
     event_ids: list[str] = field(default_factory=list)
     source_ips: set[str] = field(default_factory=set)
     attacks: Counter[str] = field(default_factory=Counter)
+    # Event times (epoch seconds, dataset clock) for time-to-first-alert (#238 (5)). ``first_attack_ts`` is the first
+    # event whose ``attack`` label is not ``none`` (the campaign's start); None when the dataset has no timestamps.
+    first_ts: float | None = None
+    last_ts: float | None = None
+    first_attack_ts: float | None = None
 
     @property
     def is_attack(self) -> bool:
@@ -134,6 +139,11 @@ class Truth:
             if e.source_ip:
                 st.source_ips.add(e.source_ip)
             st.attacks[labels["attack"]] += 1
+            ts = e.timestamp.timestamp()
+            st.first_ts = ts if st.first_ts is None else min(st.first_ts, ts)
+            st.last_ts = ts if st.last_ts is None else max(st.last_ts, ts)
+            if labels["attack"] != "none":
+                st.first_attack_ts = ts if st.first_attack_ts is None else min(st.first_attack_ts, ts)
         return cls(by_event=by_event, sessions=sessions)
 
     def session_of(self, event_id: str) -> SessionTruth | None:
