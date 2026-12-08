@@ -41,9 +41,12 @@ async def generate_events(
     spread_seconds: float = 1800.0,
     canary: bool = True,
     max_requests_per_session: int = 400,
+    extra_benign: dict[str, int] | None = None,
 ) -> list[Event]:
     """Run the offline simulator and return labelled events (deterministic for a given seed/start/mix)."""
-    plans = build_plans(dict(mix or DEFAULT_MIX), seed=seed, spread_seconds=spread_seconds)
+    plans = build_plans(
+        dict(mix or DEFAULT_MIX), seed=seed, spread_seconds=spread_seconds, extra_benign=extra_benign
+    )
     exchanges = await simulate_offline(
         plans, start=start, lab=VirtualLab(canary=canary), max_requests_per_session=max_requests_per_session
     )

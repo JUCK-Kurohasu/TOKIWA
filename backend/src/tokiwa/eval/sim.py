@@ -544,9 +544,31 @@ _IP_POOLS = [
 ]
 
 
-def build_plans(mix: dict[str, int], *, seed: int, spread_seconds: float = 1800.0) -> list[SessionPlan]:
-    """Deterministic list of sessions for a profile mix. Source IPs are unique documentation addresses."""
-    from tokiwa.eval.profiles import get_profile
+# Extra benign sessions (``tokiwa sim generate --benign-ratio``, #238 (4)) get addresses from the shared-address space
+# RFC 6598 (100.64.0.0/10, 4 M addresses), one random address per session, so they land in different /24 prefixes
+# like real visitors. The three documentation /24s above hold only ~750 addresses (and ``build_plans`` would loop
+# forever once they are used up), and packing hundreds of benign sessions into three /24s makes prefix-level
+# aggregation (``enrich/campaign.py``, e.g. ``web.bola``'s per-campaign counting) fire on them: a property of the
+# simulator's address plan, not of benign traffic. ``NAT_EXIT_IP`` (also in this block) is never handed out.
+BENIGN_EXTRA_POOL = ipaddress.ip_network("100.64.0.0/10")
+MAX_EXTRA_BENIGN = 50_000
+
+
+def build_plans(
+    mix: dict[str, int],
+    *,
+    seed: int,
+    spread_seconds: float = 1800.0,
+    extra_benign: dict[str, int] | None = None,
+) -> list[SessionPlan]:
+    """Deterministic list of sessions for a profile mix. Source IPs are unique documentation addresses.
+
+    ``extra_benign`` (profile -> count, benign-actor profiles only) appends more benign sessions *after* the base
+    plans, drawn from their own generator and address block: the base plans are identical with or without it (the
+    same seed gives byte-identical base sessions, so ratio sweeps compare the same attackers), and the extras are
+    named ``<profile>-<n+1>...`` continuing the base numbering.
+    """
+    from tokiwa.eval.profiles import NAT_EXIT_IP, get_profile
 
     rng = random.Random(seed)
     used: set[str] = set()
@@ -571,6 +593,35 @@ def build_plans(mix: dict[str, int], *, seed: int, spread_seconds: float = 1800.
                     identity=ident,
                 )
             )
+    if extra_benign:
+        total = sum(extra_benign.values())
+        if total > MAX_EXTRA_BENIGN:
+            raise ValueError(f"too many extra benign sessions ({total} > {MAX_EXTRA_BENIGN})")
+        xrng = random.Random(seed ^ 0xB3716)
+        used.add(NAT_EXIT_IP)
+        for name in sorted(extra_benign):
+            profile = get_profile(name)
+            if profile.actor != "benign":
+                raise ValueError(f"extra benign sessions need a benign profile, {name!r} is {profile.actor}")
+            for i in range(extra_benign[name]):
+                while True:
+                    ip = str(
+                        BENIGN_EXTRA_POOL.network_address
+                        + xrng.randint(1, BENIGN_EXTRA_POOL.num_addresses - 2)
+                    )
+                    if ip not in used:
+                        used.add(ip)
+                        break
+                sess_seed = xrng.randrange(1 << 30)
+                plans.append(
+                    SessionPlan(
+                        profile=name,
+                        session=f"{name}-{mix.get(name, 0) + i + 1:02d}",
+                        seed=sess_seed,
+                        start_offset=xrng.uniform(0.0, spread_seconds),
+                        identity=profile.identity(random.Random(sess_seed ^ 0x5EED), ip),
+                    )
+                )
     return plans
 
 
