@@ -185,6 +185,11 @@ deception:
 
 [デセプション（Mirage）](Deception) と [脆弱性インテリジェンス](Threat-Intel) を参照してください。
 
+| キー | 既定 | 説明 |
+|---|---|---|
+| `deception.gate_derive_key` | 未設定 | 設定すると Gate ポリシーからハニートークン・カナリアの値が外れ、Gate が派生させる（監査 #233）。16 バイト以上の 16 進。**サーバーと全 Gate の両方**に同じ値を、環境変数か `TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE` で渡す。未設定のあいだは起動ログと `/api/v1/health` が警告 |
+| `deception.gate_derive_old_keys` | 未設定 | 旧鍵（カンマ・空白区切り）。サーバー側のみ。ローテーション前に配った値を検知し続ける |
+
 ### Gate（`gate.*`）・Agent（`agent.*`）
 
 | キー | 既定 | 説明 |

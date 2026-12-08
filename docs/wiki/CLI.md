@@ -141,6 +141,10 @@ LLM の記録は IP / セッション ID を語の境界つきで照合します
 
 保持期間による自動削除（[設定リファレンス](Configuration) の `retention.*`）の確認・手動実行用です。`tokiwa retention run --dry-run` は何件消えるかを表示するだけで何も変更しません（`--pressure` で容量逼迫時の短い保持での結果も確認できます）。`--dry-run` なしは起動後の待ち時間なしで今すぐ削除します（開いているインシデント・提案中や有効な対処・トリップの証拠・監査ログは削除しません。監査ログに actor `retention` で残ります）。`tokiwa retention status` は空き容量と最後の実行結果、`tokiwa retention vacuum --yes` は SQLite の領域を OS に返します（DB と同じ大きさの空きが必要で、実行中は書き込みをロックします。確認のみなら `--yes` なし）。定期ジョブの最初の削除はアップデート直後のために遅らせてあります。
 
+## tokiwa gate derive-key
+
+`tokiwa gate derive-key` は `deception.gate_derive_key` 用の新しいランダム鍵（64 桁の 16 進）を表示します。`--fingerprint` を付けると、そのプロセスに設定済みの鍵の指紋（鍵の HMAC の先頭 8 桁。鍵そのものは出さない）を表示するので、サーバーと各 Gate で見比べられます（食い違うと Gate はデコイを配りません。[デセプション](Deception)）。
+
 ## tokiwa gate run
 
 ```bash

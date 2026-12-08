@@ -167,8 +167,11 @@ DB が初期化されていない文脈（他モジュールの単体テスト�
 
 > **gate トークンの漏えい＝デセプション配置の漏えい**（監査 #33）。Gate ポリシー（`GET /api/v1/gate/policy`、`gate`
 > スコープ）にはデコイ経路・レンダリング済みデコイ本文（ハニートークン値入り）・AI カナリア文・カナリアヘッダが入る。
-> `gate` スコープは Gate 専用トークンに限定する（CLI の既定は `ingest` のみ）。ポリシーからハニートークン値を外し
-> Gate 側で HMAC 派生させる案は未実装（`docs/handoff/2026-11-21-audit-tokens-roles.md`）。
+> `gate` スコープは Gate 専用トークンに限定する（CLI の既定は `ingest` のみ）。**値は `deception.gate_derive_key`（任意、監査 #233）で
+> ポリシーから外せる**: 鍵をサーバーと全 Gate にポリシー API の外で渡すと、ポリシーは `{{HONEY:<slot>:<資産 ID>}}` と鍵の指紋だけを
+> 運び、Gate が `HMAC-SHA512(鍵, ラベル | slot | 資産 ID)` で値を作って配る。サーバーも同じ値を索引に入れるので `deception.trip` は
+> そのまま動く（`tests/deception/test_gate_derive.py`）。既定は無効（値がポリシーに入る。起動ログと `/api/v1/health` の
+> `checks.deception_policy` が警告）。詳細・更新順序・ローテーション・食い違い時の挙動は docs/gate.md §5。
 
 - `GatePolicy.decoys`: 完全一致ルートを優先し、次に最長の前方一致（`*` 終端）。デコイ応答は上流へ転送しない。
 - デコイ応答は **1 リクエストにつき 1 イベント**（`kind=deception`, `deception.asset_id` 付き, `http` も埋める）。

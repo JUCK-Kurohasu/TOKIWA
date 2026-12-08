@@ -160,7 +160,8 @@ docker run --rm --network <lab-net> -e TOKIWA_HEALTHCHECK_URL=none tokiwa:local 
     `.env` を変えたら実行する。イメージがあれば `docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/.env:/tmp/.env:ro" tokiwa:local config check-env /tmp/.env`
     （`--user` は権限 600 の `.env` を読むため）。
   - **Gate** に渡るのは `gate.environment` に列挙した変数（`TOKIWA_GATE__*`、`TOKIWA_LLM__REDACTION__*`、
-    `TOKIWA_DECEPTION__CANARY_HEADER`、`TOKIWA_ENV`、`TOKIWA_LOG_LEVEL`）のうち `.env` で設定したものだけ。
+    `TOKIWA_DECEPTION__CANARY_HEADER`、`TOKIWA_DECEPTION__GATE_DERIVE_KEY(_FILE)`（#233、サーバーと同じ値を入れる）、`TOKIWA_ENV`、
+    `TOKIWA_LOG_LEVEL`）のうち `.env` で設定したものだけ。
 
 ### 秘密をファイルで渡す（任意。監査 #108 / #110）
 
