@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any, ClassVar
 
@@ -108,7 +109,7 @@ async def test_fast_tier_verdict(mock_llm: MockProvider, add_alert, add_events, 
     assert [c["model"] for c in mock_llm.calls] == [FAST]
     call = mock_llm.calls[0]
     assert "SECURITY POLICY FOR DATA HANDLING" in call["system"]
-    assert '<untrusted_data name="evidence_events">' in call["user"]
+    assert re.search(r'<untrusted_data_[0-9a-f]{8} name="evidence_events">', call["user"])
     status, rec = await _stored(a.id)
     assert status == "triaged"
     assert rec.tier == "fast" and rec.model == FAST and not rec.escalated

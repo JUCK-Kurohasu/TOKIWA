@@ -161,8 +161,10 @@ async def test_results_are_redacted_and_wrapped_as_untrusted(
         await store_events(s, [ev])
     ex = await execute_tool("search_events", "toolu_r", {})
     assert ex.ok
-    assert ex.content.startswith('<untrusted_data name="tool_result:search_events">')
-    assert ex.content.count("</untrusted_data>") == 1  # the data cannot close the envelope
+    assert re.match(r'<untrusted_data_[0-9a-f]{8} name="tool_result:search_events">', ex.content)
+    assert (
+        len(re.findall(r"</untrusted_data_[0-9a-f]{8}>", ex.content)) == 1
+    )  # the data cannot close the envelope
     assert "<system>" not in ex.content
     for secret in ("supersecretvalue123", "hunter2hunter2", jwt, "abcdefghijklmnopqrstuvwxyz"):
         assert secret not in ex.content

@@ -21,6 +21,7 @@ from tokiwa.config import get_settings
 from tokiwa.correlate import killchain
 from tokiwa.correlate.scoring import AlertFacts, infer_actor_type
 from tokiwa.llm.mock import register_mock_responder
+from tokiwa.llm.prompting import ENVELOPE_BLOCK_RE
 from tokiwa.schemas.alerts import AlertCategory
 from tokiwa.schemas.common import ActorType, Severity
 from tokiwa.schemas.triage import ActionType, RecommendedAction, TriageResult
@@ -258,13 +259,11 @@ def rule_based_triage(
 
 # ------------------------------------------------------------------------------------------- mock responder
 
-_BLOCK_RE = re.compile(r'<untrusted_data name="([A-Za-z0-9_.-]+)">\n(.*?)\n</untrusted_data>', re.DOTALL)
-
 
 def parse_untrusted_blocks(text: str) -> dict[str, Any]:
     """Decode the JSON payloads of ``untrusted_block()`` envelopes (``<``/``>`` are JSON ``\\u`` escapes)."""
     out: dict[str, Any] = {}
-    for name, body in _BLOCK_RE.findall(text):
+    for _nonce, name, body in ENVELOPE_BLOCK_RE.findall(text):
         try:
             out[name] = json.loads(body)
         except json.JSONDecodeError:

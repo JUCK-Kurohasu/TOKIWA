@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -95,7 +96,10 @@ def test_prompt_wraps_everything_untrusted(make_http_event) -> None:
     ctx = TriageContext(evidence_ids=[ev.id], events=[ev])
     user = build_user_prompt(subject, ctx)
     # attacker text can never close the envelope: exactly one closing tag per block
-    assert user.count("</untrusted_data>") == user.count("<untrusted_data ")
+    assert len(re.findall(r"</untrusted_data_[0-9a-f]{8}>", user)) == len(
+        re.findall(r"<untrusted_data_[0-9a-f]{8} name=", user)
+    )
+    assert "</untrusted_data>" not in user
     assert attack not in user
     blocks = parse_untrusted_blocks(user)
     assert blocks["evidence_ids"] == [ev.id]

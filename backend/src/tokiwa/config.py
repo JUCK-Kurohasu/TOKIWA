@@ -420,6 +420,14 @@ class TriageSettings(BaseModel):
     max_concurrent: int = 4
     incident_window_minutes: int = 60
     max_evidence_events: int = 25
+    # Audit #58: size of the ``evidence_events`` block the LLM sees (characters of escaped JSON). The budget is shared
+    # fairly: every event gets at least ``evidence_block_chars / events`` (events that need less leave their share to
+    # the others) and at most ``evidence_event_max_chars``, so one event with huge headers can no longer push the other
+    # events' payloads out of the prompt. It is scaled down automatically when the gateway's input cap
+    # (``llm.max_input_tokens_per_call``) is smaller. Events that cannot fit even in a minimal form are left out of
+    # the prompt *and* out of the ids the model may cite.
+    evidence_block_chars: int = Field(default=40_000, ge=2_000, le=400_000)
+    evidence_event_max_chars: int = Field(default=4_000, ge=300, le=100_000)
     # ADR-0008 C: when the evidence shows this many addresses of one campaign inside its prefix, a network action
     # is proposed once for the prefix (never auto-approved) instead of once per address.
     campaign_min_ips: int = Field(default=4, ge=2)

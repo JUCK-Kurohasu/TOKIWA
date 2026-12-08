@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, ClassVar
 
 import pytest
@@ -113,7 +114,7 @@ async def test_research_e2e(settings: Settings) -> None:
     assert call["web_search_max_uses"] == research.WEB_SEARCH_MAX_USES
     assert call["model"] == settings.llm.model_deep
     assert UNTRUSTED_DATA_POLICY in call["system"]
-    assert '<untrusted_data name="asset_inventory">' in call["user"]
+    assert re.search(r'<untrusted_data_[0-9a-f]{8} name="asset_inventory">', call["user"])
     assert "zero-days this week" in call["user"]
 
     # stored + sanitized

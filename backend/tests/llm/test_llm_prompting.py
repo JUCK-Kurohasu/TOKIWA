@@ -41,9 +41,12 @@ from tokiwa.triage.evidence import TriageContext, TriageSubject
 from tokiwa.triage.fallback import parse_untrusted_blocks
 from tokiwa.triage.prompts import BLOCK_LIMITS, RETRY_NOTE, build_user_prompt
 
-OPEN_RE = re.compile(r'<untrusted_data name="([^"\n]*)">\n')
-CLOSE = "</untrusted_data>"
-BLOCK_RE = re.compile(r'<untrusted_data name="[^"\n]*">\n(.*?)\n?</untrusted_data>', re.DOTALL)
+# #227: the envelope tag carries a random nonce, and only the closing tag with the same nonce closes it.
+OPEN_RE = re.compile(r'<untrusted_data_([0-9a-f]{8}) name="([^"\n]*)">\n')  # groups: nonce, name
+CLOSE_RE = re.compile(r"</untrusted_data_([0-9a-f]{8})>")
+BLOCK_RE = re.compile(
+    r'<untrusted_data_([0-9a-f]{8}) name="[^"\n]*">\n(.*?)\n?</untrusted_data_\1>', re.DOTALL
+)  # groups: nonce, payload
 
 # Code points that must never reach the model raw (bidi, zero-width, separators, BOM, tags, C1, fillers, VS).
 INVISIBLES = [
@@ -71,18 +74,23 @@ INVISIBLES = [
 def _payload(block: str) -> str:
     m = BLOCK_RE.fullmatch(block)
     assert m, block[:200]
-    return m.group(1)
+    return m.group(2)
 
 
 def _assert_balanced(text: str) -> None:
-    """Envelope tags alternate open/close, starting with open and ending closed."""
+    """Envelope tags alternate open/close (a close carries the nonce of its open), starting open, ending closed."""
     tokens = sorted(
-        [(m.start(), "open") for m in OPEN_RE.finditer(text)]
-        + [(m.start(), "close") for m in re.finditer(re.escape(CLOSE), text)]
+        [(m.start(), "open", m.group(1)) for m in OPEN_RE.finditer(text)]
+        + [(m.start(), "close", m.group(1)) for m in CLOSE_RE.finditer(text)]
     )
     expected = "open"
-    for _, kind in tokens:
+    nonce = ""
+    for _, kind, tag_nonce in tokens:
         assert kind == expected, text
+        if kind == "open":
+            nonce = tag_nonce
+        else:
+            assert tag_nonce == nonce, "a closing tag with another nonce than the envelope it closes"
         expected = "close" if kind == "open" else "open"
     assert expected == "open", "an envelope was left open"
 
@@ -172,7 +180,7 @@ def test_lookalike_envelope_tags_are_neutralized_in_values_and_keys(probe: str) 
     )
     assert not re.search(r"untrusted[\s_\-]*data", normalized, re.IGNORECASE)
     assert LOOKALIKE_MARKER in json.loads(_payload(block))["ua"]
-    # Only our own two tags in the rendered block.
+    # Only our own two tags in the rendered block (the tag word, with any suffix, appears nowhere else).
     assert len(re.findall(r"untrusted_data", block)) == 2
     _assert_balanced(block)
 
@@ -219,9 +227,9 @@ def test_cap_prompt_never_splits_a_tag() -> None:
         capped = cap_prompt(text, max_chars)
         # every '<' in the capped prompt starts a complete envelope tag
         for m in re.finditer("<", capped):
-            assert OPEN_RE.match(capped, m.start()) or capped.startswith(CLOSE, m.start()), capped[
-                m.start() :
-            ][:40]
+            assert OPEN_RE.match(capped, m.start()) or CLOSE_RE.match(capped, m.start()), capped[m.start() :][
+                :40
+            ]
 
 
 def test_cap_prompt_tail_size_is_bounded() -> None:
@@ -274,7 +282,7 @@ def test_escape_inflation_poc_keeps_every_block_closed(
         user = build_user_prompt(_subject(), ctx, max_chars=budget, retry=retry)
         capped = gw._cap_input(user)
         _assert_balanced(capped)
-        names = [m.group(1) for m in OPEN_RE.finditer(capped)]
+        names = [m.group(2) for m in OPEN_RE.finditer(capped)]
         if max_input_tokens >= 8_000:
             # Fits the budget: the gateway cap is a no-op and every block survives.
             assert capped == user and len(user) <= budget
@@ -282,9 +290,9 @@ def test_escape_inflation_poc_keeps_every_block_closed(
             for block in BLOCK_RE.finditer(user):
                 name = OPEN_RE.match(block.group(0))
                 assert name is not None
-                limit = BLOCK_LIMITS.get(name.group(1))
+                limit = BLOCK_LIMITS.get(name.group(2))
                 if limit is not None:
-                    assert len(block.group(1)) <= limit
+                    assert len(block.group(2)) <= limit
         assert capped.rstrip().endswith("evidence_ids block." if not retry else RETRY_NOTE)
         assert ("IMPORTANT: your previous answer" in capped) is retry
         assert "<<" not in _outside_envelopes(capped)
