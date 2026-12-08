@@ -259,7 +259,7 @@ deception:
 
 ### 自己監視（`selfmon.*`）
 
-TOKIWA 自身の不調（センサーの沈黙・LLM 予算・トリアージ滞留）を内部アラート `system.*` にします（#79）。詳しい説明・限界・Prometheus の設定は [デプロイ・運用ガイド](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) の「14. 監視すべき指標と自己監視」にあります。既定値は最初の見積もり（実運用のデータはまだ無い）です。なお通知されるのは通知チャネルの最小重大度以上だけで、`notify.default_min_severity` の既定（`high`）だと中のアラートは一覧に出るだけです。
+TOKIWA 自身の不調（センサーの沈黙・LLM 予算・トリアージ滞留）を内部アラート `system.*` にします（#79）。詳しい説明・限界・Prometheus の設定は [デプロイ・運用ガイド](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) の「14. 監視すべき指標と自己監視」にあります。既定値は最初の見積もり（実運用のデータはまだ無い）です。`system.*` のアラートは、通知チャネルの最小重大度に関係なく、有効なすべてのチャネルに通知されます（`notify.system_alerts_ignore_min_severity`）。
 
 | キー | 既定 | 説明 |
 |---|---|---|
@@ -279,6 +279,7 @@ TOKIWA 自身の不調（センサーの沈黙・LLM 予算・トリアージ滞
 |---|---|---|
 | `notify.default_webhook_url` | なし | 画面で登録しなくても使える既定の Webhook |
 | `notify.default_min_severity` | `high` | 既定 Webhook の最低重大度 |
+| `notify.system_alerts_ignore_min_severity` | true | 自己監視のアラート（`system.*`、送信元 IP なし）を、チャネルの最小重大度に関係なく有効なすべてのチャネルに通知する（沈黙したセンサーは自分ではアラートを出さないため）。false で他のアラートと同じくチャネルの最小重大度に従う |
 | `notify.public_ui_url` | なし | 通知に入れる UI のリンク先 |
 | `notify.language` | `both` | 通知の言語 |
 | `notify.dedup_minutes` | 10 | 同じ通知を抑制する時間 |

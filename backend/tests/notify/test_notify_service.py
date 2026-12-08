@@ -15,6 +15,7 @@ from tokiwa.db.models.response import NotificationChannelRow
 from tokiwa.db.session import session_scope
 from tokiwa.notify import service
 from tokiwa.notify.outbound import DeliveryError
+from tokiwa.schemas.alerts import AlertCategory
 from tokiwa.schemas.common import Severity
 from tokiwa.schemas.response import ActionProposer, ActionStatus, ChannelKind, ResponseAction
 from tokiwa.schemas.triage import ActionType
@@ -81,6 +82,49 @@ async def test_alert_threshold_per_channel(make_alert) -> None:  # type: ignore[
         assert route.call_count == 1
         await service.on_alert_created(make_alert(severity=Severity.CRITICAL, source_ip="198.51.100.3"))
         assert route.call_count == 2
+
+
+def _system_alert(make_alert, rule: str = "system.sensor_silent", **kw):  # type: ignore[no-untyped-def]
+    data = {
+        "rule_id": rule,
+        "detector": rule,
+        "severity": Severity.MEDIUM,
+        "source_ip": None,
+        "fingerprint": f"{rule}|{new_id()}",
+        "category": AlertCategory.ANOMALY,
+    }
+    data.update(kw)
+    return make_alert(**data)
+
+
+async def test_system_alerts_reach_channels_below_their_min_severity(make_alert) -> None:  # type: ignore[no-untyped-def]
+    """#79: a silent sensor sends no alerts of its own, so its medium ``system.*`` alert must reach a ``high`` channel."""
+    await _channel(ChannelKind.WEBHOOK, HOOK, min_severity="critical")
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.post(HOOK).mock(return_value=httpx.Response(204))
+        await service.on_alert_created(_system_alert(make_alert))
+        await service.on_alert_created(_system_alert(make_alert, "system.llm_budget", severity=Severity.INFO))
+        assert route.call_count == 2
+        # an ordinary medium alert still follows the channel's threshold
+        await service.on_alert_created(make_alert(severity=Severity.MEDIUM, source_ip="198.51.100.9"))
+        assert route.call_count == 2
+
+
+async def test_system_bypass_needs_no_source_ip_and_can_be_turned_off(  # type: ignore[no-untyped-def]
+    make_alert, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _channel(ChannelKind.WEBHOOK, HOOK, min_severity="high")
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.post(HOOK).mock(return_value=httpx.Response(204))
+        # the self-monitoring job never sets a source IP; an alert that has one is not treated as self-monitoring
+        await service.on_alert_created(_system_alert(make_alert, source_ip="198.51.100.10"))
+        assert route.call_count == 0
+        monkeypatch.setenv("TOKIWA_NOTIFY__SYSTEM_ALERTS_IGNORE_MIN_SEVERITY", "false")
+        reset_settings_cache()
+        await service.on_alert_created(_system_alert(make_alert))
+        assert route.call_count == 0
+        await service.on_alert_created(_system_alert(make_alert, severity=Severity.HIGH))
+        assert route.call_count == 1
 
 
 async def test_disabled_channel_is_skipped(make_alert) -> None:  # type: ignore[no-untyped-def]

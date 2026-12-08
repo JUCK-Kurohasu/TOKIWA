@@ -200,13 +200,13 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   コマンドライン中のハニートークンの照合、調査画面で使うなら `TOKIWA_AGENT__SEND_CMDLINE=true` にします。送る場合、待ち受け・接続の
   プロセスのコマンドラインは送信前にエージェント側で秘密を伏字にします
   （`--password X`・`--api-key X` など名前で分かる引数、`mysql -pX`・`redis-cli -a X`・`sshpass -p X`・`curl -u user:X`・
-  `smbclient -U user%X` など代表的なツールのオプション、`*_KEY=X` などの環境変数代入、URL 中の資格情報）。プログラム名・
-  オプション名・パスは残します。位置引数で渡したパスワードなどは伏字にならないことがあります。
+  `smbclient -U user%X` など代表的なツールのオプション、`*_KEY=X` などの環境変数代入、URL 中の資格情報、署名付き URL の署名（`sig=`・`Signature=`・`X-Amz-Signature=`・`X-Goog-Signature=` の値））。プログラム名・
+  オプション名・パスは残します。位置引数で渡したパスワードや `?key=` の値など、伏字にならないものがあります。
   コマンドライン中のハニートークンは、`send_cmdline=false`（既定）の間は一切照合されません。送る場合も、照合はこの伏字のあとに
   残った値にだけ掛かります（既定の伏字設定での例で、網羅ではありません）。位置引数・独自ヘッダ（`-H "X-Custom: 値"`）・URL の
-  パス・`ref=` のような中立な名前のクエリ・DB ユーザー名・AWS アクセスキー ID は照合されます。秘密を表す名前のオプション・ヘッダ・
-  環境変数・クエリ（`--token`・`Authorization`・`AWS_SECRET_ACCESS_KEY=`・`?token=`・`?api_key=` など）の値と URL 中の資格情報
-  （`user:pass@` はユーザー名ごと伏字）は照合されません。
+  パス・`ref=` のような中立な名前のクエリ（`key=`・`code=` も伏字にしないので照合されます）・DB ユーザー名・AWS アクセスキー ID は照合されます。秘密を表す名前のオプション・ヘッダ・
+  環境変数・クエリ（`--token`・`Authorization`・`AWS_SECRET_ACCESS_KEY=`・`?token=`・`?api_key=` など）の値、URL 中の資格情報
+  （`user:pass@` はユーザー名ごと伏字）、署名付き URL の署名は照合されません。
   照合は新しい接続・新しい待ち受けを記録したとき（ホストの初回スナップショットを含む）に掛かります。ただし
   `agent.ports_first_snapshot: learn` のときは、エージェント起動時から待ち受けていたプロセスは照合されません。コマンドラインに AI カナリアの値が
   あっても「値を観測」の扱いで、AI が指示に従ったとは断定しません。

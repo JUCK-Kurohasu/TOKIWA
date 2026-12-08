@@ -198,15 +198,15 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   en la línea de comandos o la pantalla de investigación. Cuando se envían, el agente enmascara los secretos de la línea de comandos
   de los procesos en escucha / conectados antes de enviarla (argumentos cuyo nombre indica un secreto como `--password X` / `--api-key X`, opciones de herramientas comunes como
   `mysql -pX`, `redis-cli -a X`, `sshpass -p X`, `curl -u user:X`, `smbclient -U user%X`, asignaciones de entorno como `*_KEY=X`,
-  credenciales en URL). Se conservan los nombres de programa, de opción y las rutas. Las contraseñas pasadas como argumentos
-  posicionales y similares pueden no enmascararse.
+  credenciales en URL, firmas de URL firmadas (valores de `sig=`, `Signature=`, `X-Amz-Signature=`, `X-Goog-Signature=`)). Se conservan los nombres de programa, de opción y las rutas. Las contraseñas pasadas como argumentos
+  posicionales, los valores de `?key=` y similares pueden no enmascararse.
   Mientras `send_cmdline=false` (el valor por defecto), los honeytokens de la línea de comandos no se comparan nunca. Cuando se
   envía, solo se compara lo que sobrevive a este enmascaramiento (ejemplos con la configuración de enmascaramiento por defecto, no
   una lista completa). Se comparan los argumentos posicionales, los encabezados propios (`-H "X-Custom: valor"`), la ruta de las
-  URL, las consultas con un nombre neutro como `ref=`, los nombres de usuario de BD y los ID de clave de acceso de AWS. No se
+  URL, las consultas con un nombre neutro como `ref=` (`key=` y `code=` tampoco se enmascaran, así que se comparan), los nombres de usuario de BD y los ID de clave de acceso de AWS. No se
   comparan los valores de opciones, encabezados, variables de entorno y consultas cuyo nombre indica un secreto (`--token`,
   `Authorization`, `AWS_SECRET_ACCESS_KEY=`, `?token=`, `?api_key=`, etc.)
-  ni las credenciales en URL (`user:pass@` se enmascara junto con el nombre de usuario). La comparación ocurre cuando se registra
+  ni las credenciales en URL (`user:pass@` se enmascara junto con el nombre de usuario) ni las firmas de URL firmadas. La comparación ocurre cuando se registra
   una conexión nueva o un puerto en escucha nuevo (incluida la primera instantánea del host). Sin embargo, con
   `agent.ports_first_snapshot: learn`, los procesos que ya escuchaban al iniciar el agente no se comparan. Un valor de canario de IA en una línea de comandos
   cuenta como «valor observado», nunca como una IA que siguió la instrucción.

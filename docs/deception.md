@@ -84,9 +84,10 @@ event.ingested ──▶ service.record_trips ──▶ deception_trips 行 + tr
 
 | 位置（例） | 照合? | 備考 |
 |---|---|---|
-| 位置引数、`-H "X-Custom: 値"`、URL のパス、秘密名でないクエリ（`?ref=` `?key=` `?id=`）、`AWS_ACCESS_KEY_ID=`、`mysql -u <DB ユーザー>` | ✅ | DB は `-p` のパスワードが伏字でもユーザー名で照合 |
+| 位置引数、`-H "X-Custom: 値"`、URL のパス、秘密名でないクエリ（`?ref=` `?key=` `?id=` `?code=`）、`AWS_ACCESS_KEY_ID=`、`mysql -u <DB ユーザー>` | ✅ | DB は `-p` のパスワードが伏字でもユーザー名で照合 |
 | `?token=` `?api_key=` `?session=` など秘密名のクエリ | ❌ | redact の `secret_param`（HTTP と同じ） |
 | `--token X` `--api-key=X`、`X-Api-Key` / `Authorization` / `x-debug-auth` ヘッダ、`AWS_SECRET_ACCESS_KEY=`、`mysql -pX` `sshpass -p X` `redis-cli -a X` `curl -u user:X` | ❌ | 伏字 |
+| 署名付き URL の署名（`?sig=` `?Signature=` `?X-Amz-Signature=` `?X-Goog-Signature=`） | ❌ | `mask_argv` が伏字（2026-12-08 の決定。`key=` はハニートークンの置き場所なので残し、`code=` は汎用の名前なので残す） |
 | `scheme://user:pass@` | ❌ | ユーザー名ごと伏字なので DB ユーザーでも照合されない |
 | 待ち受けのプロセス | ✅ / ❌ | スナップショットの `port.listeners[]` 自体は照合しないが、サーバーが派生させる `port_change`（opened / process_changed）が `process` を持つので、待ち受けの出現時（既定 `ports_first_snapshot: info` では初回スナップショットも）に照合される。`learn` では起動時から待ち受けていたプロセスは照合されない（既知の穴、#248）。待ち受けに inbound の接続が来れば、その `connection` イベントでも照合される |
 

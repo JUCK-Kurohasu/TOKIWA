@@ -257,7 +257,7 @@ deception:
 
 ### 自监控（`selfmon.*`）
 
-TOKIWA 自身的异常（传感器沉默、LLM 预算、分诊（研判）积压）会变成内部告警 `system.*`（#79）。详细说明、局限和 Prometheus 的设置见 [部署与运维指南](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) 的“14. 应监控的指标与自监控”。默认值是初步估计（还没有实际运行的数据）。另外，只有达到通知渠道最低严重级别的告警才会被通知；在 `notify.default_min_severity` 的默认值（`high`）下，中级别的告警只会出现在列表中。
+TOKIWA 自身的异常（传感器沉默、LLM 预算、分诊（研判）积压）会变成内部告警 `system.*`（#79）。详细说明、局限和 Prometheus 的设置见 [部署与运维指南](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md) 的“14. 应监控的指标与自监控”。默认值是初步估计（还没有实际运行的数据）。`system.*` 告警不受通知渠道最低严重级别的限制，会通知到所有已启用的渠道（`notify.system_alerts_ignore_min_severity`）。
 
 | 键 | 默认 | 说明 |
 |---|---|---|
@@ -277,6 +277,7 @@ TOKIWA 自身的异常（传感器沉默、LLM 预算、分诊（研判）积压
 |---|---|---|
 | `notify.default_webhook_url` | 无 | 无需在界面中注册即可使用的默认 Webhook |
 | `notify.default_min_severity` | `high` | 默认 Webhook 的最低严重级别 |
+| `notify.system_alerts_ignore_min_severity` | true | 将自监控告警（`system.*`，无源 IP）不受渠道最低严重级别的限制，通知到所有已启用的渠道（沉默的传感器自己不会产生告警）。false 时与其他告警一样遵循渠道的最低严重级别 |
 | `notify.public_ui_url` | 无 | 通知中包含的 UI 链接地址 |
 | `notify.language` | `both` | 通知的语言 |
 | `notify.dedup_minutes` | 10 | 抑制相同通知的时间 |

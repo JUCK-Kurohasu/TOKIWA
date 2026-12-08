@@ -44,7 +44,7 @@ const KINDS: ChannelKind[] = ["webhook", "slack", "discord", "email"];
 const strings = {
   ja: {
     title: "通知チャネル",
-    desc: "アラート・インシデント・承認依頼を送る先。指定した重大度以上のみ送信します。",
+    desc: "アラート・インシデント・承認依頼を送る先。指定した重大度以上のみ送信します（自己監視のアラート system.* は重大度に関係なく送信。notify.system_alerts_ignore_min_severity）。",
     add: "チャネルを追加",
     name: "名前",
     kind: "種類",
@@ -86,7 +86,7 @@ const strings = {
   },
   en: {
     title: "Notification channels",
-    desc: "Where alerts, incidents and approval requests are sent. Only at or above the chosen severity.",
+    desc: "Where alerts, incidents and approval requests are sent. Only at or above the chosen severity (self-monitoring system.* alerts are sent whatever their severity: notify.system_alerts_ignore_min_severity).",
     add: "Add channel",
     name: "Name",
     kind: "Kind",

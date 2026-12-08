@@ -200,14 +200,14 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   they are sent, the agent masks secrets in the command line of listening / connected processes before sending
   (arguments named like a secret such as `--password X` / `--api-key X`, options of common tools such as `mysql -pX`,
   `redis-cli -a X`, `sshpass -p X`, `curl -u user:X`, `smbclient -U user%X`, environment assignments such as `*_KEY=X`,
-  credentials in URLs). Program names, option names and paths are kept. Passwords passed as positional arguments and the like
+  credentials in URLs, signatures of signed URLs (values of `sig=`, `Signature=`, `X-Amz-Signature=`, `X-Goog-Signature=`)). Program names, option names and paths are kept. Passwords passed as positional arguments, values of `?key=` and the like
   may not be masked.
   Honeytokens in command lines are never matched while `send_cmdline=false` (the default). When command lines are sent, only
   what survives this masking is matched (examples under the default masking settings, not a complete list). Positional
-  arguments, custom headers (`-H "X-Custom: value"`), URL paths, queries with a neutral name such as `ref=`, DB user names and
+  arguments, custom headers (`-H "X-Custom: value"`), URL paths, queries with a neutral name such as `ref=` (`key=` and `code=` are not masked either, so they are matched), DB user names and
   AWS access key IDs are matched. Values of options, headers, environment variables and queries named like a secret (`--token`,
-  `Authorization`, `AWS_SECRET_ACCESS_KEY=`, `?token=`, `?api_key=` and so on) and credentials in URLs (`user:pass@` is masked
-  including the user name) are not matched.
+  `Authorization`, `AWS_SECRET_ACCESS_KEY=`, `?token=`, `?api_key=` and so on) credentials in URLs (`user:pass@` is masked
+  including the user name) and signatures of signed URLs are not matched.
   Matching happens when a new connection or a new listener is recorded (including the host's first snapshot). With
   `agent.ports_first_snapshot: learn`, however, processes already listening when the agent starts are not matched. An AI canary value in a
   command line counts as "value observed", never as an AI that followed the instruction.

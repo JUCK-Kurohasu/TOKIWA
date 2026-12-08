@@ -71,7 +71,7 @@ curl -s http://localhost:8788/api/v1/auth/status
 一个曾经被使用过的 `ingest` / `gate` 令牌，已超过 `selfmon.silence_minutes`（默认 15 分钟）没有被使用。原因可能是持有该令牌的代理或 Gate 已停止、到服务器的路径中断，或者换成了别的令牌。令牌名称在告警正文中，最后的连接来源在 `details.last_used_ip`（以及 `tokiwa token list` 的 `LAST_IP`）。如果是有意停止的传感器，请吊销该令牌或加入 `selfmon.silence_exclude`。典型的误报：服务器长时间停止之后（启动后 3 分钟内不检查）、一个令牌被多个传感器共用（只要有一台在运行就算“存活”，反而漏掉其他的）、旧版代理无法发送心跳（没有升级到支持的 TOKIWA；在只有日志的安静站点上看起来像是沉默）。
 
 **出现告警 “LLM budget at …”（`system.llm_budget`）或 “Triage backlog …”（`system.triage_backlog`）**
-最近 24 小时的费用已超过 `llm.daily_budget_usd` 的 50 / 80 / 100 %（达到 100 % 时 LLM 调用会被拒绝，分诊（研判）改为基于规则的判断；检测不会停止），或者等待判定的告警正在积压。请查看 LLM 页面的费用、`triage.min_severity_for_llm` 以及告警是否激增。`system.llm_audit_gap` 表示调用的审计行没能写入 DB（预算数字比实际偏低），请查看 `/api/v1/health/ready` 和 DB 的剩余空间。能送达通知的只有达到通知渠道最低严重级别（默认 `high`）以上的告警。阈值等见 `selfmon.*`（[配置参考](Configuration-zh)）。
+最近 24 小时的费用已超过 `llm.daily_budget_usd` 的 50 / 80 / 100 %（达到 100 % 时 LLM 调用会被拒绝，分诊（研判）改为基于规则的判断；检测不会停止），或者等待判定的告警正在积压。请查看 LLM 页面的费用、`triage.min_severity_for_llm` 以及告警是否激增。`system.llm_audit_gap` 表示调用的审计行没能写入 DB（预算数字比实际偏低），请查看 `/api/v1/health/ready` 和 DB 的剩余空间。这些告警不受通知渠道最低严重级别的限制，都会被通知（`notify.system_alerts_ignore_min_severity`，默认 true）。阈值等见 `selfmon.*`（[配置参考](Configuration-zh)）。
 
 **Prometheus 访问 `/api/v1/metrics` 返回 401 / 403**
 需要管理员创建的 **`metrics` 范围（scope）的令牌**（`tokiwa token create prometheus --scope metrics`，或 UI 的 **设置 → API 令牌**）。登录用的 JWT 以及 `ingest` / `read` 范围的令牌都无法读取（401 / 403）。`metrics_path` 为 `/api/v1/metrics`，令牌通过 `Authorization: Bearer` 传递。

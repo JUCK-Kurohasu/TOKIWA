@@ -260,7 +260,7 @@ Evidence for open incidents, proposed or active responses, and Deception trips i
 
 ### Self-monitoring (`selfmon.*`)
 
-Problems of TOKIWA itself (a silent sensor, the LLM budget, a triage backlog) become internal alerts `system.*` (#79). A detailed explanation, the limits and the Prometheus settings are in "14. Metrics to watch and self-monitoring" of the [Deployment and operations guide](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md). The defaults are initial estimates (there is no real operating data yet). Note that only alerts at or above the notification channel's minimum severity are notified; with the default of `notify.default_min_severity` (`high`), medium alerts only appear in the list.
+Problems of TOKIWA itself (a silent sensor, the LLM budget, a triage backlog) become internal alerts `system.*` (#79). A detailed explanation, the limits and the Prometheus settings are in "14. Metrics to watch and self-monitoring" of the [Deployment and operations guide](https://github.com/JUCK-Kurohasu/TOKIWA/blob/main/docs/deploy.md). The defaults are initial estimates (there is no real operating data yet). `system.*` alerts are notified to every enabled channel whatever the channel's minimum severity (`notify.system_alerts_ignore_min_severity`).
 
 | Key | Default | Description |
 |---|---|---|
@@ -280,6 +280,7 @@ Problems of TOKIWA itself (a silent sensor, the LLM budget, a triage backlog) be
 |---|---|---|
 | `notify.default_webhook_url` | None | Default webhook that works without registering it in the UI |
 | `notify.default_min_severity` | `high` | Minimum severity for the default webhook |
+| `notify.system_alerts_ignore_min_severity` | true | Notify self-monitoring alerts (`system.*`, no source IP) to every enabled channel whatever the channel's minimum severity (a silent sensor raises no alerts of its own). false: they follow the channel's minimum severity like other alerts |
 | `notify.public_ui_url` | None | UI link target included in notifications |
 | `notify.language` | `both` | Notification language |
 | `notify.dedup_minutes` | 10 | Period during which identical notifications are suppressed |

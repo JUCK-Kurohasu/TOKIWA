@@ -144,7 +144,7 @@ Si registra Webhook / Slack / Discord / correo electrónico en **Settings → No
 
 | Desencadenante | Condición |
 |---|---|
-| Creación de alerta | Severidad igual o superior al mínimo del canal |
+| Creación de alerta | Severidad igual o superior al mínimo del canal (las alertas de automonitorización `system.*` van a todos los canales sea cual sea su severidad: `notify.system_alerts_ignore_min_severity`) |
 | Creación de incidente | Ídem |
 | Actualización de incidente | Solo cuando aumenta la severidad |
 | Propuesta de acción de respuesta | Se envía como solicitud de aprobación (puede desactivarse con `notify.notify_action_proposals`) |

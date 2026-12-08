@@ -205,7 +205,7 @@ TODO(verify): 対象ディストリの nft バージョンで上記構文と、�
 
 | 購読トピック | 送信条件 | 重複抑制キー |
 |---|---|---|
-| `alert.created` | チャネルの `min_severity` 以上 | `alert:<source_ip>`（無ければ fingerprint） |
+| `alert.created` | チャネルの `min_severity` 以上（自己監視の `system.*` は `notify.system_alerts_ignore_min_severity` なら全チャネル） | `alert:<source_ip>`（無ければ fingerprint） |
 | `incident.created` | 同上 | `incident:<id>` |
 | `incident.updated` | **重大度が上がった時のみ**（直前の重大度はメモリ保持。再起動直後は基準なしで送らない） | `incident:<id>` |
 | `action.proposed` | 承認依頼（severity=high 扱い）。`notify_action_proposals=false` で停止。ポリシーで自動承認済みなら「自動承認」文面。同じキャンペーン / インシデントの 2 件目以降は窓内でまとめる（下記）。届かなければ outbox で再送 | `action:<type>:<target>` |
@@ -312,7 +312,7 @@ TODO(verify): 対象ディストリの nft バージョンで上記構文と、�
 | webhook_allowed_hosts / webhook_block_private / webhook_timeout_seconds | [] / true / 10 | SSRF ガード・タイムアウト |
 | nftables_enabled / nftables_binary | false / nft | nft executor |
 
-`notify.*`（`NotifySettings`）: `default_webhook_url`, `default_min_severity`, `public_ui_url`, `language`（both）,
+`notify.*`（`NotifySettings`）: `default_webhook_url`, `default_min_severity`, `system_alerts_ignore_min_severity`（true）, `public_ui_url`, `language`（both）,
 `dedup_minutes`（10）, `notify_action_proposals`（true）, `include_summary`（false）, `include_source_ip`（true）,
 `allowed_hosts`, `block_private_destinations`（true）,
 `http_timeout_seconds`（10）, `smtp_password_envs`（[]）, `smtp_allowed_hosts`（[]）, `smtp_block_private`（false）,

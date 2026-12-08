@@ -39,6 +39,11 @@ LEAKS = [
     "openssl enc -aes256 -k S3cr3tPass -passin pass:S3cr3tPass",
     "mongosh -u app -p S3cr3tPass",
     "tool --auth-token S3cr3tPass --client-secret S3cr3tPass",
+    # signed URLs (decided 2026-12-08): the signature makes the URL usable until it expires
+    "curl 'https://b.s3.amazonaws.com/f?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=S3cr3tPass'",
+    "curl https://b.s3.amazonaws.com/f?AWSAccessKeyId=AKIDEXAMPLE&Expires=1&Signature=S3cr3tPass",
+    "wget https://acct.blob.core.windows.net/c/f?sv=2022-11-02&sig=S3cr3tPass&se=2026-12-31",
+    'curl "https://storage.googleapis.com/b/o?X-Goog-Signature=S3cr3tPass#frag"',
 ]
 
 
@@ -67,6 +72,8 @@ def test_secret_values_are_masked(line: str) -> None:
         "nginx -g daemon off;",
         "python3 -m http.server 8000",
         "env PATH=/usr/bin HOME=/root bash -i",
+        # only signature-type query names are masked: key= (honeytokens) and code= stay, so do look-alike names
+        "curl https://maps.example/api?key=k1&code=JP&design=sig&signed=1&sig_alg=hs256",
     ],
 )
 def test_ports_paths_and_programs_survive(line: str) -> None:
