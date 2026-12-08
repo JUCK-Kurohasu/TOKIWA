@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
@@ -77,7 +78,7 @@ async def test_tool_loop_tool_use_then_text(seeded: dict[str, Any], scripted: In
     assert results["role"] == "user"
     (block,) = results["content"]
     assert block["type"] == "tool_result" and block["tool_use_id"] == "toolu_1" and "is_error" not in block
-    assert block["content"].startswith('<untrusted_data name="tool_result:search_events">')
+    assert re.match(r'<untrusted_data_[0-9a-f]{8} name="tool_result:search_events">', block["content"])
 
     # Persistence: provider-native blocks + UI metadata.
     rows = await _rows(conv_id)
@@ -225,7 +226,7 @@ async def test_context_snapshot_is_frozen_in_system_prompt(
     await _turn(conv_id, analyst, "And now?")
 
     first, second = provider.requests
-    assert '<untrusted_data name="conversation_context">' in first["system"]
+    assert re.search(r'<untrusted_data_[0-9a-f]{8} name="conversation_context">', first["system"])
     assert "AI agent reconnaissance" in first["system"]
     assert '"events_24h": 3' in first["system"]
     assert first["system"] == second["system"]  # snapshot, not re-rendered per turn

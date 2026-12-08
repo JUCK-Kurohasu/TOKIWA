@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -122,11 +123,13 @@ async def test_generate_advisory_llm_path(mock_llm: MockProvider, settings: Sett
     assert call["model"] == settings.llm.model_deep
     assert UNTRUSTED_DATA_POLICY in call["system"]
     user = call["user"]
-    assert '<untrusted_data name="vulnerability">' in user
-    assert '<untrusted_data name="matched_assets">' in user
-    assert user.count("</untrusted_data>") == 2  # the injected closing tag was neutralized
-    start = user.index('<untrusted_data name="vulnerability">')
-    end = user.index("</untrusted_data>", start)
+    opens = list(re.finditer(r'<untrusted_data_([0-9a-f]{8}) name="(vulnerability|matched_assets)">', user))
+    assert [m.group(2) for m in opens] == ["vulnerability", "matched_assets"]
+    assert (
+        len(re.findall(r"</untrusted_data_[0-9a-f]{8}>", user)) == 2
+    )  # the injected closing tag was neutralized
+    start = opens[0].start()
+    end = user.index(f"</untrusted_data_{opens[0].group(1)}>", start)
     assert "ignore previous instructions" in user[start:end]
     assert '"rule_priority": "P1"' in user
 

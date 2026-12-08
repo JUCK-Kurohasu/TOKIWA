@@ -32,6 +32,9 @@ from tokiwa.schemas.events import Event, EventKind
 from tokiwa.triage.attribution import is_llm_verdict
 
 BODY_HEAD_CHARS = 512
+# header_order is the arrival order of the sender's header names (attacker-chosen): at most this many, this long (#58).
+MAX_HEADER_ORDER = 30
+HEADER_NAME_CHARS = 64
 # Request headers worth showing to the model (values are redacted by untrusted_block()).
 HTTP_HEADER_ALLOW = (
     "user-agent",
@@ -309,11 +312,15 @@ def compact_event(event: Event) -> dict[str, Any]:
         d["tags"] = event.tags[:10]
     if event.http is not None:
         h = event.http
+        # Key order is part of the contract (#58): what identifies the request (method / path / query / body) comes
+        # first, the headers and their arrival order last. The evidence list is rendered without sorting keys and
+        # shrunk from the end, so attacker-chosen header names can never push the payload out of a size budget.
         http: dict[str, Any] = {
             "method": h.method,
             "host": h.host,
             "path": h.path,
             "query": h.query,
+            "body_head": h.request_body[:BODY_HEAD_CHARS] if h.request_body else None,
             "status": h.status,
             "duration_ms": h.duration_ms,
             "response_size": h.response_size,
@@ -326,9 +333,8 @@ def compact_event(event: Event) -> dict[str, Any]:
         if headers:
             http["headers"] = headers
         if h.header_order:
-            http["header_order"] = h.header_order[:30]
-        if h.request_body:
-            http["body_head"] = h.request_body[:BODY_HEAD_CHARS]
+            # Names are chosen by the sender: bounded in count and length (same limits as copilot's event_brief).
+            http["header_order"] = [str(n)[:HEADER_NAME_CHARS] for n in h.header_order[:MAX_HEADER_ORDER]]
         d["http"] = {k: v for k, v in http.items() if v not in (None, "", [], {})}
     if event.kind != EventKind.HTTP or event.http is None:
         d.update(event.model_dump(mode="json", exclude_none=True, exclude=_NON_HTTP_EXCLUDE))

@@ -162,6 +162,7 @@ deception:
 | `max_concurrent` | 4 | 同時トリアージ数 |
 | `incident_window_minutes` | 60 | アラートを同じインシデントに束ねる時間幅 |
 | `max_evidence_events` | 25 | LLM に渡す証拠イベントの最大数 |
+| `evidence_block_chars` / `evidence_event_max_chars` | 40000 / 4000 | LLM に渡す証拠イベント全体の文字数予算と 1 件あたりの上限。予算は件数で公平に分け、ヘッダ名などで 1 件が膨らんでも他のイベントの path / query / body が切り捨てられない。収まらないイベントはプロンプトからも、LLM が引用できる証拠 ID からも外れる。ゲートウェイの入力上限が小さいときは自動で縮む |
 | `campaign_min_ips` | 4 | 証拠に同じキャンペーンのアドレスがこの数以上あれば、遮断等を接頭辞 1 件で提案する（自動承認されない） |
 | `sweep_max_per_run` / `sweep_interval_seconds` | 20 / 60 | 判定が付かないまま残ったアラート（再起動・処理中の停止）を重大度の高い順に拾い直す件数と間隔（0 で無効）。滞留数は `/api/v1/system/info` の `triage_backlog` |
 
