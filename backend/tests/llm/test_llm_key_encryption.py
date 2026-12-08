@@ -43,6 +43,13 @@ def _regenerate_secret_key(settings: Settings) -> None:
     security.reset_secret_cache()
 
 
+def _write_secret_key(settings: Settings, text: str) -> None:
+    data_dir = Path(settings.server.data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "secret.key").write_text(text)
+    security.reset_secret_cache()
+
+
 @pytest.fixture(autouse=True)
 def _fresh_unreadable_state() -> None:
     key_crypto.set_unreadable(frozenset())
@@ -310,3 +317,13 @@ async def test_route_reports_unreadable_key(
     t = await client.post("/api/v1/llm/test", headers=admin_headers)
     assert t.status_code == 200
     assert t.json()["ok"] is False and "cannot be read" in (t.json()["error"] or "")
+
+
+@pytest.mark.usefixtures("db")
+async def test_saving_a_key_without_a_usable_secret_key_is_refused_and_stores_nothing(
+    settings: Settings,
+) -> None:
+    _write_secret_key(settings, "")  # empty: secret_key() refuses it
+    with pytest.raises(KeyUnreadableError):
+        await llm_settings.update_config(LLMConfigUpdate(anthropic_api_key=SecretStr(KEY)))
+    assert await get_setting(LLM_CONFIG_KEY) == {}
