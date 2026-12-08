@@ -26,6 +26,7 @@ import { Badge, Button, Card, CardBody, CardHeader, Input, Label, Select, Spinne
 import { formatUsd } from "@/lib/format";
 import { useLocal } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { KeyUnreadableNotice } from "./KeyUnreadableNotice";
 
 export const LLM_CONFIG_KEY = ["llm", "config"];
 
@@ -497,6 +498,7 @@ function ConfigForm({ config }: { config: LLMConfig }) {
                 <div>
                   <div className="text-sm font-medium">{L.credentials}</div>
                   <div className="text-[11px] text-muted">{L.credentialsHint}</div>
+                  <KeyUnreadableNotice providers={config.api_key_unreadable} />
                   {(config.api_key_rebind_required?.length ?? 0) > 0 && (
                     <p role="alert" className="mt-1 text-[11px] font-medium text-sev-medium">
                       {L.rebind.replace("{providers}", (config.api_key_rebind_required ?? []).join(", "))}
