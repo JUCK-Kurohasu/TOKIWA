@@ -22,7 +22,7 @@ import re
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import unquote
 
@@ -40,10 +40,17 @@ from tokiwa.deception import render
 from tokiwa.deception.labyrinth import normalize_base
 from tokiwa.deception.matcher import DeceptionIndex, Trip, match_event
 from tokiwa.deception.tokens import derive_key, derive_keys, flavor_for, generate_token, validate_token
+from tokiwa.deception.upstream import UpstreamCheck, UpstreamEvidence, find_upstream_route
 from tokiwa.pipeline.store import get_events
 from tokiwa.runtime import on_startup
 from tokiwa.schemas.common import Page
-from tokiwa.schemas.deception import DeceptionAssetUpdate, DeceptionPreview
+from tokiwa.schemas.deception import (
+    DeceptionAssetUpdate,
+    DeceptionDiagnostics,
+    DeceptionPreview,
+    SeedSkip,
+    UpstreamCheckStatus,
+)
 from tokiwa.schemas.events import DeceptionInfo, Endpoint, Event, EventKind, HttpInfo
 from tokiwa.schemas.response import DeceptionAsset, DeceptionAssetIn, DeceptionKind, DecoyRoute
 from tokiwa.util import ensure_utc, new_id, utcnow
@@ -93,6 +100,19 @@ class DeceptionError(ValueError):
 
 class DeceptionConflict(DeceptionError):
     status_code = 409
+
+
+class UpstreamRouteConflict(DeceptionConflict):
+    """The upstream already answers the path (audit #226). ``force=True`` creates the decoy anyway."""
+
+    def __init__(self, path: str, evidence: UpstreamEvidence) -> None:
+        self.path = path
+        self.evidence = evidence
+        super().__init__(
+            f"{evidence.describe(path)}. A decoy there is answered by the Gate for every visitor and never "
+            "reaches the upstream, so legitimate requests to this path would get the decoy. "
+            "Send force=true to create it anyway (recorded in the audit log)."
+        )
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -313,7 +333,45 @@ async def _check_conflicts(
 # ---------------------------------------------------------------------------------------------------------
 
 
-async def _create(s: AsyncSession, data: DeceptionAssetIn, settings: Settings) -> DeceptionAsset:
+async def _check_upstream(
+    s: AsyncSession, path: str | None, settings: Settings, *, enabled: bool, force: bool
+) -> UpstreamCheck:
+    """Refuse (409) a served path the upstream already answers, unless ``force``; returns what the check saw.
+
+    Only an enabled asset with a path is served by the Gate, so only those are checked.
+    """
+    if not path or not enabled:
+        return UpstreamCheck(checked=False)
+    check = await find_upstream_route(s, path, settings.deception)
+    if check.evidence is not None and not force:
+        raise UpstreamRouteConflict(path, check.evidence)
+    if check.checked and not check.verified:
+        log.info(
+            "deception: %r could not be checked against the upstream (no gate.http event in the last %d day(s))",
+            path,
+            settings.deception.upstream_check_window_days,
+        )
+    return check
+
+
+def _upstream_audit(check: UpstreamCheck, force: bool) -> dict[str, Any]:
+    out: dict[str, Any] = {"upstream_check": check.state}
+    if force:
+        out["force"] = True
+    ev = check.evidence
+    if ev is not None:  # forced over a route the upstream answers: keep what was seen
+        out["upstream_events"] = {
+            "count": ev.count,
+            "at_least": ev.at_least,
+            "last_seen": ev.last_seen.isoformat(),
+            "last_status": ev.last_status,
+        }
+    return out
+
+
+async def _create(
+    s: AsyncSession, data: DeceptionAssetIn, settings: Settings, *, force: bool = False
+) -> tuple[DeceptionAsset, UpstreamCheck]:
     kind = DeceptionKind(data.kind)
     name = _clean_name(data.name)
     path = _clean_path(kind, data.path, settings)
@@ -322,6 +380,7 @@ async def _create(s: AsyncSession, data: DeceptionAssetIn, settings: Settings) -
     else:
         token = await _unique_token(s, kind, name, data.description)
     await _check_conflicts(s, path=path, token=token, enabled=data.enabled)
+    check = await _check_upstream(s, path, settings, enabled=data.enabled, force=force)
     row = DeceptionAssetRow(
         id=new_id(),
         kind=kind.value,
@@ -337,20 +396,31 @@ async def _create(s: AsyncSession, data: DeceptionAssetIn, settings: Settings) -
     )
     s.add(row)
     await s.flush()
-    return DeceptionAsset.model_validate(row)
+    return DeceptionAsset.model_validate(row), check
 
 
-async def create_asset(data: DeceptionAssetIn, *, actor: str | None = None) -> DeceptionAsset:
-    """Create a deception asset (token generated when omitted). Raises DeceptionError on invalid input."""
+async def create_asset(
+    data: DeceptionAssetIn, *, actor: str | None = None, force: bool = False
+) -> DeceptionAsset:
+    """Create a deception asset (token generated when omitted). Raises DeceptionError on invalid input.
+
+    ``force`` overrides the upstream-route check (409, audit #226); automated callers (the ``deploy_canary``
+    executor) never pass it.
+    """
     settings = get_settings()
     async with session_scope() as s:
-        asset = await _create(s, data, settings)
+        asset, check = await _create(s, data, settings, force=force)
         if actor:
             await record_audit(
                 actor,
                 "deception.asset.create",
                 asset.id,
-                {"kind": str(asset.kind), "name": asset.name, "path": asset.path},
+                {
+                    "kind": str(asset.kind),
+                    "name": asset.name,
+                    "path": asset.path,
+                    **_upstream_audit(check, force),
+                },
                 session=s,
             )
     invalidate()
@@ -375,11 +445,16 @@ async def get_asset(asset_id: str) -> DeceptionAsset | None:
 
 
 async def update_asset(
-    asset_id: str, patch: DeceptionAssetUpdate, *, actor: str | None = None
+    asset_id: str, patch: DeceptionAssetUpdate, *, actor: str | None = None, force: bool = False
 ) -> DeceptionAsset | None:
-    """Partial update. ``token: null`` rotates the token (new value generated); ``kind`` is immutable."""
+    """Partial update. ``token: null`` rotates the token (new value generated); ``kind`` is immutable.
+
+    Moving an asset to another path, or enabling one, runs the upstream-route check of :func:`create_asset`
+    (``force`` here or ``patch.force`` overrides it; disabling and every other change never checks).
+    """
     settings = get_settings()
-    fields = patch.model_dump(exclude_unset=True)
+    force = force or patch.force
+    fields = patch.model_dump(exclude_unset=True, exclude={"force"})
     async with session_scope() as s:
         row = await s.get(DeceptionAssetRow, asset_id)
         if row is None:
@@ -401,6 +476,12 @@ async def update_asset(
         await _check_conflicts(
             s, path=path, token=token if token_changed else None, enabled=enabled, exclude_id=row.id
         )
+        starts_serving = enabled and (not row.enabled or path != row.path)
+        check = (
+            await _check_upstream(s, path, settings, enabled=enabled, force=force)
+            if starts_serving
+            else UpstreamCheck(checked=False)
+        )
         row.name = name
         row.path = path
         row.enabled = enabled
@@ -415,7 +496,10 @@ async def update_asset(
             changed = sorted(k for k in fields if k != "token") + (
                 ["token(rotated)"] if token_changed else []
             )
-            await record_audit(actor, "deception.asset.update", asset.id, {"changed": changed}, session=s)
+            details: dict[str, Any] = {"changed": changed}
+            if starts_serving:
+                details.update(_upstream_audit(check, force))
+            await record_audit(actor, "deception.asset.update", asset.id, details, session=s)
     invalidate()
     return asset
 
@@ -455,13 +539,27 @@ async def preview_asset(asset_id: str, path: str | None = None) -> DeceptionPrev
 # ---------------------------------------------------------------------------------------------------------
 
 
+# What the last seed_defaults() run left out / could not verify (process memory; recomputed at every start).
+_seed_skipped: list[SeedSkip] = []
+_seed_unverified: list[str] = []
+
+
 async def seed_defaults() -> list[DeceptionAsset]:
     """Create configured default assets that do not exist yet (idempotent, keyed by kind + path).
 
     Existing assets are never modified, so an operator's "disabled" choice survives restarts.
+
+    An enabled default is checked like an API-created decoy (audit #226): when the Gate has reported the upstream
+    answering that path with 2xx/3xx, the default is **not created** (it would shadow a real route for every
+    visitor): a warning is logged, an audit record is written and it is listed by ``GET /deception/diagnostics``.
+    It is tried again at the next start, so it appears once the route has been quiet for the check window. With no
+    gate.http event in the window nothing can be verified: the default is created as before (listed as
+    ``seed_unverified``).
     """
     settings = get_settings()
     d = settings.deception
+    _seed_skipped.clear()
+    _seed_unverified.clear()
     if not d.enabled:
         return []
     created: list[DeceptionAsset] = []
@@ -471,12 +569,35 @@ async def seed_defaults() -> list[DeceptionAsset]:
 
         async def _try(data: DeceptionAssetIn) -> None:
             try:
-                asset = await _create(s, data, settings)
+                asset, check = await _create(s, data, settings)
+            except UpstreamRouteConflict as exc:
+                ev = exc.evidence
+                log.warning(
+                    "deception: default asset %r NOT created: %s. Fix the path in deception.decoy_paths, or "
+                    "create it by hand with force=true if it should shadow that route",
+                    data.name,
+                    ev.describe(exc.path),
+                )
+                _seed_skipped.append(
+                    SeedSkip(
+                        name=data.name,
+                        kind=DeceptionKind(data.kind),
+                        path=exc.path,
+                        reason="upstream_route",
+                        upstream_events=ev.count,
+                        at_least=ev.at_least,
+                        last_seen=ensure_utc(ev.last_seen),
+                        last_status=ev.last_status,
+                    )
+                )
+                return
             except DeceptionError as exc:
                 log.warning("deception: default asset %r skipped: %s", data.name, exc)
                 return
             created.append(asset)
             have.add((str(asset.kind), asset.path))
+            if check.checked and not check.verified and asset.path:
+                _seed_unverified.append(asset.path)
 
         for raw in d.decoy_paths:
             p = raw.strip()
@@ -511,13 +632,42 @@ async def seed_defaults() -> list[DeceptionAsset]:
                     description="Seeded because deception.labyrinth_enabled is true. 迷路（自動生成ページ網）。",
                 )
             )
-        if created:
-            await record_audit(
-                "system", "deception.seed", None, {"created": [a.name for a in created]}, session=s
-            )
+        if created or _seed_skipped:
+            details: dict[str, Any] = {"created": [a.name for a in created]}
+            if _seed_skipped:
+                details["skipped_upstream_route"] = [x.path for x in _seed_skipped]
+            if _seed_unverified:
+                details["unverified"] = list(_seed_unverified)
+            await record_audit("system", "deception.seed", None, details, session=s)
+    if _seed_unverified:
+        log.info(
+            "deception: default decoy path(s) %s were created without a check against the upstream: the Gate has "
+            "not reported any traffic in the last %d day(s) (deception.upstream_check_window_days)",
+            ", ".join(_seed_unverified),
+            d.upstream_check_window_days,
+        )
     if created:
         invalidate()
     return created
+
+
+async def diagnostics() -> DeceptionDiagnostics:
+    """GET /deception/diagnostics: the upstream check's settings, whether it has data, and what seeding left out."""
+    from tokiwa.deception.upstream import has_gate_events
+
+    d = get_settings().deception
+    async with session_scope() as s:
+        seen = await has_gate_events(s, timedelta(days=d.upstream_check_window_days)) if d.enabled else False
+    return DeceptionDiagnostics(
+        upstream_check=UpstreamCheckStatus(
+            enabled=d.upstream_check_enabled,
+            window_days=d.upstream_check_window_days,
+            max_events=d.upstream_check_max_events,
+            gate_events_in_window=seen,
+        ),
+        seed_skipped=list(_seed_skipped),
+        seed_unverified=list(_seed_unverified),
+    )
 
 
 # ---------------------------------------------------------------------------------------------------------

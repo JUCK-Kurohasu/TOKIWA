@@ -96,7 +96,16 @@ class DeployCanaryExecutor(Executor):
             path=req.target,
             description=f"deployed by response action {req.action_id}",
         )
-        asset = await create(asset_in)
+        try:
+            asset = await create(
+                asset_in
+            )  # never force=True: the upstream-route check (409, #226) must stand
+        except (
+            ValueError
+        ) as exc:  # DeceptionError (422 / 409): say why on the action instead of "executor error"
+            if getattr(exc, "status_code", None) is None:
+                raise
+            raise ExecutorError(f"deploy_canary refused: {exc}") from None
         asset_id = asset.get("id") if isinstance(asset, Mapping) else getattr(asset, "id", None)
         if not asset_id:
             raise ExecutorError("deception service returned no asset id")

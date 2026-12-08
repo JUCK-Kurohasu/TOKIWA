@@ -5,7 +5,11 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from pydantic import BaseModel, Field
+
+from tokiwa.schemas.response import DeceptionAssetIn, DeceptionKind
 
 
 class DeceptionAssetUpdate(BaseModel):
@@ -17,6 +21,51 @@ class DeceptionAssetUpdate(BaseModel):
     content_template: str | None = None
     description: str | None = None
     enabled: bool | None = None
+    # Audit #226: moving the asset to another path, or enabling it, is refused (409) while the upstream answers that
+    # path with 2xx/3xx (seen by the Gate). true = do it anyway (recorded in the audit log). Never stored.
+    force: bool = False
+
+
+class DeceptionAssetCreate(DeceptionAssetIn):
+    """POST /deception/assets: the asset plus ``force`` (audit #226).
+
+    ``force: true`` creates a decoy on a path the upstream already answers with 2xx/3xx (the 409 says what was seen);
+    it is recorded in the audit log and is not part of the stored asset. Kept out of :class:`DeceptionAssetIn`
+    because ``DeceptionAsset`` (the response) inherits from it.
+    """
+
+    force: bool = False
+
+
+class SeedSkip(BaseModel):
+    """A default decoy that was not created at startup because the upstream already serves its path."""
+
+    name: str
+    kind: DeceptionKind
+    path: str
+    reason: str = "upstream_route"
+    upstream_events: int
+    at_least: bool = False
+    last_seen: datetime
+    last_status: int
+
+
+class UpstreamCheckStatus(BaseModel):
+    enabled: bool
+    window_days: int
+    max_events: int
+    # False: the Gate has reported no gate.http event in the window, so the check has nothing to compare with
+    # (a new environment): a decoy created now is created unverified.
+    gate_events_in_window: bool
+
+
+class DeceptionDiagnostics(BaseModel):
+    """GET /deception/diagnostics (audit #226)."""
+
+    upstream_check: UpstreamCheckStatus
+    seed_skipped: list[SeedSkip] = Field(default_factory=list)
+    # Default decoy paths created at the last start without a check (no gate.http events yet).
+    seed_unverified: list[str] = Field(default_factory=list)
 
 
 class DeceptionPreview(BaseModel):
