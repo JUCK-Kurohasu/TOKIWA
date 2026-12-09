@@ -216,7 +216,7 @@ Takes the signals of the AI verdict that read the UA and headers (`ai_declared_c
 `scanner_client`, `browser_consistent`, `multi_tool_source`), sets each one (and all of them) to 0 in turn, and replays the same data.
 Measurement of 2026-12-08 (the `ci` dataset with seed 7, n=253 sessions, 190 of them AI, **1 seed**, mock LLM):
 
-- Whichever signal is removed (even all of them), the set of sessions judged AI does not change (holdout 118/180, benign side 4/63).
+- Whichever signal is removed (even all of them), the set of sessions judged AI does not change (holdout 118/180, non-AI sessions (benign, human attackers, scanners, etc.) judged AI 4/63).
   Under these conditions, what crosses the AI verdict threshold is the behavioral cues, and the UA and headers are redundant.
 - The AUC over attack sessions only rises from 0.739 to 0.756 (+0.018) when `automation_client` is removed, and to 0.756 when all are removed.
   This can be read as the signal pushing up the rank of non-AI attackers (scanners, humans) (a difference on 1 seed and 203 attack sessions; the interval is not computed; the reason is not yet confirmed).

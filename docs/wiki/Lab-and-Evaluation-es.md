@@ -217,7 +217,7 @@ Toma las señales del veredicto de IA que leen el UA y las cabeceras (`ai_declar
 `scanner_client`, `browser_consistent`, `multi_tool_source`), pone cada una (y todas) a 0 por turno y vuelve a reproducir los mismos datos.
 Medición del 2026-12-08 (el dataset `ci` con la semilla 7, n=253 sesiones, 190 de ellas de IA, **1 semilla**, LLM simulado):
 
-- Se quite la señal que se quite (incluso todas), el conjunto de sesiones juzgadas como IA no cambia (reservados 118/180, lado benigno 4/63).
+- Se quite la señal que se quite (incluso todas), el conjunto de sesiones juzgadas como IA no cambia (reservados 118/180, sesiones no IA (benignas, atacantes humanos, escáneres, etc.) juzgadas como IA 4/63).
   En estas condiciones, lo que supera el umbral del veredicto de IA son las pistas de comportamiento, y el UA y las cabeceras son redundantes.
 - El AUC solo de las sesiones de ataque sube de 0,739 a 0,756 (+0,018) al quitar `automation_client`, y a 0,756 al quitarlas todas.
   Puede leerse como que esa señal sube el puesto de los atacantes no IA (escáneres, humanos) (una diferencia con 1 semilla y 203 sesiones de ataque; no se ha calculado el intervalo; el motivo aún no está confirmado).
