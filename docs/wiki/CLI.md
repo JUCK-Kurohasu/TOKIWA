@@ -141,6 +141,10 @@ LLM の記録は IP / セッション ID を語の境界つきで照合します
 
 保持期間による自動削除（[設定リファレンス](Configuration) の `retention.*`）の確認・手動実行用です。`tokiwa retention run --dry-run` は何件消えるかを表示するだけで何も変更しません（`--pressure` で容量逼迫時の短い保持での結果も確認できます）。`--dry-run` なしは起動後の待ち時間なしで今すぐ削除します（開いているインシデント・提案中や有効な対処・トリップの証拠・監査ログは削除しません。監査ログに actor `retention` で残ります）。`tokiwa retention status` は空き容量と最後の実行結果、`tokiwa retention vacuum --yes` は SQLite の領域を OS に返します（DB と同じ大きさの空きが必要で、実行中は書き込みをロックします。確認のみなら `--yes` なし）。定期ジョブの最初の削除はアップデート直後のために遅らせてあります。
 
+## tokiwa gate derive-key
+
+`tokiwa gate derive-key` は `deception.gate_derive_key` 用の新しいランダム鍵（64 桁の 16 進）を表示します。`--fingerprint` を付けると、そのプロセスに設定済みの鍵の指紋（鍵の HMAC の先頭 8 桁。鍵そのものは出さない）を表示するので、サーバーと各 Gate で見比べられます（食い違うと Gate はデコイを配りません。[デセプション](Deception)）。
+
 ## tokiwa gate run
 
 ```bash
@@ -201,7 +205,8 @@ tokiwa sim profiles
 tokiwa sim run      [--profile mixed] [--target http://localhost:8080] [--sessions N] [--seed 1] \
                     [--time-scale 1.0] [--spread 60] [--max-requests 2000] [--max-rps 50] \
                     [--spoof-xff] [--record FILE.jsonl] [--loop] [--i-own-this-target]
-tokiwa sim generate --out FILE.jsonl [--profile mixed] [--sessions N] [--seed 1] [--start ISO8601] [--spread 1800] [--no-canary]
+tokiwa sim generate --out FILE.jsonl [--profile mixed] [--sessions N] [--seed 1] [--start ISO8601] [--spread 1800] [--no-canary] \
+                    [--benign-ratio 0.9]
 tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--profile mixed] [--batch-size 200]
 ```
 
@@ -215,6 +220,8 @@ tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--prof
 `--profile` は `ai_agent`、`ai_agent,scanner`、`ai_agent=2,benign_browser=5`、`mixed`、`ci`（CI の評価用データセット。
 AI のホールドアウト各 30 セッション）のように指定します。
 `--time-scale` を 1 未満にすると速く終わりますが、リクエストのリズムが変わり、AI 判定の特徴量にも影響します。
+`--benign-ratio r`（`generate`）は、攻撃セッションはそのまま、良性セッションを足して全体の割合を `r`（0〜1 の間）にします
+（`0.99` で良性 99%。攻撃 10 セッションなら良性 990）。足した良性は `100.64.0.0/10` の別々のアドレスから来ます。
 
 ## tokiwa eval
 
@@ -227,12 +234,19 @@ tokiwa eval import-artex <source> --out FILE.jsonl [--host HOST] [--session LABE
 tokiwa eval info FILE.jsonl
 tokiwa eval sweep --param KNOB [--value V ...] | --all  [--set KNOB=V ...] [--sessions 30] [--seed 7] [--out DIR]
 tokiwa eval check-tolerances RUN_DIR [--print-measured]
+tokiwa eval multiseed [--profile ci] [--seeds 7,8,9|7-11] [--benign-ratio R] [--jobs N] [--out DIR]
+tokiwa eval sweep-ratio [--ratio R ...] [--attack-mix name=count,...] [--seed 7] [--out DIR]
+tokiwa eval ablate --dataset FILE.jsonl [--variant NAME ...] [--list] [--jobs N] [--out DIR]
 ```
 
 | オプション | 説明 |
 |---|---|
 | `--llm` | `mock`（無料・オフライン、既定）または `live`（設定済みのプロバイダ。**費用が発生**） |
 | `--budget-usd` | `--llm live` のときに **必須**。この実行の費用の上限 |
+| `--max-sessions` | 再生するセッション数の上限（プロファイルで層別に間引く。0 = 無制限）。既定は mock で無制限、`--llm live` で 60 |
+| `multiseed` | 同じミックスを複数 seed で回し、主要指標の平均 ± SD（標本 SD）・プールした x / n と 95% 区間を `seeds.md` に出す（シード数つき） |
+| `sweep-ratio` | 攻撃セッションを固定して良性の割合を 0.5 / 0.9 / 0.95 … と増やし、適合率・再現率を出す（`ratio-sweep.md`） |
+| `ablate` | UA・ヘッダ由来の特徴を 1 つずつ外して再生し、AI 判定への寄与を出す（`ablation.md`）。`--list` で変種の一覧 |
 | `--out` | 出力先（既定 `eval/runs/<UTC 時刻>`） |
 | `--compare` / `--fail-on-regression` | 前回との比較 / 悪化していたら終了コード 1。2 つの実行の条件（データセットの sha256・LLM プロバイダ・有効な検知器・読み込んだ Sigma ルール数・しきい値・バッチ設定）が違うときは「比較不能」として終了コード 3 |
 | `--allow-mismatch` | 条件が違っても比較して悪化の判定を出す（差分は警告として表示） |

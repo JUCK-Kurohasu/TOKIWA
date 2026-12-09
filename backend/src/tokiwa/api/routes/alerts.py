@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import ColumnElement, func, or_, select
 
+from tokiwa.access_log import record_access
 from tokiwa.api.deps import AnalystUser, CurrentUser, DbSession
 from tokiwa.api.visibility import project_events
 from tokiwa.audit import record_audit
@@ -51,7 +52,7 @@ def like_pattern(q: str) -> str:
 @router.get("", response_model=Page[Alert])
 async def list_alerts(
     session: DbSession,
-    _: CurrentUser,
+    user: CurrentUser,
     status_: str | None = Query(None, alias="status", description="comma-separated AlertStatus values"),
     severity: str | None = Query(None, description="comma-separated Severity values"),
     category: str | None = Query(None, description="comma-separated AlertCategory values"),
@@ -99,6 +100,11 @@ async def list_alerts(
         .scalars()
         .all()
     )
+    filters = {
+        "status": status_, "severity": severity, "category": category, "source_ip": source_ip, "q": q,
+        "min_ai_score": min_ai_score, "incident_id": incident_id, "offset": offset or None,
+    }  # fmt: skip
+    await record_access(session, user, "alerts.list", filters=filters, count=len(rows))  # audit #235
     return Page[Alert](
         items=[Alert.model_validate(r) for r in rows], total=int(total), limit=limit, offset=offset
     )
@@ -117,6 +123,7 @@ async def get_alert(alert_id: str, session: DbSession, user: CurrentUser) -> Ale
     detail = AlertDetail.model_validate(row)
     evidence = await get_events(session, list(row.evidence_event_ids or [])[-_MAX_EVIDENCE:])
     detail.evidence = project_events(evidence, user)  # viewers: masked bodies (audit #157)
+    await record_access(session, user, "alerts.get", target=alert_id, count=1 + len(evidence))  # audit #235
     return detail
 
 

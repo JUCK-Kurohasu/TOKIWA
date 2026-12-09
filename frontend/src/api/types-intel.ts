@@ -92,6 +92,8 @@ export interface LLMConfig {
   unpriced_models?: string[];
   /** Providers whose endpoint was changed from the UI without a key entered for it: the key must be entered again. */
   api_key_rebind_required?: string[];
+  /** Providers whose stored API key cannot be decrypted with the current secret.key (#228): enter the key again. */
+  api_key_unreadable?: string[];
 }
 
 /**
@@ -205,11 +207,22 @@ export interface CopilotMessage {
 export interface CopilotConversationDetail {
   conversation: CopilotConversation;
   messages: CopilotMessage[];
+  /** URLs seen in this conversation's tool results / context snapshot: never clickable (issue #237). */
+  untrusted_urls?: string[];
+  /** The list was cut at the server's cap: block every external link. */
+  untrusted_urls_truncated?: boolean;
 }
 
 /** SSE payloads from POST /copilot/conversations/{id}/messages */
 export type CopilotStreamEvent =
-  | { type: "text"; text?: string; content?: string; delta?: string }
+  | {
+      type: "text";
+      text?: string;
+      content?: string;
+      delta?: string;
+      untrusted_urls?: string[];
+      untrusted_urls_truncated?: boolean;
+    }
   | { type: "tool_call"; id?: string; name?: string; input?: unknown }
   | {
       type: "tool_result";
@@ -219,7 +232,12 @@ export type CopilotStreamEvent =
       content?: unknown;
       is_error?: boolean;
     }
-  | { type: "done"; message_id?: string }
+  | {
+      type: "done";
+      message_id?: string;
+      untrusted_urls?: string[];
+      untrusted_urls_truncated?: boolean;
+    }
   | { type: "error"; error?: string; message?: string; detail?: string };
 
 // ---------- helpers ----------

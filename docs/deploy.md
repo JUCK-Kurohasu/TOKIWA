@@ -160,7 +160,8 @@ docker run --rm --network <lab-net> -e TOKIWA_HEALTHCHECK_URL=none tokiwa:local 
     `.env` を変えたら実行する。イメージがあれば `docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/.env:/tmp/.env:ro" tokiwa:local config check-env /tmp/.env`
     （`--user` は権限 600 の `.env` を読むため）。
   - **Gate** に渡るのは `gate.environment` に列挙した変数（`TOKIWA_GATE__*`、`TOKIWA_LLM__REDACTION__*`、
-    `TOKIWA_DECEPTION__CANARY_HEADER`、`TOKIWA_ENV`、`TOKIWA_LOG_LEVEL`）のうち `.env` で設定したものだけ。
+    `TOKIWA_DECEPTION__CANARY_HEADER`、`TOKIWA_DECEPTION__GATE_DERIVE_KEY(_FILE)`（#233、サーバーと同じ値を入れる）、`TOKIWA_ENV`、
+    `TOKIWA_LOG_LEVEL`）のうち `.env` で設定したものだけ。
 
 ### 秘密をファイルで渡す（任意。監査 #108 / #110）
 
@@ -270,6 +271,11 @@ uv run tokiwa backup verify ~/tokiwa-backups/tokiwa-backup-20261207T010203Z
   同じボリューム（`/data`）に置いたままではボリュームごと失うと戻せないので、必ずホスト外へ移す。CLI は秘密の中身を表示・記録しない。
 - マニフェストの SHA-256 は **事故（途中で切れたコピー・ビット化け）** の検出用で、改ざんの検出ではない（ディレクトリを書き換えられる人は
   マニフェストも書き換えられる）。改ざんが心配なら暗号化の際に署名もつける。
+- **画面から入れた LLM の API キーは DB に暗号化されている（#228）ので、復号に必要な `secret.key` も上のバックアップに入る。** 戻すときは
+  `tokiwa.db` と `secret.key` を **同じ組** で戻すこと。`secret.key` だけ違う（無い・再生成された）と保存済みの LLM キーを読めず、LLM 設定画面に
+  「入れ直してください」と出る（mock には切り替わらない。キーを入れ直せば直る）。`server.secret_key` を環境変数で渡している運用では
+  `secret.key` ファイルは作られずバックアップにも入らないので、その値を別途（秘密として）保管する。バックアップは暗号化されるのではなく、
+  DB と `secret.key` が同じ場所にあるので、**この暗号化は DB だけが漏れた場合の備え**である（上の注意のとおりバックアップ自体を暗号化すること）。
 - `tokiwa backup verify DIR` はマニフェストのハッシュ・`integrity_check`・ユーザー数を確かめるだけで何も変えない。
 - **リストア（`tokiwa backup restore DIR`）は必ずサーバーを止めてから**。稼働中に戻すと DB が壊れる。
 
@@ -555,7 +561,7 @@ TOKIWA は古いデータを**既定で自動的に削除**します（監査 #8
 | `incidents_days` | 180 | クローズ済みインシデント（最終更新から） |
 | `audit_days` | 0 | **監査ログ。既定で消さない**。設定した場合だけ削除（容量逼迫時の短縮の対象には**ならない**） |
 | `deception_trips_days` | 0 | デセプションのトリップ履歴 |
-| `access_log_days` | 0 | 閲覧ログ |
+| `access_log_days` | 0 | 閲覧ログ（`access_log`。監査記録なので既定で消さない。保護対象の集合には依存せず、設定したときだけ古い行から削除） |
 | `interval_minutes` | 60 | パージの実行間隔 |
 | `initial_delay_minutes` | 60 | **プロセス起動後、最初のパージまでの待ち時間**（13.4） |
 | `batch_size` / `pause_ms` / `max_run_seconds` | 1000 / 50 / 600 | 1 トランザクションの行数、バッチ間の待ち、1 回の実行の上限時間（超えた分は次回） |

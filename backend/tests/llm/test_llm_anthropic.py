@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Literal
 
 import anthropic
@@ -336,7 +337,7 @@ async def test_web_search_pause_turn_citations_and_two_phase(settings: Settings,
     assert "tools" not in third
     assert third["output_config"]["format"]["type"] == "json_schema"
     user_text = third["messages"][0]["content"]
-    assert '<untrusted_data name="web_research">' in user_text
+    assert re.search(r'<untrusted_data_[0-9a-f]{8} name="web_research">', user_text)
     assert "CVE-2026-0001 is exploited." in user_text
 
     assert resp.parsed == {"verdict": "malicious", "confidence": 0.9, "reasons": ["sqli payload"]}

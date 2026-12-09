@@ -33,6 +33,14 @@ export TOKIWA_INTEL__GITHUB_TOKEN=...      # Optional
 
 1. **Register assets**: On the **Assets** page, register the hosts, services, web apps, and LLM apps you need to protect, and the software running on them
    (vendor, product name, version, CPE, OSV ecosystem).
+   Enter the **upstream (vendor-distributed) version** (for example `2.4.49`). Package notations such as `2.4.49-1` (a Debian / RPM revision),
+   `1.18.0-6ubuntu14.4`, `1:2.3-1`, `1.2.3+build5`, and `5.3.17.RELEASE` / `5.4.0.Final` (Maven) also work: matching judges ranges against the upstream version
+   (`2.4.49`, `1.18.0`, `5.3.17`, etc.) and shows the result as a preview under the input field.
+   Pre-releases such as `1.0.0-rc1` or `2.0-beta` are compared as they are. In ecosystems such as npm, Go, and PyPI, `-1` has a different meaning, so it is not split off.
+   Because distributors sometimes pull in fixes without changing the upstream version number (backports), results matched this way carry the note
+   "the distribution may have backported the fix" (for Maven's `.RELEASE` and the like, only a note is added, and it does not mention backports).
+   When only the upstream part matches a CPE that names a single version (for example httpd 2.4.49 for CVE-2021-41773), it is kept with confidence 0.35 (`CONF_INCONCLUSIVE`)
+   and not discarded. This confidence is not used for the KEV / EPSS exposure decision (confidence 0.5 or higher).
 2. **Wait for a sync (or run one manually)**: You can start a sync from **Intelligence → Sources**. You can also run it from the CLI.
 
    ```bash

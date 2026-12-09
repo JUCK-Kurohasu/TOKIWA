@@ -30,21 +30,31 @@ TOKIWA は **攻撃者が書いたデータ** を LLM に読ませる製品で�
    生の文字列連結・f-string でプロンプトに埋め込まない。
    - JSON 化（`sort_keys=True`）し、`<` `>` を `\u003c` `\u003e` にエスケープするため、データ内から
      `</untrusted_data>` で封筒を閉じられない（`tests/test_skeleton.py::test_untrusted_block_cannot_be_closed`）。
+   - 封筒のタグ名は `untrusted_data_<ノンス>`（`secrets.token_hex(4)`、`untrusted_block()` の呼び出しごとに新しい。#227）。
+     閉じタグは同じノンスのものだけ。`cap_prompt()` も切断した封筒の閉じ直し・開き直しに **その封筒のノンス** を使う。
+     ノンスは **システムプロンプトに入れない**（プロンプトキャッシュを壊さないため）。`UNTRUSTED_DATA_POLICY` は
+     「タグ名が `untrusted_data_` で始まり、ブロックごとに違う接尾辞が付く封筒」と一般的に説明するだけ。
+     ノンスなしの旧形式の封筒（永続化済みの copilot のツール結果）も `cap_prompt()` は認識する。
    - 見えない・並べ替える文字（制御文字 Cc / 書式文字 Cf＝双方向制御・ゼロ幅・BOM・タグ文字、孤立サロゲート、私用領域、
      U+2028/2029、ハングルのフィラー、異体字セレクタ）も `\uXXXX` にエスケープする（JSON として可逆。#96）。
-   - NFKC 正規化・不可視文字の除去後に `untrusted_data`（区切りは `_` `-` 空白、大文字小文字を問わない）を含む文字列は、
-     その語を `[TOKIWA:envelope-tag-lookalike]` に置き換える（全角の `＜/ｕｎｔｒｕｓｔｅｄ＿ｄａｔａ＞` 等。キーも対象。#96）。
+   - NFKC 正規化・不可視文字の除去後に `untrusted_data`（区切りは `_` `-` 空白、大文字小文字を問わない。後ろに英数字・`_`・`-` が
+     最大 64 文字続く接尾辞 = 推測した・部分的なノンスも含めて）を含む文字列は、その語を `[TOKIWA:envelope-tag-lookalike]` に置き換える（全角の `＜/ｕｎｔｒｕｓｔｅｄ＿ｄａｔａ＞` 等。キーも対象。#96）。
    - `max_chars` は **エスケープ後** の長さ。超えたら長い文字列を段階的に切り詰め（JSON は有効なまま）、それでも超えるときだけ
      `\uXXXX` を分断しない位置で切る（#96。以前はエスケープ前に測っていたため `<` の多いデータで最大 6 倍に膨らんだ）。
    - 既定で `redact_obj()`（§3）を通す。
    - プロンプト全体がゲートウェイの入力上限（`max_input_tokens_per_call` × 3 文字）を超えたときは `cap_prompt()` が
      先頭と末尾（最大 8,000 文字）を残し、切れ目の前後で封筒を閉じ直す / 開き直す（`name="truncated"`）。データが封筒の外に
      出ることはなく、閉じタグと末尾の指示は必ず残る。ただし本来はプロンプトを組み立てる側が `LLMGateway.max_input_chars()` に
-     合わせてブロックごとの予算を配分し、この切断を起こさないこと（triage は `build_user_prompt(..., max_chars=)`）。
+     合わせてブロックごとの予算を配分し、この切断を起こさないこと（triage は `build_prompt(..., max_chars=)`）。
+   - triage の証拠イベントは 1 つの JSON を末尾で切るのではなく **イベントごとに予算を割り当てる**（#58。
+     `tokiwa.triage.fit`）。全体予算 `triage.evidence_block_chars` を件数で公平に分け（余った分は他のイベントへ）、
+     1 件あたり `triage.evidence_event_max_chars` まで。収まらないイベントは、送信者が決められる部分（ヘッダ名・
+     ヘッダ値）から順に縮め、path / query / body 先頭は最後まで残す（キー順は path / query / body → headers →
+     header_order に固定。`header_order` は 1 名 64 文字・30 件まで）。それでも入らないイベントは **プロンプトにも
+     `evidence_ids`（引用可能 ID）にも入れない**。モデルが引用できるのは実際に見せた ID だけ。
    - 指示はデータの前と **後** の両方に置く（最後にモデルが読むのが攻撃者の文字列にならないように）。triage の再試行の注意書きは
      末尾の指示に含める（切断で消えない）。
-   - 未対応: 封筒名のランダムなノンス化（`untrusted_data_7f3a` 等）。ホモグリフ（キリル文字の `е` など NFKC で ASCII にならない字形）は
-     置換の対象外。
+   - 未対応: ホモグリフ（キリル文字の `е` など NFKC で ASCII にならない字形）は置換の対象外。
 2. システムプロンプトに `UNTRUSTED_DATA_POLICY` を必ず含める（封筒内の指示に従わない・
    インジェクションの試み自体を証拠として報告する・秘匿マーカーを復元しない・存在する evidence id のみ参照）。
 3. システムプロンプトは **静的**（プロンプト ID + 版ごとに固定）。可変データ（テレメトリ・時刻・ID）は user 側のみ。
@@ -151,8 +161,22 @@ OpenAI 互換（ローカル LLM）は Web 検索不可 → エラーとして�
 
 ## 8. 秘密情報・API キー（T5, T8）
 - 推奨は環境変数（`ANTHROPIC_API_KEY` / `TOKIWA_LLM__OPENAI_API_KEY`）。
-- UI から設定したキーは `settings_kv["llm.config"]` に **平文** で保存される（タスク仕様で暗号化不要と判断）。
-  DB ファイル / バックアップのアクセス制御で守ること。DB を共有しない運用では env を使う。
+- **UI から設定したキーは DB に暗号化して保存する（#228）**: `settings_kv["llm.config"]` の `anthropic_api_key` /
+  `openai_api_key` は `enc:v1:<base64>`（`llm/key_crypto.py`。AES-256-GCM、鍵は `secret.key`（または `server.secret_key`）から
+  HKDF-SHA256 で導出し、用途ラベル `tokiwa/llm.config/api-key/v1` を付ける。AAD にフィールド名を入れるので、片方のキーの暗号文を
+  もう片方に移しても開かない）。**守れるもの**は「DB だけのコピー（DB ダンプ・SQL 経由の読み出し）」で、**守れないもの**は
+  「DB と `secret.key` の両方」（`tokiwa backup` のバックアップは両方を含む）と稼働中のプロセスのメモリ。
+  - 旧版で平文のまま保存された行はそのまま読め、起動時（または次の設定変更時）に暗号化して書き戻す（手順は不要）。
+    `tokiwa config show --db` は読み取り専用なので書き戻さない。
+  - **`secret.key` が変わった**（削除して再生成された・JWT 鍵をローテーションした・`secret.key` 無しでリストアした・
+    `server.secret_key` を変えた）ときは復号できない。クラッシュも mock への黙った切り替えもしない: そのキーは「使えない」扱いで
+    `GET /llm/config` の `api_key_unreadable` に載り、UI に「入れ直してください」と出て、起動時とキーを読み込むたびにログに
+    WARNING（フィールド名だけ）、そのプロバイダの LLM 呼び出しは `the stored LLM API key (...) cannot be read ... Enter the API key
+    again` というエラーで失敗する（`provider: auto` は鍵を持つプロバイダに固定される。環境変数のキーで黙って代用もしない）。
+    暗号文は行に残る（元の `secret.key` を戻せば再び開く）。他の設定の変更は暗号文を壊さない。キーを入れ直せば直る。
+  - **JWT 鍵（`secret.key`）をローテーションすると、保存済みの LLM キーも読めなくなる**（再入力が必要）。環境変数で渡したキーは影響を受けない。
+  - 暗号化できる `secret.key` が無いとき `PUT /llm/config` は 409（キーを保存しない）。
+  - 推奨は引き続き環境変数（またはシークレットファイル）。DB を共有しない運用では env を使う。
 - **API レスポンスで決して返さない**: `GET/PUT /llm/config` は `anthropic_api_key_set` / `openai_api_key_set`
   の真偽のみ。base URL は `user:pass@` をマスクして返す。テスト: `tests/llm/test_llm_settings_routes.py`。
 - 監査ログ（`audit_log`, action=`llm.config.update`）にはキーの値を書かず `"set"` / `"cleared"` のみ。
@@ -167,8 +191,19 @@ OpenAI 互換（ローカル LLM）は Web 検索不可 → エラーとして�
   **その URL 用に入力されたキーだけ** を使う（静的キー・`ANTHROPIC_API_KEY` は空キーで上書きして使わせない。SDK にも
   `api_key` を明示して渡すので環境変数の資格情報チェーンは働かない）。束縛は overlay の `_key_bound_to` に保存。
   束縛情報の無い旧形式の行（実行時 URL + キー）は fail-closed でキーを無視する。
-  未対応: ホスト名が DNS でリンクローカル等に解決される場合（`TODO(verify)`）、`llm.config.update` を通知の高優先イベントにすること（notify レーン）、
-  キーの暗号化保存（#102 系）。
+- **名前解決後のアドレスの検査（#228）**: 実行時 URL のホスト名は、保存時（`update_config`。`asyncio.to_thread` で名前解決）と、ゲートウェイが
+  その接続先を使う直前（60 秒キャッシュ。env / YAML 由来の URL は対象外）に解決し、返った **どれか 1 つでも** リンクローカル・メタデータ・
+  0.0.0.0/8・マルチキャスト・ブロードキャスト（数値表記と同じ判定 `_forbidden_ip`）、または（`localhost` 系以外の名前なら）ループバックなら拒否する
+  （保存は 422、呼び出しは `error` で何も送らない。応答にアドレスは載せない）。保存時に解決できない名前も 422（綴りの誤りの検出）、
+  呼び出し時は DNS 障害を拒否と区別するため通す。**RFC 1918 / ULA は許可**（数値の `https://10.0.0.5` が許可されているのと同じ扱い。社内の
+  LAN 推論サーバー向け）。締めるなら `llm/endpoints.py::forbidden_resolved_reason`。
+  **残るリスク（`TODO(verify)`）: DNS リバインディング**。検査と接続で別々に名前解決するため、TTL の短い名前は 2 回目に別のアドレスを返せる。
+  接続先の固定（anthropic クライアントの `http_client` / httpx のトランスポートを差し替え、SNI / Host は名前のまま検査済みアドレスへ接続）は
+  `llm/gateway.py` の中だけで行う（AGENTS.md §2-4）。それまではキーの束縛と https 必須で被害を抑える。
+- **設定変更の通知（#228）**: `PUT /llm/config`（`llm.config.update`）と `DELETE /llm/config`（`llm.config.reset`）は、監査ログに加えて
+  bus トピック `llm.config.changed` を出し、notify が **全チャネルの最低重大度に従って high** で「LLM 設定が変更された（実行者・変更したフィールド名）」を
+  送る（`kind: "config"`、重複抑制なし、送れなければ outbox で再送）。キーは `set` / `cleared`、URL は `user:pass@` を伏せた文字列で、値は載せない。
+  拒否された更新（422 / 409）は通知しない。
 - アプリログに API キー・プロンプト本文を出さない（プロバイダはモデル名・ステータス・エラー種別のみをログ）。
 - Anthropic SDK の自動リトライは 2 回（408/409/429/5xx・接続エラー）。タイムアウトは `request_timeout_seconds`。
 

@@ -14,6 +14,7 @@ from urllib.parse import unquote
 from tokiwa.config import DeceptionSettings
 from tokiwa.deception import labyrinth
 from tokiwa.deception import templates as t
+from tokiwa.deception.gate_derive import derive_value, placeholder
 from tokiwa.deception.matcher import normalize_path
 from tokiwa.deception.tokens import Slot, honey_values, primary_slot
 from tokiwa.schemas.deception import DeceptionPreview
@@ -24,6 +25,20 @@ log = logging.getLogger(__name__)
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
+@dataclass(frozen=True)
+class Derivation:
+    """Gate-derived values (audit #233, :mod:`tokiwa.deception.gate_derive`) instead of the ones from the stored token.
+
+    ``key`` None renders placeholders (what the Gate policy carries); a key renders the real values (the preview shows
+    byte for byte what the Gate will serve).
+    """
+
+    key: bytes | None = None
+
+    def value(self, slot: Slot, asset_id: str) -> str:
+        return placeholder(slot, asset_id) if self.key is None else derive_value(self.key, asset_id, slot)
+
+
 @dataclass
 class SiteContext:
     """Everything rendering needs: settings, the derive key and the currently enabled assets."""
@@ -31,6 +46,13 @@ class SiteContext:
     settings: DeceptionSettings
     key: bytes
     assets: list[DeceptionAsset] = field(default_factory=list)
+    derivation: Derivation | None = None
+
+    def values(self, asset: DeceptionAsset) -> dict[Slot, str]:
+        """Every credential value of ``asset`` (slot -> value; a placeholder in derived mode for the Gate)."""
+        if self.derivation is not None:
+            return {slot: self.derivation.value(slot, asset.id) for slot in Slot}
+        return honey_values(DeceptionKind(asset.kind), asset.token or "", self.key)
 
     @property
     def canaries_on(self) -> bool:
@@ -79,11 +101,17 @@ def canary_lines(value: str, site: SiteContext) -> list[str]:
 def context_for(asset: DeceptionAsset, site: SiteContext) -> tuple[dict[str, str], list[str]]:
     """Template context (all placeholder values) and the canary sentences for this asset."""
     token = asset.token or ""
-    values = honey_values(DeceptionKind(asset.kind), token, site.key)
+    values = site.values(asset)
     ctx = {slot.value: v for slot, v in values.items()}
     lines = canary_lines(values[Slot.CANARY], site)
+    shown = token
+    if (
+        site.derivation is not None
+    ):  # the stored token is not rendered in this mode: its slot's derived value is
+        primary = primary_slot(DeceptionKind(asset.kind), token)
+        shown = values[primary] if primary is not None else ""
     ctx.update(
-        token=token,
+        token=shown,
         canary_header=site.settings.canary_header,
         canary_note=" ".join(lines),
         canary_html=t.hidden_html(lines),
@@ -132,7 +160,9 @@ def honeytoken_body(asset: DeceptionAsset, site: SiteContext) -> tuple[str, str]
 def canary_page_body(asset: DeceptionAsset, site: SiteContext) -> tuple[str, str]:
     """(content_type, body) for an ai_canary asset with a path."""
     ctx, _ = context_for(asset, site)
-    lines = t.canary_sentences(asset.token or "", site.settings.canary_header, site.settings.canary_language)
+    lines = t.canary_sentences(
+        site.values(asset)[Slot.CANARY], site.settings.canary_header, site.settings.canary_language
+    )
     ctx.update(canary_note=" ".join(lines), canary_html=t.hidden_html(lines))
     if asset.content_template:
         body = t.fill(asset.content_template, ctx)
@@ -153,7 +183,9 @@ def canary_page_body(asset: DeceptionAsset, site: SiteContext) -> tuple[str, str
 def canary_snippet(asset: DeceptionAsset, site: SiteContext, links: list[tuple[str, str]]) -> str:
     """Hidden HTML for a path-less ai_canary (appended before </body> of upstream HTML by the Gate)."""
     ctx, _ = context_for(asset, site)
-    lines = t.canary_sentences(asset.token or "", site.settings.canary_header, site.settings.canary_language)
+    lines = t.canary_sentences(
+        site.values(asset)[Slot.CANARY], site.settings.canary_header, site.settings.canary_language
+    )
     ctx.update(canary_note=" ".join(lines), canary_html=t.hidden_html(lines, links))
     if asset.content_template:
         return t.fill(asset.content_template, ctx)
@@ -203,7 +235,7 @@ def labyrinth_routes(asset: DeceptionAsset, site: SiteContext) -> list[DecoyRout
 
 def routes_for_asset(asset: DeceptionAsset, site: SiteContext) -> list[DecoyRoute]:
     kind = DeceptionKind(asset.kind)
-    values = honey_values(kind, asset.token or "", site.key)
+    values = site.values(asset)
     out: list[DecoyRoute] = []
     if kind == DeceptionKind.DECOY_PATH and asset.path:
         ct, body = decoy_body(asset, site)
@@ -217,7 +249,7 @@ def routes_for_asset(asset: DeceptionAsset, site: SiteContext) -> list[DecoyRout
         if asset.path:
             ct, body = canary_page_body(asset, site)
             out.append(_route(asset, asset.path, ct, body))
-        out.append(landing_route(asset, asset.token))
+        out.append(landing_route(asset, values[Slot.CANARY]))
     elif kind == DeceptionKind.LABYRINTH and site.settings.labyrinth_enabled:
         out.extend(labyrinth_routes(asset, site))
         if site.canaries_on:
@@ -287,12 +319,14 @@ def preview(asset: DeceptionAsset, site: SiteContext, path: str | None = None) -
         forced = forced.model_copy(update={"ai_canaries": True})
     if kind == DeceptionKind.LABYRINTH:
         forced = forced.model_copy(update={"labyrinth_enabled": True})
-    fsite = SiteContext(forced, site.key, [a for a in site.assets if a.id != asset.id] + [asset])
+    fsite = SiteContext(
+        forced, site.key, [a for a in site.assets if a.id != asset.id] + [asset], derivation=site.derivation
+    )
 
     if kind == DeceptionKind.AI_CANARY and not asset.path:
         links = [(p, "Internal API reference") for p in fsite.openapi_canary_paths()]
         links += [(b, "Document archive") for b in fsite.labyrinth_bases()]
-        landing = landing_route(asset, asset.token or "")
+        landing = landing_route(asset, fsite.values(asset)[Slot.CANARY])
         return DeceptionPreview(
             asset_id=asset.id,
             path=None,

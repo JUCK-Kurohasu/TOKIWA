@@ -13,6 +13,85 @@ from typing import Any
 from tokiwa import payload_shapes
 from tokiwa.config import RedactionSettings, get_settings
 
+# secret_param (#184): the left edge of the parameter name is pinned, so a name that merely *ends* in a secret-like
+# word (``xtoken=``, ``bypass=``, ``compass:``) is not masked, while the usual compound names still are. A name
+# starts (any of):
+#   - at a non-alphanumeric boundary: line start, ``?`` ``&`` ``;`` space ``{`` ``,`` quotes AND the separators
+#     ``_`` ``-`` ``.`` ``/`` ``[``, so ``access_token=``, ``db_password=``, ``X-Amz-Security-Token=`` and
+#     ``client_secret=`` keep matching on their ``token`` / ``password`` / ``secret`` part;
+#   - at a camelCase hump (``accessToken``, ``dbPassword``): lower-case or digit, then an upper-case keyword letter;
+#   - right after a well-known glued prefix (``csrftoken``, ``authtoken``, ``accesstoken``, ``apitoken`` ...).
+# What does NOT start a name: an arbitrary glued prefix (``xtoken``). TODO(verify): the glued-prefix list is a
+# judgement call, not measured on real traffic; a missing prefix means a clear-text value, so add rather than drop.
+_GLUED_PREFIXES = (
+    "csrf",
+    "xsrf",
+    "auth",
+    "access",
+    "refresh",
+    "bearer",
+    "session",
+    "api",
+    "client",
+    "jwt",
+    "db",
+)
+_SECRET_PARAM = re.compile(
+    r"(?i)((?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z]))|"
+    + "|".join(f"(?<={p})" for p in _GLUED_PREFIXES)
+    + r")(?:password|passwd|pwd|pass|secret|token|api[_-]?key|access[_-]?key|o?auth|session(?:id)?)"
+    r"[\"']?\s*[=:]\s*[\"']?)([^&\s\"',;}{]{3,})"
+)
+
+# Prose guard (#184): "Your password: must be at least 8 characters" is a sentence, not a credential. A match is let
+# through only when ALL of these hold, so every doubtful form stays masked (a leaked secret costs more than a
+# lost word): the separator is ``:`` followed by whitespace (``password=must`` stays masked), the word before the
+# name is purely alphabetic and separated by whitespace (so ``user=bob password: x``, line starts, JSON, YAML
+# and header-style lines are all still masked), and the value is a plain lower-case English function word from the
+# list below. ``for user bob password: hunter`` is masked: "hunter" is not on the list.
+_PROSE_WORD_BEFORE = re.compile(r"[A-Za-z]{2,}[ \t]+$")
+_PROSE_VALUES = frozenset(
+    [
+        "must",
+        "should",
+        "shall",
+        "cannot",
+        "cant",
+        "will",
+        "would",
+        "could",
+        "can",
+        "may",
+        "not",
+        "required",
+        "missing",
+        "invalid",
+        "incorrect",
+        "wrong",
+        "expired",
+        "empty",
+        "blank",
+        "too",
+        "does",
+        "did",
+        "has",
+        "have",
+        "had",
+        "was",
+        "were",
+        "been",
+        "being",
+        "are",
+        "the",
+        "this",
+        "that",
+        "your",
+        "their",
+        "please",
+    ]
+)
+_PROSE_KEY_TAIL = re.compile(r"[A-Za-z]:[ \t]+$")  # name, colon, spaces; no quote on either side
+
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "private_key",
@@ -31,13 +110,7 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{12,}")),
     ("basic_auth", re.compile(r"(?i)\bbasic\s+[A-Za-z0-9+/=]{12,}")),
-    (
-        "secret_param",
-        re.compile(
-            r"(?i)((?:password|passwd|pwd|pass|secret|token|api[_-]?key|access[_-]?key|auth|session(?:id)?)"
-            r"[\"']?\s*[=:]\s*[\"']?)([^&\s\"',;}{]{3,})"
-        ),
-    ),
+    ("secret_param", _SECRET_PARAM),
     ("url_credentials", re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@")),
 ]
 
@@ -58,6 +131,13 @@ def _luhn_ok(digits: str) -> bool:
     return total % 10 == 0
 
 
+def _is_prose(m: re.Match[str]) -> bool:
+    """True for ``<word> password: <function word>`` inside a sentence (see the prose guard above)."""
+    if m.group(2) not in _PROSE_VALUES or _PROSE_KEY_TAIL.search(m.group(1)) is None:
+        return False
+    return _PROSE_WORD_BEFORE.search(m.string[: m.start(1)]) is not None
+
+
 def _mask_secret_param(m: re.Match[str]) -> str:
     """Mask the value after ``token=`` / ``password:`` ... unless the value is an attack payload (ADR-0007 B, #20).
 
@@ -67,6 +147,8 @@ def _mask_secret_param(m: re.Match[str]) -> str:
     Authorization, X-Api-Key) never go through here. Residual risk: a real secret that happens to look like an
     attack (``x' or 'a``) is stored in clear.
     """
+    if _is_prose(m):
+        return m.group(0)
     if payload_shapes.classify(m.group(0)):  # whole match: the key group may hold the payload's opening quote
         return m.group(0)
     return f"{m.group(1)}[REDACTED:secret]"

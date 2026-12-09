@@ -6,13 +6,19 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Response, status
 
+from tokiwa.access_log import record_access_detached
 from tokiwa.api.deps import AnalystUser, CurrentUser
 from tokiwa.api.visibility import project_events
 from tokiwa.deception import service
 from tokiwa.schemas.common import Page
-from tokiwa.schemas.deception import DeceptionAssetUpdate, DeceptionPreview
+from tokiwa.schemas.deception import (
+    DeceptionAssetCreate,
+    DeceptionAssetUpdate,
+    DeceptionDiagnostics,
+    DeceptionPreview,
+)
 from tokiwa.schemas.events import Event
-from tokiwa.schemas.response import DeceptionAsset, DeceptionAssetIn, DeceptionKind
+from tokiwa.schemas.response import DeceptionAsset, DeceptionKind
 
 router = APIRouter(prefix="/api/v1/deception", tags=["deception"])
 
@@ -31,11 +37,18 @@ async def list_assets(
 
 
 @router.post("/assets", response_model=DeceptionAsset)
-async def create_asset(body: DeceptionAssetIn, user: AnalystUser) -> DeceptionAsset:
+async def create_asset(body: DeceptionAssetCreate, user: AnalystUser) -> DeceptionAsset:
+    """409 when the upstream already answers the path (audit #226); ``force: true`` creates it anyway."""
     try:
-        return await service.create_asset(body, actor=user.username)
+        return await service.create_asset(body, actor=user.username, force=body.force)
     except service.DeceptionError as exc:
         raise _http_error(exc) from exc
+
+
+@router.get("/diagnostics", response_model=DeceptionDiagnostics)
+async def diagnostics(user: CurrentUser) -> DeceptionDiagnostics:
+    """Upstream-check settings and what default seeding left out (audit #226)."""
+    return await service.diagnostics()
 
 
 @router.get("/assets/{asset_id}", response_model=DeceptionAsset)
@@ -74,6 +87,9 @@ async def list_trips(
 ) -> Page[Event]:
     page = await service.list_trips(asset_id=asset_id, source_ip=source_ip, limit=limit, offset=offset)
     page.items = project_events(page.items, user)  # viewers: masked bodies / canary values (audit #157)
+    # audit #235: the service opens its own session, so the record uses one too. There is no trip detail route.
+    filters = {"asset_id": asset_id, "source_ip": source_ip, "offset": offset or None}
+    await record_access_detached(user, "deception.trips.list", filters=filters, count=len(page.items))
     return page
 
 

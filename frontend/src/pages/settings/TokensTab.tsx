@@ -67,6 +67,9 @@ const strings = {
     scope_gate: "ゲートポリシーの取得",
     scope_read: "読み取り専用 API（自動化）",
     scope_metrics: "監視メトリクス（Prometheus の /api/v1/metrics のみ）",
+    gateWarnTitle: "gate スコープの注意",
+    gateWarn:
+      "このトークンで Gate ポリシーを読むと、デコイの配置（経路・本文・AI カナリアの文面）と、ハニートークンの値（deception.gate_derive_key による派生を無効にしている場合）がそのまま分かります。漏れると攻撃者は罠を避けられます。Gate 専用のトークンにだけ付け、派生の設定を推奨します（docs/gate.md §5）。",
     cancel: "キャンセル",
     create: "作成",
     done: "保存したので閉じる",
@@ -102,6 +105,9 @@ const strings = {
     scope_gate: "Pull gate policy",
     scope_read: "Read-only API (automation)",
     scope_metrics: "Monitoring metrics (Prometheus, /api/v1/metrics only)",
+    gateWarnTitle: "About the gate scope",
+    gateWarn:
+      "Whoever holds this token can read the gate policy: the decoy layout (paths, bodies, AI-canary wording) and, unless deception.gate_derive_key is set, the honeytoken values themselves. A leak lets an attacker walk around the traps. Give it to the Gate only, and set up derivation (docs/gate.md §5).",
     cancel: "Cancel",
     create: "Create",
     done: "I saved it — close",
@@ -111,6 +117,18 @@ const strings = {
     usageEnv: "Environment (gate / agent)",
   },
 };
+
+/** Shown while the gate scope is ticked: the scope reads the deception layout (audit #233). */
+export function GateScopeNotice({ scopes }: { scopes: readonly string[] }) {
+  const L = useLocal(strings);
+  if (!scopes.includes("gate")) return null;
+  return (
+    <div role="note" className="mt-2 rounded-md border border-line bg-surface p-2 text-xs text-sev-high">
+      <div className="font-medium">{L.gateWarnTitle}</div>
+      <p className="mt-0.5 text-muted">{L.gateWarn}</p>
+    </div>
+  );
+}
 
 function CreateTokenDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const L = useLocal(strings);
@@ -134,7 +152,7 @@ function CreateTokenDialog({ open, onClose }: { open: boolean; onClose: () => vo
     // Drop the secret from memory as soon as the dialog closes.
     setCreated(null);
     setName("");
-    setScopes(["ingest", "gate"]);
+    setScopes(["ingest"]); // same as the initial state: the gate scope is opt-in (audit #33)
     setTouched(false);
     m.reset();
     onClose();
@@ -232,6 +250,7 @@ function CreateTokenDialog({ open, onClose }: { open: boolean; onClose: () => vo
             ))}
           </div>
           {touched && scopes.length === 0 && <p className="mt-1 text-xs text-sev-critical">{L.scopeErr}</p>}
+          <GateScopeNotice scopes={scopes} />
         </fieldset>
         <MutationError error={m.error} />
       </form>

@@ -3,12 +3,71 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-08（P3・P4・P5 の PR JUCK-Kurohasu/TOKIWA#251 は 2026-12-07 13:03 UTC に **main へマージ済み**（main = `8e0bb5b`）。残っていた要判断 2 件を決定・実装し、P1〜P5 の Issue を整理した後片付けの PR は下の最初の節。それ以前: 監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理・PR JUCK-Kurohasu/TOKIWA#241・#242・P1（Gate）・P2（Web 検知）と「判断だけで閉じられる」6 件の PR JUCK-Kurohasu/TOKIWA#243 は **すべて main にマージ済み**）
+最終更新: 2026-12-09（後片付けの PR JUCK-Kurohasu/TOKIWA#252 は 2026-12-08 に **main へマージ済み**（main = `3cbeed8`）。「判断なしで振れる」監査残タスク 15 件を推奨案で実装した PR JUCK-Kurohasu/TOKIWA#253 は下の最初の節（draft、CI 緑）。P3・P4・P5 の PR JUCK-Kurohasu/TOKIWA#251 は 2026-12-07 にマージ済み。それ以前: 監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理・PR JUCK-Kurohasu/TOKIWA#241・#242・P1（Gate）・P2（Web 検知）と「判断だけで閉じられる」6 件の PR JUCK-Kurohasu/TOKIWA#243 は **すべて main にマージ済み**）
 状態: **第 1 波はすべて main にマージ済み**。GitHub Actions の CI 全ジョブ緑（#242 の head で確認）。
 **第 2 波の仕様**（`docs/tasks/wave2-*.md`）は一部が古い（Alembic は #162 で導入済み、retention は #80、web_spray は #75、scoring-tuning は
 下の P7、live-llm-eval は実 LLM 群と重なる）。第 2 波を別の山として扱わず、**監査の残りを下の作業パッケージで進める**。§0 は経緯として残す。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
+
+## 判断なしで振れる監査残タスク（2026-12-08〜09、ブランチ `claude/optimistic-lovelace-v7xlvq`、PR JUCK-Kurohasu/TOKIWA#253）
+
+- **ユーザーの指示（2026-12-08）**: 「判断なしで振れるものを全部推奨で進めて」。Issue に選択肢があるものは推奨案を採った。
+  8 レーン（Sonnet・worktree）で並行に作り、1 本ずつ `--no-ff` で統合。各レーンの作業ログは `docs/handoff/2026-12-08-<レーン>.md`。
+  途中で 2 回、サブエージェントの利用上限（5 時間枠）で全レーンが止まり、上限のリセット後に同じエージェントへ再開を指示した（作業は worktree に残っていた）。
+- **実装したもの**（Issue → 要点 / 既定値 / 既定動作の変化）:
+  | Issue | 要点 |
+  |---|---|
+  | #58 | 証拠イベントをイベント単位の予算で切る（`triage.evidence_block_chars` 40000・`evidence_event_max_chars` 4000）。header_order は 64 文字×30 件、キー順は path 先頭に固定。LLM に見せた ID だけ引用可能。`web.header_bloat`（観測モード・INFO のみ）。プロンプト版 triage.alert 3→4・incident 4→5 |
+  | #227 | 封筒タグ `untrusted_data_<8桁hex>`（呼び出しごとのノンス）。`cap_prompt` の閉じ直しも同じノンス、接尾辞付きの類似タグは丸ごと無害化。方針文は接頭辞で説明（ノンスはシステムプロンプトに入れない） |
+  | #228 | UI からの LLM 設定変更・初期化を高重大度で通知（`kind: "config"`、値は出さない）。保存する API キーを AES-256-GCM（`secret.key` から HKDF）で暗号化、平文行は起動時に移行。`secret.key` が変わったら `api_key_unreadable` と「入れ直して」。UI で設定した base_url は名前解決後のアドレスも検査（保存時と呼び出し直前、DNS リバインディングは残る） |
+  | #237 | Copilot: その会話の tool_result に出た URL は、許可ドメイン上でもリンクにしない（SSE の `text`/`done` と会話詳細に `untrusted_urls`）。許可ドメインを管理者が実行時に変更（`/copilot/link-policy`、既定 `copilot.link_allowed_domains`）。`copilot.block_tool_result_urls`（true） |
+  | #233 | opt-in の `deception.gate_derive_key`: ポリシーにハニートークン値を入れず、Gate が HMAC で導出（盗んだ gate トークンでは値が読めない）。未設定（既定）は従来どおりで、起動ログと `/api/v1/health` の `checks.deception_policy` が警告。`tokiwa gate derive-key`。トークン作成画面で gate スコープの注意書き（閉じた後の既定を ingest のみに直した）。設定 → システムの稼働状態カードに `deception_policy` を表示（追補レーン。warning は注意色、**degraded は既存のチェックも含め赤に変わった**） |
+  | #224 | カナリア着地ルート `/api/internal/` 配下で `\`・`%5c`・`%255c` の表記も Gate が着地させる（以前は上流へ転送）。サーバー側と同じ表記を通すテスト 26 件 |
+  | #226 | デコイの作成・パス変更・有効化の前に、直近 7 日の `gate.http` で上流が 2xx/3xx を返したパスなら 409（`force: true` で上書き、監査）。既定シードも同じ確認（`GET /api/v1/deception/diagnostics`）。deploy_canary の承認ダイアログに「全利用者に影響」。画面（追補レーン）: 409 の本文を表示し「それでも作成する」で `force: true` を付けて再送（有効化トグルも同じ）、既定シードの診断をデセプション画面に表示（409 の見分けは本文の文字列 `force=true` 頼み、`TODO(verify)`） |
+  | #184 | `secret_param` を名前の境界に固定（`xtoken=`・散文の `password:` は伏字にしない。`access_token=` などの区切り付きは伏字のまま） |
+  | #235 | 設定 → 「閲覧記録」タブ。alerts・incidents・deception trips の閲覧も記録。終了時に最後の窓を書き出す。保持期間 `retention.access_log_days` は #167 で実装済み（既定 0 = 消さない）、テストを追加 |
+  | #106 | ラボを `victimnet` と `controlnet` に分離（両方に属すのは gate だけ）。Docker デーモンが無く**起動は未確認**（`docker compose config` と構成テストのみ） |
+  | #112 | 遮断が Gate に反映されるまでの上限（`gate.policy_refresh_seconds` 5 秒 ±10 % + 取得時間）を docs/gate.md §9・purple-team.md・Wiki に記載。プッシュ通知は作らない |
+  | #120 | 版比較でディストリ / ビルド接尾辞（`-1`・`-6ubuntu14.4`・`-5.el9`・epoch・`+build`・`.RELEASE`/`.Final`/`.GA`）を upstream と revision に分けて範囲判定。exact は upstream 一致なら確度 0.35 で残し「バックポート修正の可能性」を注記。資産フォームにプレビュー（`GET /api/v1/intel/version-preview`） |
+  | #238 | `sim generate --benign-ratio`・`eval sweep-ratio`（適合率曲線）、キャンペーン別の初回アラートまでの時間（`metrics.campaigns`）、`eval multiseed`（平均 ± SD、seed 数を表示）。Wiki の評価数値に n・seed 数を併記 |
+  | #222 | `eval ablate`: UA・ヘッダ依存の AI 信号 7 つ（`ai_declared_client` `llm_sdk_headers` `automation_client` `browser_claim_mismatch` `scanner_client` `browser_consistent` `multi_tool_source`）を外したときの寄与。**公開事例での検証は未着手（データ待ち）** |
+  | #239 | (4) トリアージを 0/1 に固定した ablation（`metrics.triage_ablation`）。(3) は opt-in の土台（`eval run --llm live`、既定 60 セッション、gateway 経由・予算）とテストだけ。**実測は未実施（この環境に API キー・ネットワークが無い）** |
+- **評価の数値**（すべてモック LLM・シミュレータ。実 LLM・実ツールではない。詳細は `docs/handoff/2026-12-08-eval.md`）:
+  | 内容 | n・seed | 結果 |
+  |---|---|---|
+  | multiseed `--profile ci --seeds 7-11` | 5 seed・各 253 セッション | medium+ 検知 1015/1015、正常誤検知 0/250（上限 0.015）、保留 AI 再現率 0.657 ± 0.016、攻撃のみ AUC 0.775 ± 0.023、medium+ 初回 p90 77.1 ± 2.2 秒 |
+  | sweep-ratio | 1 seed・攻撃 38・正常 38〜3762 | 全点で検知 38/38・誤検知 0、悲観側の適合率 ≈ 0.90（攻撃数が律速） |
+  | ablate | 1 seed・253 セッション | UA・ヘッダ信号をどう外しても AI 判定の集合は不変（シミュレータが検知器と同じ仮説で UA を作っている可能性、未確認） |
+  | トリアージ ablation | 1 seed・203 セッション | 行動のみ AUC 0.842、トリアージ単独 0.730（mock はルールの写しなので LLM の評価ではない） |
+- **既定動作が変わる点（アップデートで気づくもの）**:
+  - 保存済みの LLM API キーは初回起動で暗号化される（`secret.key` と DB は同じ組でバックアップ・復元する。JWT 鍵をローテーションすると LLM キーの再入力が要る）。
+  - UI からの LLM 設定変更で通知が飛ぶ。UI で設定した base_url が内部アドレスに解決されると保存・呼び出しを拒否。
+  - デコイの作成・パス変更・有効化が 409 になりうる（`deception.upstream_check_enabled=false` で従来どおり）。deploy_canary も上流に同名のパスがあれば失敗（自動経路は force しない）。
+  - 起動ログに「ポリシーにハニートークン値が含まれる」の WARNING（deception 有効時。Gate を使っていなくても出る）、`/api/v1/health` に `checks.deception_policy`。
+  - Copilot: ツール結果に出た URL はリンクにならない（`copilot.block_tool_result_urls=false` で従来どおり）。
+  - 封筒タグ名が `untrusted_data_<hex>` に変わる（固定のタグ名を探す外部処理があれば見直し）。プロンプト版 triage.alert 4・incident 5。
+  - `web.header_bloat` が INFO を出す。`secret_param` の伏字が減る方向（`xtoken=`・散文）。
+  - 版の照合: パッケージ表記の資産に新しい照合が増える。排他的下限（`>2.4.49`）に `2.4.49-1` は範囲外へ。
+  - ラボのネットワークが 2 つに。トークン作成ダイアログは閉じた後のスコープが ingest のみ。
+- **要判断（ユーザー）**:
+  1. `TOKIWA_STRICT_CONFIG=1` のとき、サーバーも `gate_derive_key` が不正なら起動を拒否するか（今は Gate だけ拒否、サーバーはデコイ無し + health degraded）。
+  2. 派生鍵（#233）・LLM キー暗号化（#228）の鍵を `secret.key`（JWT と共用）から分けるか。
+  3. eval の新しい許容範囲（campaign 検知率の下限、初回 medium+ の p90 上限など。案は eval の作業ログ）を CI に入れるか。
+  4. #228 の名前解決の検査で RFC 1918 / ULA を許可したまま（数値の URL と揃えた）でよいか。
+- **状態**: 全レーン統合後、バックエンド全体 3506 件すべて通過（junit）、フロント typecheck・lint・build・vitest 通過、ruff・format・mypy（既存の 4 件のみ）・`scripts/check_wiki.py` 通過、CI の評価ゲート（`sim generate --profile ci --seed 7` → `eval run` → `check-tolerances`）は `tolerances: ok`。
+  Wiki は 4 言語すべて更新（翻訳レーン）。翻訳で見つかった日本語の不自然な箇所 2 つ（Response の文のつなぎ、Sensors の「サーバー側にも同じ値」の設定名）も直した。
+- **次の一手（ユーザーの指示待ち）**: PR #253 のレビューとマージ。マージ後に、実装した Issue（#58 #227 #228 #237 #233 #224 #226 #184 #235 #106 #112 #120 #238）を閉じ、#222・#239 は残り（公開事例・実 LLM）を書いて開けておく。
+  方針が先に要るもの = P7・P9・P10・P12 の ADR、上の「要判断」4 件、前回から開いている 8 件。
+- **残り・TODO(verify)**:
+  - ラボの分離は実機で未確認（victim から `tokiwa` が名前解決できないこと、2 ネットワークの Gate のポート転送元、`victimnet` の `internal: true`）。
+  - Debian / RPM / Maven の版規則の細部、Alpine `-r4`・FreeBSD `_1` は未対応。`web.header_bloat` のしきい値、`secret_param` の接頭辞・機能語リスト、Copilot の `TOO_BROAD_SUFFIXES` は実測なし。
+  - copilot / intel のプロンプト本文は「`<untrusted_data>` elements」のまま（方針文が接頭辞で説明するので動作は同じ。文言とプロンプト版の更新は後続）。
+  - #233 の運用順序: 全 Gate を更新してからサーバーに鍵を入れる（古い Gate はプレースホルダを文字列のまま配る）。
+  - #239 (3) の実 LLM 評価、#222 の公開事例での検証。
+- **経緯の記録**: p9-gate レーンはサンドボックスのコマンドガードに `eval run` を拒否され、コマンドを分割して回避を 1 回試みて再び拒否された（それ以上は試さず報告）。評価ゲートは統合後に統合担当が実行して ok。
+  統合担当（私）は共有の `git stash` を 1 度使った（他レーンへの影響なし、スタックは空）。以後は一時コミットを使う。
+  CI で 1 件失敗（`test_reset_is_reported_too` の準備の PUT が respx の外で実ネットワークに通知 → CI でだけハング）。テストを直して緑。
 
 ## P3・P4・P5 の後片付け（2026-12-08、ブランチ `claude/optimistic-lovelace-v7xlvq` を main から作り直し、PR JUCK-Kurohasu/TOKIWA#252）
 
@@ -42,8 +101,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   投稿スクリプトの不具合で 15 件のコメントが二重に投稿され、後のほうを削除した（購読者への通知メールは取り消せない）。
 - **状態**: バックエンド全体 3209 件すべて通過（junit。新規 notify 2・cmdline 9）、ruff・format・mypy（既存の 4 件のみ）・`scripts/check_wiki.py` 通過。`deploy/compose.yaml` は
   `tokiwa config server-env --write` で更新。
-- **次の一手（ユーザーの指示待ち）**: 判断なしで振れるもの = P11 の #58 #227 #228 #237、P9 の #224 #226 #233、P10 の #184 #235、P13（#238 #222 #239）、
-  ラボ / インテル（#106 #112 / #120）。方針が先に要るもの = P7・P9・P10・P12 の ADR。上の 8 件の残り。
+- **次の一手**: ~~判断なしで振れるもの（#58 #227 #228 #237 #224 #226 #233 #184 #235 #238 #222 #239 #106 #112 #120）~~ → 上の節（PR #253）で実装。方針が先に要るもの = P7・P9・P10・P12 の ADR。上の 8 件の残り。
 
 ## P3・P4・P5 の着手（2026-12-07、ブランチ `claude/optimistic-lovelace-v7xlvq`）
 

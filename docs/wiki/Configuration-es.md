@@ -89,7 +89,7 @@ deception:
 | `server.cors_origins` | `["http://localhost:5173"]` | Solo si la interfaz se sirve desde otro origen. No se usan cookies, así que el modo credentials está desactivado (el JWT va en la cabecera Authorization; #232) |
 | `server.static_dir` | Ninguno | Interfaz compilada (`frontend/dist`). Si se indica, se sirve en `/` |
 | `server.data_dir` | `./data` | Ubicación de los datos (clave de firma, etc.) |
-| `server.secret_key` | Generada automáticamente | Clave de firma del inicio de sesión (JWT), de al menos 32 caracteres. Si no se define o está vacía, se genera y se guarda en `data_dir/secret.key` (permisos 0600) |
+| `server.secret_key` | Generada automáticamente | Clave de firma del inicio de sesión (JWT), de al menos 32 caracteres. Si no se define o está vacía, se genera y se guarda en `data_dir/secret.key` (permisos 0600). También se usa para cifrar las claves de API de LLM introducidas desde la interfaz, así que si la cambia o la borra tendrá que introducir esas claves de nuevo (la página LLM muestra un aviso) |
 | `server.token_ttl_minutes` | 720 | Tiempo de validez de la sesión iniciada |
 | `auth.setup_code_required` | `true` | La configuración inicial (crear el primer administrador) exige el código de un solo uso que aparece en el log de arranque y en `data_dir/setup-code` |
 | `server.max_body_bytes` | 1048576 (1 MiB) | Límite del cuerpo de la petición; si se supera, 413. Se aplica a toda la API salvo la ingesta (ingest) |
@@ -164,6 +164,7 @@ Consulte [Configuración de LLM y costos](LLM-es). Principales: `provider`, `ant
 | `max_concurrent` | 4 | Número de triajes simultáneos |
 | `incident_window_minutes` | 60 | Ventana de tiempo para agrupar alertas en un mismo incidente |
 | `max_evidence_events` | 25 | Número máximo de eventos de evidencia que se pasan al LLM |
+| `evidence_block_chars` / `evidence_event_max_chars` | 40000 / 4000 | Presupuesto de caracteres para el conjunto de eventos de evidencia que se pasan al LLM y límite por evento. El presupuesto se reparte equitativamente por número de eventos, de modo que un evento inflado por nombres de cabecera o similares no recorta el path / query / body de los demás. Un evento que no cabe queda fuera del prompt y también de los ID de evidencia que el LLM puede citar. Se reduce automáticamente si el límite de entrada del gateway es pequeño |
 | `campaign_min_ips` | 4 | Si la evidencia muestra este número de direcciones de una campaña, un bloqueo, etc. se propone una sola vez para el prefijo (nunca se aprueba automáticamente) |
 | `sweep_max_per_run` / `sweep_interval_seconds` | 20 / 60 | Cuántas alertas sin veredicto (reinicio, parada a mitad del triaje) se recogen por ejecución, de mayor a menor gravedad, y con qué frecuencia (0 = desactivado). La cola aparece como `triage_backlog` en `/api/v1/system/info` |
 
@@ -186,6 +187,11 @@ Consulte [Configuración de LLM y costos](LLM-es). Principales: `provider`, `ant
 ### Engaño (`deception.*`) e inteligencia (`intel.*`)
 
 Consulte [Engaño (Mirage)](Deception-es) e [Inteligencia de vulnerabilidades](Threat-Intel-es).
+
+| Clave | Por defecto | Descripción |
+|---|---|---|
+| `deception.gate_derive_key` | sin definir | Si se define, los valores de honey tokens y canarios se quitan de la política del Gate y es el Gate quien los deriva (auditoría #233). Hexadecimal, de al menos 16 bytes. Pase el mismo valor **al servidor y a todos los Gate**, por variable de entorno o con `TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE`. Mientras no esté definida, el registro de arranque y `/api/v1/health` avisan |
+| `deception.gate_derive_old_keys` | sin definir | Claves antiguas (separadas por comas o espacios). Solo en el servidor. Sigue detectando los valores entregados antes de una rotación |
 
 ### Gate (`gate.*`) y Agent (`agent.*`)
 
@@ -302,5 +308,7 @@ Los problemas del propio TOKIWA (un sensor callado, el presupuesto del LLM, una 
 | `copilot.max_tool_iterations` | 8 | Número máximo de usos de herramientas por pregunta |
 | `copilot.min_role` | `analyst` | Rol mínimo para crear conversaciones y enviar mensajes (`viewer` / `analyst` / `admin`). Una pregunta puede hacer hasta 8 llamadas de nivel deep contra el presupuesto diario común, así que por defecto se excluye a viewer |
 | `copilot.messages_per_minute` | 6 | Límite de mensajes por minuto y usuario (0 = sin límite). Al superarlo, la API responde 429 |
+| `copilot.link_allowed_domains` | `.nvd.nist.gov` `.cve.org` `.cve.mitre.org` `.attack.mitre.org` `.cwe.mitre.org` `.capec.mitre.org` `.cisa.gov` `.jvn.jp` `.osv.dev` `.first.org` | Dominios cuyos enlaces https en las respuestas se pueden pulsar. `example.com` es solo ese host; `.example.com` es ese dominio y todos sus subdominios (mismo formato que `notify.allowed_hosts`). Un administrador puede sobrescribirlo en tiempo de ejecución desde la pantalla del Copiloto (la sobrescritura tiene prioridad; «Restablecer valores por defecto» vuelve a este valor) |
+| `copilot.block_tool_result_urls` | true | Un enlace a una URL que apareció en un resultado de herramienta (telemetría) de la misma conversación no se puede pulsar, aunque esté en un dominio permitido |
 
 Todas las opciones están en `backend/src/tokiwa/config.py`. Para un ejemplo para Docker, consulte `.env.example` en la raíz del repositorio.

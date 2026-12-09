@@ -102,8 +102,19 @@ Because the LLM might follow instructions an attacker planted in telemetry, link
 - External links are clickable only for https pages on allowed sites (NVD, MITRE, CISA, JVN, OSV, FIRST), and the real host name is shown next to the label.
   Anything else is shown as non-clickable text, together with its host name and "link disabled".
 - When a label looks like a URL but differs from the real destination, a "label and destination differ" warning is shown.
+- A link to a URL that appeared in a tool result of the same conversation (telemetry such as event bodies and paths, which an attacker can write) is not clickable,
+  even on an allowed site (the reason is shown as "link disabled: from a tool result"). The same applies when the LLM joins a `host` + `path` that an event returns as separate fields into one URL.
+  Differences in scheme (http / https), anything after `#`, the case of the host name, and a trailing `/` are treated as the same URL.
+  When the server could not list all the URLs (more than 500), it fails safe and disables every external link.
+  The same rule applies when you reopen a saved conversation. The reference links returned by `lookup_vuln` are also covered (open them from the vulnerability screen).
+  If you do not want this, set `copilot.block_tool_result_urls: false`.
 
-The allowed sites are set in `EXTERNAL_LINK_ALLOWLIST` in `frontend/src/components/common/linkPolicy.ts` (requires a rebuild).
+An admin can change the allowed sites at runtime from "Link domains" at the bottom left of the Copilot screen (one per line; recorded in the audit log as
+`copilot.link_policy.update`). The format is the same as `notify.allowed_hosts` for notifications: `example.com` is that host only,
+and `.example.com` is that domain and all its subdomains. Wildcards (`*`), IP addresses, schemes, ports and paths cannot be used.
+Public suffixes such as `.co.jp` and shared hosting such as `.github.io` cannot be added on this screen (they can be in the config file, but this is
+not recommended). "Reset to default" returns to `copilot.link_allowed_domains`. The API is `GET/PUT/DELETE /api/v1/copilot/link-policy`
+(GET for all users, PUT/DELETE for admins).
 
 ### Incidents
 

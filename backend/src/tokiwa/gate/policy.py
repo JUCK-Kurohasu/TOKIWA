@@ -37,6 +37,7 @@ import httpx
 from pydantic import ValidationError
 
 from tokiwa.config import ConfigError, GateSettings
+from tokiwa.gate import honey as honey_mod
 from tokiwa.gate.htmlcheck import check_html, decoy_problem, safe_decoy_headers
 from tokiwa.gate.netmatch import IpTable
 from tokiwa.gate.proxy import LEGACY_POSITIONS
@@ -62,7 +63,9 @@ class PolicyEvent:
 
     ``kind``: ``outage`` (the Gate ran without a server-confirmed policy for a while, #190), ``rejected`` (a policy failed
     the signature check), ``content_rejected`` (the HTML / decoy allowlist refused part of a policy), ``rollback`` and
-    ``purge`` (see :meth:`PolicyManager._check_rollback` / ``_check_purge``).
+    ``purge`` (see :meth:`PolicyManager._check_rollback` / ``_check_purge``), ``derive_key_missing`` /
+    ``derive_key_mismatch`` / ``derive_unsupported`` (honeytoken values the server leaves to the Gate cannot be derived,
+    #233: the decoys and the AI canary of that policy are not served).
     """
 
     kind: str
@@ -158,7 +161,7 @@ def _segment_head(seg: str) -> str:
     return seg.split("\x00", 1)[0].split(";", 1)[0]
 
 
-def match_key(path: str) -> str:
+def match_key(path: str, *, drop_backslash: bool = False) -> str:
     """Decoy-matching key: :func:`normalize_path` plus the variants other servers treat as the same file (#54).
 
     ``path`` is ``scope['path']`` (percent-decoded once by the ASGI server). The upstream receives the raw target,
@@ -175,9 +178,12 @@ def match_key(path: str) -> str:
     - lower-cased (case-insensitive file systems) and without a trailing ``/``.
 
     The request is still forwarded unchanged; only the decision "is this a decoy?" uses the key.
+
+    ``drop_backslash`` (landing routes only, #224): remove ``\\`` instead of reading it as ``/`` - the spelling the
+    server's AI-canary check also accepts (#30: markdownify turns ``dbg_x`` into ``dbg\\_x``).
     """
     s = unquote(fold_overlong(path)) if "%" in path else path
-    s = s.replace("\\", "/")
+    s = s.replace("\\", "" if drop_backslash else "/")
     s = normalize_path("/".join(_segment_head(seg) for seg in s.split("/")))
     segments = []
     for seg in s.lower().split("/"):
@@ -275,20 +281,32 @@ def _lookup_path[T](
     return hit
 
 
+# The AI canary's landing route is ``/api/internal/<canary value>*`` (deception.templates.CANARY_PATH_PREFIX). An LLM that
+# follows the instruction composes that path from a value it read, and what it sends is not always byte-exact.
+LANDING_PREFIX = "/api/internal/"
+
+
 @dataclass(frozen=True, slots=True)
 class DecoyMatcher:
     exact: dict[str, DecoyRoute] = field(default_factory=dict)
     prefixes: tuple[tuple[str, DecoyRoute], ...] = ()  # longest prefix first
+    # The prefix routes under /api/internal/ (landing routes). Matched a second time with ``\`` dropped (#224), the
+    # spelling of a markdownify-escaped value (``dbg\_x``) that the server's canary check accepts (#30).
+    landing: tuple[tuple[str, DecoyRoute], ...] = ()
 
     @classmethod
     def build(cls, routes: list[DecoyRoute]) -> tuple[DecoyMatcher, list[str]]:
         exact, prefixes, rejected = _compile_paths((route.path, route) for route in routes)
-        return cls(exact=exact, prefixes=prefixes), rejected
+        landing = tuple(p for p in prefixes if p[0].startswith(LANDING_PREFIX))
+        return cls(exact=exact, prefixes=prefixes, landing=landing), rejected
 
     def match(self, path: str, raw_path: bytes | None = None) -> DecoyRoute | None:
         """The decoy ``path`` (``scope['path']``) falls under. ``raw_path`` (the target as sent) is only read when
         the path holds U+FFFD, to catch overlong UTF-8 spellings the ASGI server already turned into U+FFFD (#213)."""
-        return _lookup_path(self.exact, self.prefixes, path, raw_path)
+        hit = _lookup_path(self.exact, self.prefixes, path, raw_path)
+        if hit is None and self.landing and ("\\" in path or "%" in path):
+            hit = _lookup_key({}, self.landing, match_key(path, drop_backslash=True))
+        return hit
 
     def __len__(self) -> int:
         return len(self.exact) + len(self.prefixes)
@@ -495,9 +513,14 @@ class PolicyManager:
         cache_max_age_hours: float = 168.0,
         pinned_keys: list[PinnedKey] | None = None,
         on_event: Callable[[PolicyEvent], None] | None = None,
+        honey: honey_mod.HoneyKey | None = None,
     ) -> None:
         self._client = client
         self.on_event = on_event
+        # Audit #233: the Gate's own key for the honeytoken values the server leaves out of the policy.
+        self.honey = honey or honey_mod.HoneyKey()
+        self.honey_state = honey_mod.OFF
+        self.honey_problem: str | None = None
         self.cache_file = cache_file
         self.cache_max_age = timedelta(hours=max(0.0, cache_max_age_hours))
         self.source: str | None = None  # "cache" until the first successful fetch, then "server"
@@ -627,6 +650,7 @@ class PolicyManager:
                     },
                 )
             )
+        policy = self._materialize(policy)
         received = self._clock()
         base = now or policy.generated_at
         deadlines: list[tuple[float, str, str]] = []
@@ -645,6 +669,42 @@ class PolicyManager:
         if deadlines and received >= deadlines[0][0]:
             self._expire_entries()  # already past (a policy generated long ago)
         return True
+
+    def _materialize(self, policy: GatePolicy) -> GatePolicy:
+        """Fill in the honeytoken placeholders with this Gate's key (#233); what cannot be resolved is not served."""
+        result = honey_mod.materialize(policy, self.honey)
+        self.honey_state = result.state
+        self.honey_problem = result.problem
+        if result.problem is None:
+            return result.policy
+        log.error(
+            "gate policy %s: %s. %d decoy route(s) / the AI-canary snippet of this policy are NOT served "
+            "(deception.gate_derive_key must be the same on the server and on every Gate; `tokiwa gate derive-key "
+            "--fingerprint` shows this Gate's)",
+            policy.version,
+            result.problem,
+            result.dropped,
+        )
+        kind = {
+            honey_mod.KEY_MISMATCH: "derive_key_mismatch",
+            honey_mod.UNSUPPORTED: "derive_unsupported",
+        }.get(result.state, "derive_key_missing")
+        self._emit(
+            PolicyEvent(
+                kind,
+                f"Gate cannot derive the honeytoken values of policy {policy.version}: {result.problem}. "
+                "Its decoys and the AI canary are not served, so no trap can trip.",
+                {
+                    "health.policy_event": kind,
+                    "health.policy_derive_state": result.state,
+                    "health.policy_derive_dropped": str(result.dropped),
+                    "health.policy_version": str(policy.version),
+                },
+            ),
+            key=kind,
+            min_interval=REJECTION_EVENT_INTERVAL,
+        )
+        return result.policy
 
     def _expire_entries(self) -> None:
         """Drop entries whose deadline passed and recompile (normally the server's next policy does this)."""
@@ -1051,6 +1111,12 @@ class PolicyManager:
             # Audit #139: content refused by the HTML / decoy allowlist (the rest of the policy is enforced).
             "content_rejected": len(self.content_rejections),
             "content_rejections": self.content_rejections[:10],
+            # #233: "off" (no placeholders in the policy), "ok" (derived here), or why the decoys are not served.
+            "honey_derivation": {
+                "state": self.honey_state,
+                "key_fingerprint": self.honey.fingerprint,
+                "problem": self.honey_problem,
+            },
             # #190: how long since the server last confirmed a policy, and past outages.
             "unconfirmed_seconds": int(self.unconfirmed_seconds()),
             "outages": self.outages,

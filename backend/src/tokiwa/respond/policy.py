@@ -39,6 +39,7 @@ from tokiwa.respond.validate import (
     protected_asset_networks,
     validate_network_target,
 )
+from tokiwa.schemas.honey import HoneyDerivation
 from tokiwa.schemas.response import ActionStatus, DecoyRoute, GatePolicy
 from tokiwa.schemas.triage import ActionType
 from tokiwa.util import sha256_hex, utcnow
@@ -174,6 +175,7 @@ def policy_version(
     html_injection: str | None,
     entry_expires_at: dict[str, dict[str, datetime]] | None = None,
     html_injection_positions: list[str] | None = None,
+    honey_derivation: HoneyDerivation | None = None,
 ) -> str:
     doc: dict[str, Any] = {
         "blocked": blocked,
@@ -191,6 +193,8 @@ def policy_version(
         }
     if html_injection_positions is not None:  # deception #41: a position change must reach running gates
         doc["html_injection_positions"] = html_injection_positions
+    if honey_derivation is not None:  # #233: a key change (new fingerprint) must reach running gates
+        doc["honey_derivation"] = honey_derivation.model_dump(mode="json")
     return sha256_hex(json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
 
 
@@ -235,6 +239,12 @@ async def build_gate_policy(now: datetime | None = None) -> GatePolicy:
         log.exception("build_gate_decoys failed; serving policy without decoys")
         decoys, html_injection = [], None
     positions = deception_policy.html_injection_positions() if html_injection else None
+    try:
+        derivation = await deception_policy.honey_derivation() if decoys or html_injection else None
+    except Exception:
+        # Unknown whether the placeholders can be resolved: serve no decoys rather than placeholders as text.
+        log.exception("honey_derivation failed; serving policy without decoys")
+        decoys, html_injection, positions, derivation = [], None, None, None
     return GatePolicy(
         version=policy_version(
             blocked,
@@ -245,6 +255,7 @@ async def build_gate_policy(now: datetime | None = None) -> GatePolicy:
             html_injection,
             entry_expires_at=expires,
             html_injection_positions=positions,
+            honey_derivation=derivation,
         ),
         generated_at=now,
         blocked=blocked,
@@ -255,4 +266,5 @@ async def build_gate_policy(now: datetime | None = None) -> GatePolicy:
         html_injection=html_injection,
         entry_expires_at=expires,
         html_injection_positions=positions,
+        honey_derivation=derivation,
     )

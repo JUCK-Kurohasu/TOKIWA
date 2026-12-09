@@ -16,6 +16,7 @@ import { useLocal, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { ASSET_KINDS, ECOSYSTEMS, useKindLabel } from "./labels";
 import { isBlankRow, looksLikeCpe, newRow, parseBulk, type SoftwareRow, toItems, toRows } from "./software";
+import { RowVersionPreview } from "./VersionPreview";
 
 const strings = {
   ja: {
@@ -38,6 +39,8 @@ const strings = {
     vendor: "ベンダー",
     product: "製品名 *",
     version: "バージョン",
+    versionNote:
+      "上流（ベンダー配布）の版を入力してください（例: 2.4.49）。パッケージ表記（2.4.49-1、1.18.0-6ubuntu14.4、5.3.17.RELEASE）でも、照合では上流の版として扱います。プレリリース（1.0.0-rc1）はそのままです。",
     cpe: "CPE",
     ecosystem: "エコシステム",
     addRow: "行を追加",
@@ -89,6 +92,8 @@ const strings = {
     vendor: "Vendor",
     product: "Product *",
     version: "Version",
+    versionNote:
+      "Enter the upstream (vendor) version, e.g. 2.4.49. Package-manager forms (2.4.49-1, 1.18.0-6ubuntu14.4, 5.3.17.RELEASE) are accepted and matched as the upstream version. Pre-releases (1.0.0-rc1) are kept as they are.",
     cpe: "CPE",
     ecosystem: "Ecosystem",
     addRow: "Add row",
@@ -396,6 +401,7 @@ export function AssetDialog({
                     {L.software} <span className="font-normal text-muted">({toItems(rows).length})</span>
                   </h4>
                   <p className="text-xs text-muted">{L.softwareHint}</p>
+                  <p className="text-xs text-muted">{L.versionNote}</p>
                 </div>
                 {!readOnly && (
                   <div className="flex gap-1.5">
@@ -509,6 +515,7 @@ export function AssetDialog({
                                 aria-label={`${L.version} ${i + 1}`}
                                 onChange={(e) => setRow(r.key, { version: e.target.value })}
                               />
+                              <RowVersionPreview version={r.version} ecosystem={r.ecosystem} />
                             </td>
                             <td className="px-1 py-1">
                               <Input

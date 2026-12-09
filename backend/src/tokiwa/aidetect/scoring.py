@@ -21,7 +21,8 @@ Classification (first rule that matches):
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -147,6 +148,38 @@ INDICATOR_LABELS: dict[str, tuple[str, str]] = {
 }
 
 
+# Evaluation-only ablation hook (#222): signals named here are forced to 0 in :func:`signals`, as if the feature
+# did not exist. Empty in production (the output of ``signals`` is then unchanged); ``tokiwa eval`` sets it for the
+# duration of a replay (``tokiwa.eval.ablation``). A module global, not a setting: it is a measurement device, not
+# something an operator should switch on.
+_ABLATED_SIGNALS: frozenset[str] = frozenset()
+
+
+def known_signals() -> frozenset[str]:
+    """Every signal name the three heads use (the valid arguments of :func:`set_ablated_signals`)."""
+    return frozenset(AI_WEIGHTS) | frozenset(SCANNER_WEIGHTS) | frozenset(HOSTILE_WEIGHTS)
+
+
+def set_ablated_signals(names: Iterable[str]) -> None:
+    global _ABLATED_SIGNALS
+    chosen = frozenset(names)
+    unknown = chosen - known_signals()
+    if unknown:
+        raise ValueError(f"unknown signal(s) {sorted(unknown)}; choose from {sorted(known_signals())}")
+    _ABLATED_SIGNALS = chosen
+
+
+@contextmanager
+def ablated_signals(names: Iterable[str]) -> Iterator[None]:
+    """Run a block with the given signals switched off (always restored)."""
+    previous = _ABLATED_SIGNALS
+    set_ablated_signals(names)
+    try:
+        yield
+    finally:
+        set_ablated_signals(previous)
+
+
 def _clamp(x: float) -> float:
     return 0.0 if x <= 0 else 1.0 if x >= 1 else float(x)
 
@@ -226,7 +259,7 @@ def signals(feats: Mapping[str, Any]) -> dict[str, float]:
         _clamp((gap_cv - 1.0) / 1.0) * (1.0 - _clamp(burst * 3.0)) * _suff(n_gaps, MIN_REQUESTS_FOR_VERDICT)
     )
     s["error_pressure"] = _clamp((_f(feats, "error_rate") - 0.2) / 0.4) * _suff(n, MIN_REQUESTS_FOR_VERDICT)
-    return {k: round(v, 4) for k, v in s.items()}
+    return {k: (0.0 if k in _ABLATED_SIGNALS else round(v, 4)) for k, v in s.items()}
 
 
 def _head(

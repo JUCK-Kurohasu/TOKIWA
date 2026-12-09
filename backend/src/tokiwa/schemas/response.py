@@ -9,6 +9,7 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 from tokiwa.schemas.common import ORMModel, Severity
+from tokiwa.schemas.honey import HoneyDerivation
 from tokiwa.schemas.triage import ActionType
 
 
@@ -104,6 +105,11 @@ class GatePolicy(BaseModel):
     # (before the last </body>). None = ["body_end"] (servers before audit #41). Plain strings so a gate ignores
     # positions it does not know instead of rejecting the whole policy.
     html_injection_positions: list[str] | None = None
+    # Audit #233: set when ``decoys[].path`` / ``decoys[].body`` / ``html_injection`` hold ``{{HONEY:<slot>:<asset id>}}``
+    # placeholders instead of honeytoken / canary values. The Gate derives the values itself with a key that never
+    # travels through this API (``deception.gate_derive_key``), so a stolen ``gate``-scoped token does not reveal them.
+    # None = the values are in the policy (the behaviour before #233, and the default).
+    honey_derivation: HoneyDerivation | None = None
 
 
 class DeceptionKind(StrEnum):

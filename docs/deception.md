@@ -167,8 +167,11 @@ DB が初期化されていない文脈（他モジュールの単体テスト�
 
 > **gate トークンの漏えい＝デセプション配置の漏えい**（監査 #33）。Gate ポリシー（`GET /api/v1/gate/policy`、`gate`
 > スコープ）にはデコイ経路・レンダリング済みデコイ本文（ハニートークン値入り）・AI カナリア文・カナリアヘッダが入る。
-> `gate` スコープは Gate 専用トークンに限定する（CLI の既定は `ingest` のみ）。ポリシーからハニートークン値を外し
-> Gate 側で HMAC 派生させる案は未実装（`docs/handoff/2026-11-21-audit-tokens-roles.md`）。
+> `gate` スコープは Gate 専用トークンに限定する（CLI の既定は `ingest` のみ）。**値は `deception.gate_derive_key`（任意、監査 #233）で
+> ポリシーから外せる**: 鍵をサーバーと全 Gate にポリシー API の外で渡すと、ポリシーは `{{HONEY:<slot>:<資産 ID>}}` と鍵の指紋だけを
+> 運び、Gate が `HMAC-SHA512(鍵, ラベル | slot | 資産 ID)` で値を作って配る。サーバーも同じ値を索引に入れるので `deception.trip` は
+> そのまま動く（`tests/deception/test_gate_derive.py`）。既定は無効（値がポリシーに入る。起動ログと `/api/v1/health` の
+> `checks.deception_policy` が警告）。詳細・更新順序・ローテーション・食い違い時の挙動は docs/gate.md §5。
 
 - `GatePolicy.decoys`: 完全一致ルートを優先し、次に最長の前方一致（`*` 終端）。デコイ応答は上流へ転送しない。
 - デコイ応答は **1 リクエストにつき 1 イベント**（`kind=deception`, `deception.asset_id` 付き, `http` も埋める）。
@@ -193,21 +196,48 @@ DB が初期化されていない文脈（他モジュールの単体テスト�
 | Method | Path | 権限 | 入出力 |
 |---|---|---|---|
 | GET | /assets | user | `?kind&enabled` → `DeceptionAsset[]` |
-| POST | /assets | analyst | `DeceptionAssetIn` → `DeceptionAsset`（422 検証エラー / 409 トークン・パス重複） |
+| POST | /assets | analyst | `DeceptionAssetIn` + `force`（既定 false）→ `DeceptionAsset`（422 検証エラー / 409 トークン・パス重複・上流が応答しているパス） |
+| GET | /assets/{id} | user | → `DeceptionAsset` |
+| PATCH | /assets/{id} | analyst | `DeceptionAssetUpdate`（`token: null` でローテーション、kind は不変。パス変更・有効化は上流確認の対象、`force` で上書き） |
+| DELETE | /assets/{id} | analyst | 204（トリップ履歴は残る） |
+| GET | /trips | user | `?asset_id&source_ip&limit&offset` → `Page[Event]`（各イベントに `deception` 情報を付与、新しい順） |
+| GET | /diagnostics | user | → `DeceptionDiagnostics{upstream_check{enabled, window_days, max_events, gate_events_in_window}, seed_skipped[], seed_unverified[]}`（上流確認の設定と、シードで作らなかった / 確認できなかった既定） |
+| GET | /preview/{id} | analyst | `?path`（迷路のページ）→ `DeceptionPreview{asset_id, path, content_type, body, status_code, headers, served, extra_paths}` |
 
 パスの検証（監査 #65。`service._gate_safe_path`）: Gate はデコイを **全訪問者に** 返し上流へ転送しないので、Gate と同じ
 `gate.policy.normalize_path`（URL デコード後も）で `/` になるパス（`/.`、`//`、`/a/..`、`/%2e` …）は 422。前方一致（`*` 終端）は
 `*` の前に完全なセグメントが 1 つ以上必要（`/admin/*` は可、`/a*` は `/about`・`/api/…` まで奪うので 422）。保存するパスは Gate で
 正規化した形（`/a/../.env` → `/.env`）なので重複は 409 になる。respond の `deploy_canary` も `create_asset` を通るので同じ検証。
 検証前に作られた行がルートを指していても `render.shadows_site()` で Gate に渡さない（警告ログ）。
-未対応: 作成時に直近の `gate.http` で同じパスが上流から 2xx/3xx を返していないかの確認（409 + force）、承認画面での
-「全利用者に影響」表示、既定シードの事前確認（監査 #65 の (c)〜(e)）。
 
-| GET | /assets/{id} | user | → `DeceptionAsset` |
-| PATCH | /assets/{id} | analyst | `DeceptionAssetUpdate`（`token: null` でローテーション、kind は不変） |
-| DELETE | /assets/{id} | analyst | 204（トリップ履歴は残る） |
-| GET | /trips | user | `?asset_id&source_ip&limit&offset` → `Page[Event]`（各イベントに `deception` 情報を付与、新しい順） |
-| GET | /preview/{id} | analyst | `?path`（迷路のページ）→ `DeceptionPreview{asset_id, path, content_type, body, status_code, headers, served, extra_paths}` |
+**上流の既存ルートの確認（監査 #226、`deception/upstream.py`）**: デコイは Gate が全訪問者に返すので、上流が実際に提供している
+パスに置くと、そのパスへの正規のリクエストもデコイになる。そこで、デコイの **作成**、**パスの変更**、**無効 → 有効** の前に、直近
+`deception.upstream_check_window_days`（既定 7）日の `gate.http` イベントを調べる。同じパス（Gate と同じ照合キー。前方一致のデコイ
+なら前方一致）に **上流が 2xx/3xx を返した** イベントがあれば **409**。本文に「件数・最後に見た時刻・ステータス」を入れる
+（値は保存済み＝マスク済みのイベントから。件数は走査上限 `upstream_check_max_events` に達すると「at least N」）。
+`POST` / `PATCH` の本文に `force: true` を付けると上書きして作成する。監査ログ（`deception.asset.create` / `update`）の details に
+`force: true`、`upstream_check`（`upstream_route_found` / `clear` / `unverified` / `off`）と、見えていた件数・最後の時刻・ステータスを残す。
+- 「上流の応答」の見分け方: Gate が自分で返した応答（デコイ・`deceive`・遮断・レート制限・`gate.protected_paths` の 404・上流エラー等）は
+  タグ `gate:decoy` / `gate:deceive` / `gate:blocked` ... が付く（ラベル `gate.action` が `proxy` 以外）。これらは件数に入れない。
+  デコイ自身の 200 を「上流が 2xx」と数えると、自分のデコイを作り直せなくなるため。
+- 上限・負荷: 時刻（索引）・データセット・ステータス・パス末尾セグメントの部分一致（大文字小文字を区別しない）で SQL を絞り、新しい順に
+  最大 `upstream_check_max_events` 件だけ読む。全件走査にはならないが、パスの部分一致に索引は無いので、窓が広く `gate.http` が
+  非常に多い環境では窓を狭める。イベントの保持期間（`retention.events_days`）より長い窓は意味がない。
+- **確かめられないこと**: 見えるのは「窓の間に Gate 経由で誰かが要求したパス」だけ。誰も要求していないパスは「提供していない」の証明ではない。
+  `gate.http` が 1 件も無い新規環境（Gate 未接続を含む）では何も確かめられないので、従来どおり作成する
+  （`GET /deception/diagnostics` の `gate_events_in_window` が false、監査の `upstream_check` は `unverified`）。
+  センサーは取込トークンを持つ送信者で、送られたイベントをそれ以上は認証しない（偽のイベントでデコイ作成を妨害できる）。
+  無効のまま作る資産は配信されないので確認しない。パスの綴りの別形（`%2e` 等）で、パス末尾セグメントの部分一致にも当たらないものは見落とす。
+- 自動の経路（respond の `deploy_canary`）は **force しない**。上流に同名のルートがあれば、承認後の実行が「`deploy_canary refused: ...`」で
+  失敗し、デコイは作られない。意図して置くなら API で `force: true` を付けて人が作る。
+- 承認画面（対処の承認ダイアログ）には、`deploy_canary` のときだけ「全利用者に影響」の注意書きが出る。
+
+**既定シードの確認**: `deception.decoy_paths` / AI カナリア（有効のもの）/ 迷路も同じ確認を通す。上流が応答しているパスの既定は
+**作らない**（警告ログ + 監査 `deception.seed` の `skipped_upstream_route` + `GET /deception/diagnostics` の `seed_skipped`）。次回の起動で
+再度確かめ、窓の間に上流の応答が無くなっていれば作られる。`gate.http` がまだ無い環境では確認できず、**従来どおり作る**（`seed_unverified` に
+パスを出し、INFO ログ）。無効で作る既定（`/robots.txt` `/llms.txt`）は確認しない。既に作成済みの資産は起動時に再評価しない。
+`/.env` のような既定が「上流が 200 を返している」で外れた場合は、本物の `.env` が公開されている可能性もある（`gate.protected_paths` で 404 にする、§6）。
+
 
 bus `deception.tripped`: `{asset_id, asset_kind, asset_name, event_id, source_ip, session_id, trip_type,
 ai_canary_followed, provenance, timestamp}`（`provenance` は `direct` / `passive` / `induced`、§5。`ai_canary_followed` は
@@ -227,6 +257,9 @@ ai_canary_followed, provenance, timestamp}`（`provenance` は `direct` / `passi
 | `deception.downgrade_browser_induced` | true | ブラウザのクロスサイト/サブリソース要求を `induced`（low・AI 断定なし）にする。false で従来どおり（経路だけの `passive` は常に有効） |
 | `deception.decoy_paths` | 5 パス | 起動時にシードするデコイ |
 | `deception.labyrinth_enabled` / `labyrinth_max_depth` / `labyrinth_prefix` | false / 8 / `/archive/` | 迷路 |
+| `deception.upstream_check_enabled` | true | 作成・パス変更・有効化・シードの前に、上流が同じパスに 2xx/3xx を返していないか確認する（#226）。false で従来どおり |
+| `deception.upstream_check_window_days` | 7 | 確認で遡る日数（1〜90） |
+| `deception.upstream_check_max_events` | 5000 | 1 回の確認で読むイベントの上限（100〜100000）。超えたら「at least N」 |
 
 そのほか: 指示文 `templates.canary_sentences()`、デコイ本文 `templates.py`、深さ閾値
 `deception_trip.LABYRINTH_CRITICAL_DEPTH`、事前描画ページ数 `labyrinth.DEFAULT_MAX_PAGES`、

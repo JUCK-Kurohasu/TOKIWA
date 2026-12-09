@@ -105,8 +105,19 @@ TOKIWA Agent 发送过来的主机信息。标签页：**Ports**（端口：监�
 - 外部链接只有指向允许站点（NVD、MITRE、CISA、JVN、OSV、FIRST）的 https 页面时才可点击，并在显示名称旁显示实际主机名。
   其他链接显示为不可点击的文本，并附上主机名和“链接已禁用”（link disabled）。
 - 显示名称是 URL 形式但与实际链接目标不同时，会显示“显示名称与链接目标不一致”（label and destination differ）警告。
+- 指向同一会话工具结果（事件的正文、路径等遥测数据，攻击者可以写入）中出现过的 URL 的链接，即使在允许的站点上也不可点击
+  （会显示“link disabled: from a tool result”（链接已禁用：来自工具结果）及原因）。如果事件把 `host` 和 `path` 分别作为不同的项目返回，
+  而 LLM 把它们拼成了一个 URL，处理方式相同。协议的差异（http / https）、`#` 之后的部分、主机名的大小写以及末尾的 `/`
+  都视为同一个 URL。当服务器无法列全 URL（超过 500 个）时，会从安全一侧出发，禁用所有外部链接。
+  重新打开已保存的会话时同样适用此规则。`lookup_vuln` 返回的参考链接也在其中（请从漏洞页面打开）。
+  如果不需要，请设置 `copilot.block_tool_result_urls: false`。
 
-允许的站点可在 `frontend/src/components/common/linkPolicy.ts` 的 `EXTERNAL_LINK_ALLOWLIST` 中修改（需要重新构建）。
+管理员可在 Copilot 界面左下角的“Link domains”（链接允许域名）中于运行时更改允许的站点（每行一个，在审计日志中记录为
+`copilot.link_policy.update`）。格式与通知的 `notify.allowed_hosts` 相同：`example.com` 只表示该主机，
+`.example.com` 表示该域名及其所有子域名。不能使用通配符（`*`）、IP 地址、协议、端口和路径。
+`.co.jp` 这样的公共后缀以及 `.github.io` 等共享托管，不能在此界面中添加（在配置文件中可以，但
+不建议）。“Reset to default”（恢复默认）会回到 `copilot.link_allowed_domains`。API 为 `GET/PUT/DELETE /api/v1/copilot/link-policy`
+（GET 面向所有用户，PUT/DELETE 仅限管理员）。
 
 ### Incidents（安全事件）
 

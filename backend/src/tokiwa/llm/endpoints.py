@@ -13,14 +13,24 @@ Rules for runtime-set URLs (static env / YAML values are the operator's and are 
   broadcast and known metadata endpoints are refused, including numeric spellings that resolvers accept
   (``2852039166``, ``0xa9.0xfe.0xa9.0xfe``, ``::ffff:169.254.169.254``).
 
-TODO(verify): a *hostname* that resolves to a link-local / metadata address is not caught (no DNS lookup at
-validation time, and the HTTP clients resolve again later). The key binding in ``tokiwa.llm.settings`` still keeps
-the stored key from being sent to a host it was not entered for. Where to adjust: :data:`METADATA_HOSTS`,
-:data:`METADATA_IPS`, :data:`LOOPBACK_NAMES`.
+Names (audit #228): a hostname is also resolved - when the URL is saved (:func:`check_resolved`, called from
+``tokiwa.llm.settings.update_config``) and again before the gateway uses a runtime-set endpoint (a cached check in
+``LLMGateway``) - and refused if any returned address is link-local / metadata / unspecified / multicast / broadcast (the
+numeric rules above, same :func:`_forbidden_ip`) or, for a name that is not itself a loopback spelling, loopback.
+Private RFC 1918 / ULA addresses are *allowed* for names exactly as they are for numeric URLs (a LAN inference server
+behind ``https://llm.corp.example``); tighten :func:`forbidden_resolved_reason` if you want them refused too.
+
+TODO(verify): DNS rebinding is not closed. The check resolves, the HTTP client resolves again at connect time, and a
+name with a short TTL can answer differently the second time. Closing it means connecting to the checked address
+(a custom ``http_client`` / transport on the anthropic SDK and on httpx for openai_compat, with SNI / Host kept as the
+name) - to be done inside ``tokiwa.llm.gateway`` only (AGENTS.md section 2-4). Until then the key binding in
+``tokiwa.llm.settings`` and the https requirement are what limit the damage. Where to adjust: :data:`METADATA_HOSTS`,
+:data:`METADATA_IPS`, :data:`LOOPBACK_NAMES`, :func:`forbidden_resolved_reason`.
 """
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import socket
 from urllib.parse import urlsplit
@@ -109,3 +119,65 @@ def validate_runtime_base_url(url: str) -> str:
             "tokiwa.yaml instead of the UI"
         )
     return value.rstrip("/")
+
+
+class EndpointResolutionError(ValueError):
+    """The endpoint's host name resolves to an address that is not allowed (or does not resolve at all)."""
+
+
+def _resolve(host: str) -> list[IPAddress]:
+    """Blocking name resolution (``getaddrinfo``): every address the name maps to. Tests replace this function."""
+    infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    out: list[IPAddress] = []
+    for info in infos:
+        addr = str(info[4][0]).split("%", 1)[0]  # drop an IPv6 zone id
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        if ip not in out:
+            out.append(ip)
+    return out
+
+
+def forbidden_resolved_reason(host: str, ips: list[IPAddress]) -> str | None:
+    """Why a name that resolved to ``ips`` must not be used as an LLM endpoint (None = fine)."""
+    loopback_name = is_loopback_host(host)
+    for ip in ips:
+        reason = _forbidden_ip(ip)
+        if reason:
+            return reason
+        mapped = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) else None
+        if (mapped or ip).is_loopback and not loopback_name:
+            return "loopback address"
+    return None
+
+
+def check_resolved_blocking(url: str, *, require_resolvable: bool = True) -> None:
+    """Resolve the URL's host name and raise :class:`EndpointResolutionError` for a forbidden answer.
+
+    Numeric hosts were fully judged by :func:`validate_runtime_base_url`, so they are skipped. ``require_resolvable``
+    False (the pre-call check) lets an unresolvable name through: the HTTP client fails by itself, and a DNS outage
+    must not be reported as a security refusal.
+    """
+    host = (urlsplit(url.strip()).hostname or "").rstrip(".").lower()
+    if not host or _parse_ip(host) is not None:
+        return
+    try:
+        ips = _resolve(host)
+    except OSError as exc:
+        if require_resolvable:
+            raise EndpointResolutionError(
+                f"the host name {host!r} does not resolve ({type(exc).__name__}); check the spelling and DNS"
+            ) from None
+        return
+    reason = forbidden_resolved_reason(host, ips)
+    if reason:
+        # The address is not echoed: this text reaches the API response, and an internal address is what a probing
+        # admin session wants to learn.
+        raise EndpointResolutionError(f"the host name {host!r} resolves to a {reason}, which is not allowed")
+
+
+async def check_resolved(url: str, *, require_resolvable: bool = True) -> None:
+    """:func:`check_resolved_blocking` off the event loop (``getaddrinfo`` blocks)."""
+    await asyncio.to_thread(check_resolved_blocking, url, require_resolvable=require_resolvable)

@@ -36,6 +36,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tokiwa.access_log import record_access_detached
 from tokiwa.config import Settings, get_settings
+from tokiwa.copilot.linkpolicy import (
+    UntrustedUrls,
+    blocking_enabled,
+    urls_from_blocks,
+    urls_from_tool_content,
+)
 from tokiwa.copilot.prompts import (
     COPILOT_PROMPT,
     FINAL_ANSWER_NOTE,
@@ -438,6 +444,30 @@ def _done(
     }
 
 
+def untrusted_urls_of(
+    rows: Sequence[CopilotMessageRow], context: dict[str, Any] | None = None
+) -> UntrustedUrls:
+    """URLs the conversation's telemetry-derived content contains (issue #237, see ``copilot.linkpolicy``).
+
+    All stored tool results of the conversation, not only the current turn, plus the frozen context snapshot (also
+    built from telemetry). Empty when ``copilot.block_tool_result_urls`` is off.
+    """
+    out = UntrustedUrls()
+    if not blocking_enabled():
+        return out
+    snapshot = (context or {}).get(SNAPSHOT_KEY)
+    if isinstance(snapshot, str):
+        urls_from_tool_content(snapshot, out)
+    for row in rows:
+        if row.role == "tool":
+            urls_from_blocks((b for b in (row.blocks or []) if isinstance(b, dict)), out)
+    return out
+
+
+def _url_fields(urls: UntrustedUrls) -> dict[str, Any]:
+    return {"untrusted_urls": urls.as_list(), "untrusted_urls_truncated": urls.truncated}
+
+
 async def run_turn(conversation_id: str, user: User, content: str) -> AsyncIterator[dict[str, Any]]:
     """Process one analyst message; yields SSE event dicts and always ends with a ``done`` event."""
     if conversation_id in _active:
@@ -514,6 +544,8 @@ async def _run_turn(conversation_id: str, user: User, content: str) -> AsyncIter
     tier = LLMTier(cfg.tier)
     max_iterations = max(1, cfg.max_tool_iterations)
     call_ids: list[str] = []
+    # Every text event carries the URLs seen in tool results so far; the client refuses to link them (#237).
+    untrusted = untrusted_urls_of(rows, {**context, SNAPSHOT_KEY: snapshot})
 
     for iteration in range(1, max_iterations + 1):
         turn, status, error, call_id = await gateway.chat(
@@ -560,11 +592,24 @@ async def _run_turn(conversation_id: str, user: User, content: str) -> AsyncIter
         )
         messages.append({"role": "assistant", "content": copy.deepcopy(blocks)})
         if turn.text:
-            yield {"type": "text", "text": turn.text, "final": not calls, "message_id": assistant.id}
+            yield {
+                "type": "text",
+                "text": turn.text,
+                "final": not calls,
+                "message_id": assistant.id,
+                **_url_fields(untrusted),
+            }
         if not calls:
-            yield _done(
-                conversation_id, "end_turn", message_id=assistant.id, iterations=iteration, call_ids=call_ids
-            )
+            yield {
+                **_done(
+                    conversation_id,
+                    "end_turn",
+                    message_id=assistant.id,
+                    iterations=iteration,
+                    call_ids=call_ids,
+                ),
+                **_url_fields(untrusted),
+            }
             return
 
         for call in calls:
@@ -588,6 +633,8 @@ async def _run_turn(conversation_id: str, user: User, content: str) -> AsyncIter
                 "summary": ex.summary,
             }
         result_blocks = [ex.block() for ex in executions]
+        if blocking_enabled():
+            urls_from_blocks(result_blocks, untrusted)
         if iteration == max_iterations - 1:
             result_blocks.append({"type": "text", "text": FINAL_ANSWER_NOTE})
         meta = {

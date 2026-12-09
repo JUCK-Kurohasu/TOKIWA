@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import ColumnElement, func, select
 
+from tokiwa.access_log import record_access
 from tokiwa.api.deps import AnalystUser, CurrentUser, DbSession
 from tokiwa.api.routes.alerts import parse_enum_list
 from tokiwa.audit import record_audit
@@ -29,7 +30,7 @@ _MAX_DETAIL_ACTIONS = 200
 @router.get("", response_model=Page[Incident])
 async def list_incidents(
     session: DbSession,
-    _: CurrentUser,
+    user: CurrentUser,
     status_: str | None = Query(None, alias="status", description="comma-separated IncidentStatus values"),
     severity: str | None = Query(None, description="comma-separated Severity values"),
     actor_type: str | None = Query(None, description="comma-separated ActorType values"),
@@ -57,6 +58,8 @@ async def list_incidents(
         .scalars()
         .all()
     )
+    filters = {"status": status_, "severity": severity, "actor_type": actor_type, "offset": offset or None}
+    await record_access(session, user, "incidents.list", filters=filters, count=len(rows))  # audit #235
     return Page[Incident](
         items=[Incident.model_validate(r) for r in rows], total=int(total), limit=limit, offset=offset
     )
@@ -70,7 +73,7 @@ async def _get_row(session: DbSession, incident_id: str) -> IncidentRow:
 
 
 @router.get("/{incident_id}", response_model=IncidentDetail)
-async def get_incident(incident_id: str, session: DbSession, _: CurrentUser) -> IncidentDetail:
+async def get_incident(incident_id: str, session: DbSession, user: CurrentUser) -> IncidentDetail:
     row = await _get_row(session, incident_id)
     alerts = (
         (
@@ -99,6 +102,9 @@ async def get_incident(incident_id: str, session: DbSession, _: CurrentUser) -> 
     detail = IncidentDetail.model_validate(row)
     detail.alerts = [Alert.model_validate(a) for a in alerts]
     detail.actions = [ResponseAction.model_validate(a).model_dump(mode="json") for a in actions]
+    await record_access(
+        session, user, "incidents.get", target=incident_id, count=1 + len(alerts)
+    )  # audit #235
     return detail
 
 

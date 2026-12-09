@@ -14,9 +14,17 @@
  *   {@link EXTERNAL_LINK_ALLOWLIST}, are clickable. Others are still reported (kind "external", allowed=false)
  *   so the renderer can show them as plain text together with the real host name.
  * - Anything else (javascript:, data:, protocol-relative "//", relative "x/y", malformed) → null (plain text).
+ * - Tool-result URLs (issue #237): the Copilot server sends the URLs that appeared in the conversation's tool
+ *   results (telemetry an attacker can write). A link whose {@link urlKey} is among them is never clickable,
+ *   even on an allowed host. See {@link buildBlockedKeys}.
  *
- * Where to adjust: add hosts to EXTERNAL_LINK_ALLOWLIST (suffix match on registrable domains you trust),
- * or pass `externalLinks="any"` to <SafeMarkdown> for a trusted, non-LLM source.
+ * Allow-list format = the server's `notify.allowed_hosts`: "example.com" matches that host only,
+ * ".example.com" the domain and every subdomain (no other wildcards).
+ *
+ * Where to adjust: the Copilot page loads the effective list from the server (admins edit it there; the default
+ * is `copilot.link_allowed_domains`). EXTERNAL_LINK_ALLOWLIST is the fallback while that is loading / failed and
+ * for other callers; keep it equal to the server default. Or pass `externalLinks="any"` to <SafeMarkdown> for a
+ * trusted, non-LLM source.
  */
 
 /** UI routes an answer may link to (same tab). Keep in sync with `src/pages/<name>/route.tsx` paths. */
@@ -37,21 +45,22 @@ export const INTERNAL_LINK_PREFIXES: readonly string[] = [
 ];
 
 /**
- * External hosts rendered as clickable links (https only). A host matches when it equals an entry or is a
- * subdomain of it. Deliberately excludes general hosting sites (github.com, *.github.io, pastebins …): anyone
- * can publish a look-alike page or receive query strings there.
+ * External hosts rendered as clickable links (https only): "example.com" = that host, ".example.com" = the domain
+ * and every subdomain. Deliberately excludes general hosting sites (github.com, *.github.io, pastebins …): anyone
+ * can publish a look-alike page or receive query strings there. Equal to the server's
+ * `copilot.link_allowed_domains` default.
  */
 export const EXTERNAL_LINK_ALLOWLIST: readonly string[] = [
-  "nvd.nist.gov",
-  "cve.org",
-  "cve.mitre.org",
-  "attack.mitre.org",
-  "cwe.mitre.org",
-  "capec.mitre.org",
-  "cisa.gov",
-  "jvn.jp",
-  "osv.dev",
-  "first.org",
+  ".nvd.nist.gov",
+  ".cve.org",
+  ".cve.mitre.org",
+  ".attack.mitre.org",
+  ".cwe.mitre.org",
+  ".capec.mitre.org",
+  ".cisa.gov",
+  ".jvn.jp",
+  ".osv.dev",
+  ".first.org",
 ];
 
 export type LinkTarget =
@@ -80,11 +89,18 @@ export function isAllowedInternalPath(pathname: string): boolean {
 
 export function isAllowedExternalHost(host: string, allowlist: readonly string[] = EXTERNAL_LINK_ALLOWLIST) {
   const h = host.toLowerCase().replace(/\.$/, "");
-  return allowlist.some((d) => h === d || h.endsWith(`.${d}`));
+  return allowlist.some((raw) => {
+    const e = raw.trim().toLowerCase();
+    if (!e || e === ".") return false;
+    return e.startsWith(".") ? h === e.slice(1) || h.endsWith(e) : h === e;
+  });
 }
 
 /** Classify a link target from untrusted text. See the module comment for the rules. */
-export function safeHref(raw: string): LinkTarget | null {
+export function safeHref(
+  raw: string,
+  allowlist: readonly string[] = EXTERNAL_LINK_ALLOWLIST,
+): LinkTarget | null {
   if (!raw || UNSAFE_IN_HREF.test(raw)) return null;
 
   if (raw.startsWith("/")) {
@@ -111,7 +127,11 @@ export function safeHref(raw: string): LinkTarget | null {
     const host = u.hostname;
     if (!host) return null;
     const allowed =
-      u.protocol === "https:" && !u.username && !u.password && !u.port && isAllowedExternalHost(host);
+      u.protocol === "https:" &&
+      !u.username &&
+      !u.password &&
+      !u.port &&
+      isAllowedExternalHost(host, allowlist);
     return { kind: "external", internal: false, href: u.href, host, allowed };
   }
   return null;
@@ -144,4 +164,48 @@ export function labelMismatch(label: string, target: LinkTarget): boolean {
   if (claimed == null) return false;
   if (target.kind === "internal") return true;
   return claimed.replace(/^www\./, "") !== target.host.toLowerCase().replace(/^www\./, "");
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Tool-result URLs (issue #237)
+// ---------------------------------------------------------------------------------------------------------
+
+const UNRESERVED = /^[A-Za-z0-9\-._~]$/;
+
+/** Decode %XX of unreserved characters, upper-case the rest of the escapes ("%2f" and "%2F" are one URL). */
+function normalizeEscapes(s: string): string {
+  return s.replace(/%([0-9a-fA-F]{2})/g, (_m, hex: string) => {
+    const ch = String.fromCharCode(Number.parseInt(hex, 16));
+    return UNRESERVED.test(ch) ? ch : `%${hex.toUpperCase()}`;
+  });
+}
+
+/**
+ * Comparison key of an http(s) URL: host (lower-case, punycode, no trailing dot, port only when not the default),
+ * path (dot segments resolved by the URL parser, no trailing slash) and query, with equivalent percent-escapes
+ * folded. The scheme, credentials and fragment are ignored: `http://` vs `https://`, `#x` and a final "/" must
+ * not be a way around the rule. null = not an http(s) URL.
+ */
+export function urlKey(raw: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  const host = u.host.toLowerCase().replace(/\.(?=$|:)/, "");
+  if (!host) return null;
+  const path = normalizeEscapes(u.pathname).replace(/\/+$/, "");
+  return `${host}${path}${normalizeEscapes(u.search)}`;
+}
+
+/** Keys of the URLs the server reports as coming from tool results (see `untrusted_urls` of the Copilot API). */
+export function buildBlockedKeys(urls: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const u of urls) {
+    const k = urlKey(u);
+    if (k) out.add(k);
+  }
+  return out;
 }

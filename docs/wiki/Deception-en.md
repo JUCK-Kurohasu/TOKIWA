@@ -47,6 +47,8 @@ If you enable them, check that they do not conflict with the app's own content.
 
 > Even if you **delete** an asset, it comes back at the next start as long as it remains in the settings. To stop it, **disable** it or remove it from the settings.
 
+Before creating them, the enabled default decoys check that **the upstream is not actually answering at that path** (see "Cannot place at a path the upstream is answering" below). A default that is answered is not created, and the path and the reason appear in the server log and in `GET /api/v1/deception/diagnostics` (it is checked again at the next start). In a new environment where no Gate has reported anything yet, nothing can be checked, so they are created as before (this shows as `seed_unverified` in the diagnostics).
+
 ## When something is detected
 
 | Classification | Severity | Meaning |
@@ -80,6 +82,16 @@ You can also add traps in response to an incident with the `deploy_canary` respo
 
 Traps are returned to **every visitor** and never forwarded to the app you protect. Paths that would replace the whole site (`/.`, `//`, `/a/..` and others that mean the same as `/`) and prefix routes without a complete segment before `*` (`/a*` would also take `/about` and `/api/…`; write `/admin/*` instead) are therefore rejected.
 
+### Cannot place at a path the upstream is answering
+
+When you **create a decoy, change its path, or enable it from disabled**, the request is refused with **409** if, in the last 7 days of Gate events, **the app you protect returned 2xx / 3xx** for the same path (for a prefix decoy, also for paths under it). The body carries the number of matches found, the last time and the status. A 200 that the Gate itself served as a decoy is not counted. To place it on purpose, add `force: true` to the request (it is recorded in the audit log).
+
+- You can only see paths that someone requested through the Gate in this period. A path nobody requested may exist even though the check cannot show it. In an environment with no Gate events at all, nothing can be checked and the decoy is created as before.
+- The automatic `deploy_canary` never uses `force`. If the path exists upstream, the execution after approval fails with the reason. Only for `deploy_canary`, the approval screen shows a notice that it "affects all users".
+- The period, the number of events read, and turning the check off are controlled by the following settings.
+
+When the page's create or enable request is refused with a 409, it shows the body (how many upstream answers were seen, the latest time and status) and resends the same request with `force: true` only after you press "Create anyway (may affect all users)"; `force` is never sent by default. Default decoys that were not created (the upstream answered) or could not be verified (`seed_skipped` / `seed_unverified` in the diagnostics) appear as a notice at the top of the Deception page, and the `deception_policy` health check is shown in the readiness card of Settings > System: a warning in the attention color, degraded in the bad color.
+
 ## Main settings (`deception.*`)
 
 | Key | Default | Description |
@@ -94,6 +106,9 @@ Traps are returned to **every visitor** and never forwarded to the app you prote
 | `downgrade_browser_induced` | true | Treat trips that the browser sent from another site or as a page part as "induced" (low, not taken as proof of an AI) |
 | `labyrinth_enabled` | false | Labyrinth |
 | `labyrinth_prefix` / `labyrinth_max_depth` | `/archive/` / 8 | Location and depth of the labyrinth |
+| `upstream_check_enabled` | true | Before creating, changing the path of, or enabling a decoy, and before creating the defaults, check that the upstream is not returning 2xx / 3xx at the same path. false skips the check |
+| `upstream_check_window_days` | 7 | How many days back the check looks (1–90) |
+| `upstream_check_max_events` | 5000 | Upper limit on events read per check (100–100000). Above it the result is "at least N" |
 
 Disable `html_injection` if the app has a mechanism that sends the page DOM back to the server (session replay and the like).
 
@@ -102,7 +117,14 @@ Disable `html_injection` if the app has a mechanism that sends the page DOM back
 - **A leaked Gate token (`gate` scope) leaks your whole deception layout.** The Gate policy contains the decoy paths,
   honeytoken values and AI-canary text, so an attacker holding it can walk around every trap. Give the `gate` scope only
   to Gate tokens (`tokiwa token create` defaults to `ingest` only), and if a leak is suspected, revoke the token and
-  rotate the asset tokens.
+  rotate the asset tokens. **The values alone can be taken out**: if you set `deception.gate_derive_key` (a hex key made with `tokiwa gate derive-key`)
+  on the server and every Gate outside the policy API (an environment variable, or a secret file via `…_KEY_FILE`), the policy carries
+  only placeholders and the key fingerprint instead of the values, and the Gate makes the values itself and serves them (the server detects with the same values).
+  It is off by default, and while it is off the startup log and `deception_policy` in `/api/v1/health` warn. Update all Gates first,
+  then put the key on the server. If the key differs between the server and a Gate, a trap being touched goes undetected, so the Gate compares fingerprints and,
+  on a mismatch or a missing key, serves neither decoys nor injected HTML, and reports it with a `gate.health` event (a medium alert) and `/__tokiwa/health`.
+  Keeping the old key in the server's `deception.gate_derive_old_keys` keeps detecting values handed out before a rotation.
+  The routes and wording of decoys can still be read even with derivation, so how you handle the `gate` scope does not change.
 - Fake credentials and canary values inside decoys are derived from `data_dir/deception.key` (a key ring). Rotating the login signing key `secret.key` does not change them. Include the file in backups; to rotate, add a new key as the first line and keep the old lines (old values keep being detected; see the backup section of [Installation](Installation-en)).
 - Place traps **only on your own organization's assets**. TOKIWA does not strike back at the attack source or send back malware-like payloads.
 - How strong the wording of the hidden instructions is, which language they use, and whether to place them in robots.txt / llms.txt are operational decisions. Before deploying,

@@ -87,7 +87,7 @@ deception:
 | `server.cors_origins` | `["http://localhost:5173"]` | UI を別オリジンから配信する場合のみ。Cookie は使わないので credentials モードは無効（JWT は Authorization ヘッダ。#232） |
 | `server.static_dir` | なし | ビルド済み UI（`frontend/dist`）。指定すると `/` で配信 |
 | `server.data_dir` | `./data` | データの保存先（署名鍵など） |
-| `server.secret_key` | 自動生成 | ログイン（JWT）の署名鍵（32 文字以上）。未設定・空なら `data_dir/secret.key`（権限 0600）に生成・保存 |
+| `server.secret_key` | 自動生成 | ログイン（JWT）の署名鍵（32 文字以上）。未設定・空なら `data_dir/secret.key`（権限 0600）に生成・保存。画面から入れた LLM の API キーの暗号化にも使うので、変更・削除するとそのキーを入れ直す必要がある（LLM のページに表示される） |
 | `server.token_ttl_minutes` | 720 | ログインの有効時間 |
 | `auth.setup_code_required` | `true` | 初回セットアップ（最初の管理者作成）に、起動ログと `data_dir/setup-code` に出る 1 回限りのコードを要求する |
 | `server.max_body_bytes` | 1048576（1 MiB） | リクエストボディの上限。超えると 413。インジェスト以外の全 API に適用 |
@@ -162,6 +162,7 @@ deception:
 | `max_concurrent` | 4 | 同時トリアージ数 |
 | `incident_window_minutes` | 60 | アラートを同じインシデントに束ねる時間幅 |
 | `max_evidence_events` | 25 | LLM に渡す証拠イベントの最大数 |
+| `evidence_block_chars` / `evidence_event_max_chars` | 40000 / 4000 | LLM に渡す証拠イベント全体の文字数予算と 1 件あたりの上限。予算は件数で公平に分け、ヘッダ名などで 1 件が膨らんでも他のイベントの path / query / body が切り捨てられない。収まらないイベントはプロンプトからも、LLM が引用できる証拠 ID からも外れる。ゲートウェイの入力上限が小さいときは自動で縮む |
 | `campaign_min_ips` | 4 | 証拠に同じキャンペーンのアドレスがこの数以上あれば、遮断等を接頭辞 1 件で提案する（自動承認されない） |
 | `sweep_max_per_run` / `sweep_interval_seconds` | 20 / 60 | 判定が付かないまま残ったアラート（再起動・処理中の停止）を重大度の高い順に拾い直す件数と間隔（0 で無効）。滞留数は `/api/v1/system/info` の `triage_backlog` |
 
@@ -184,6 +185,11 @@ deception:
 ### デセプション（`deception.*`）・インテリジェンス（`intel.*`）
 
 [デセプション（Mirage）](Deception) と [脆弱性インテリジェンス](Threat-Intel) を参照してください。
+
+| キー | 既定 | 説明 |
+|---|---|---|
+| `deception.gate_derive_key` | 未設定 | 設定すると Gate ポリシーからハニートークン・カナリアの値が外れ、Gate が派生させる（監査 #233）。16 バイト以上の 16 進。**サーバーと全 Gate の両方**に同じ値を、環境変数か `TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE` で渡す。未設定のあいだは起動ログと `/api/v1/health` が警告 |
+| `deception.gate_derive_old_keys` | 未設定 | 旧鍵（カンマ・空白区切り）。サーバー側のみ。ローテーション前に配った値を検知し続ける |
 
 ### Gate（`gate.*`）・Agent（`agent.*`）
 
@@ -300,5 +306,7 @@ TOKIWA 自身の不調（センサーの沈黙・LLM 予算・トリアージ滞
 | `copilot.max_tool_iterations` | 8 | 1 回の質問でツールを使う最大回数 |
 | `copilot.min_role` | `analyst` | 会話の作成・送信に必要な最低ロール（`viewer` / `analyst` / `admin`）。1 回の質問で deep ティアを最大 8 回呼び、日次予算は全体共通のため既定で viewer は不可 |
 | `copilot.messages_per_minute` | 6 | ユーザーごとの 1 分あたり送信数の上限（0 で無制限）。超えると 429 |
+| `copilot.link_allowed_domains` | `.nvd.nist.gov` `.cve.org` `.cve.mitre.org` `.attack.mitre.org` `.cwe.mitre.org` `.capec.mitre.org` `.cisa.gov` `.jvn.jp` `.osv.dev` `.first.org` | 回答中の https リンクをクリックできるドメイン。`example.com` はそのホストだけ、`.example.com` はそのドメインと全サブドメイン（`notify.allowed_hosts` と同じ書式）。管理者はコパイロット画面から実行時に上書きできる（上書きが優先。「既定に戻す」でこの値に戻る） |
+| `copilot.block_tool_result_urls` | true | 同じ会話のツール結果（テレメトリ）に現れた URL へのリンクは、許可ドメイン上でもクリック不可にする |
 
 すべての項目は `backend/src/tokiwa/config.py` にあります。Docker 用の例は、リポジトリ直下の `.env.example` を参照してください。

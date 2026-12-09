@@ -420,6 +420,14 @@ class TriageSettings(BaseModel):
     max_concurrent: int = 4
     incident_window_minutes: int = 60
     max_evidence_events: int = 25
+    # Audit #58: size of the ``evidence_events`` block the LLM sees (characters of escaped JSON). The budget is shared
+    # fairly: every event gets at least ``evidence_block_chars / events`` (events that need less leave their share to
+    # the others) and at most ``evidence_event_max_chars``, so one event with huge headers can no longer push the other
+    # events' payloads out of the prompt. It is scaled down automatically when the gateway's input cap
+    # (``llm.max_input_tokens_per_call``) is smaller. Events that cannot fit even in a minimal form are left out of
+    # the prompt *and* out of the ids the model may cite.
+    evidence_block_chars: int = Field(default=40_000, ge=2_000, le=400_000)
+    evidence_event_max_chars: int = Field(default=4_000, ge=300, le=100_000)
     # ADR-0008 C: when the evidence shows this many addresses of one campaign inside its prefix, a network action
     # is proposed once for the prefix (never auto-approved) instead of once per address.
     campaign_min_ips: int = Field(default=4, ge=2)
@@ -578,6 +586,36 @@ class DeceptionSettings(BaseModel):
     # no AI attribution, never a block basis - a third-party page can make any visitor send them (audit #133).
     # A client can claim these headers itself to lower its trips to low (still alerted); false = old behaviour.
     downgrade_browser_induced: bool = True
+    # ---- p9-decoy (audit #226): "does the upstream already serve this path?" check ------------------------------
+    # Creating a decoy (or moving one to another path / enabling one) first looks for recent ``gate.http`` events of the
+    # same path (Gate-normalised; a prefix decoy matches by prefix) that the *upstream* answered with 2xx/3xx
+    # (``gate.action`` = proxy; an answer the Gate gave itself - decoy, deceive, block - never counts). Found: 409,
+    # unless the request carries ``force: true`` (recorded in the audit log). The seeded defaults are checked the same
+    # way and are not created when the upstream already serves that path (reported at GET /api/v1/deception/diagnostics).
+    # Only what the Gate has reported can be seen: with no gate.http event in the window nothing is verified.
+    # window_days: how far back to look (events older than retention.events_days are gone anyway). max_events: at
+    # most this many matching events are read per check (a path hit by more is reported as "at least N"); the
+    # query is narrowed by the indexed timestamp / dataset columns and a case-insensitive match on the path's last
+    # segment, so it does not scan the whole events table. false = never check (old behaviour).
+    upstream_check_enabled: bool = True
+    upstream_check_window_days: int = Field(default=7, ge=1, le=90)
+    upstream_check_max_events: int = Field(default=5000, ge=100, le=100_000)
+    # Audit #233: the Gate policy used to carry the honeytoken / canary VALUES (rendered decoy bodies, the canary
+    # sentences, the /api/internal/<value> landing path), so whoever held a ``gate``-scoped token - and the Gate host
+    # holds one - could read every value and then avoid them. With a key here, the policy carries placeholders plus
+    # the derivation inputs (asset id, slot) instead, and the Gate derives each value itself:
+    # HMAC-SHA512(key, label | slot | asset id), formatted like the other values (tokiwa.deception.gate_derive).
+    # The server derives the same values, so ``deception.trip`` keeps working. The key must reach the server AND every
+    # Gate OUTSIDE the policy API (this setting on both: environment or TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE with a
+    # secret file). >= 16 bytes as hex: python -c "import secrets; print(secrets.token_hex(32))". A server and a Gate
+    # with different keys miss every trip: the policy carries a short fingerprint of the key and the Gate refuses to
+    # serve (and reports, ``tokiwa gate derive-key --fingerprint`` shows it) on a mismatch. Unset (default) = the
+    # behaviour before #233: values in the policy, warned about at startup and in /api/v1/health. Update every Gate
+    # before setting it on the server: a Gate from before #233 would serve the placeholders as text.
+    gate_derive_key: SecretStr | None = None
+    # Retired derivation keys (comma / whitespace separated hex), server side only: values derived with them keep
+    # tripping after a rotation, like the old lines of data_dir/deception.key. Remove them when they should not.
+    gate_derive_old_keys: SecretStr | None = None
 
 
 class GateSettings(BaseModel):
@@ -869,6 +907,30 @@ class CopilotSettings(BaseModel):
     min_role: Literal["viewer", "analyst", "admin"] = "analyst"
     # Per-user messages per minute (0 = unlimited).
     messages_per_minute: int = 6
+    # --- links in answers (audit #97 / #237) ---
+    # External domains whose https links an answer may make clickable ("example.com" = that host only,
+    # ".example.com" = the domain and every subdomain; same format as notify.allowed_hosts). Admins can override the
+    # list at run time (Copilot page -> link domains; stored in settings_kv "copilot.link_policy"); that override wins
+    # until it is reset. The defaults equal the front end's built-in list (nothing changes on upgrade). Deliberately
+    # no general hosting sites (github.com, *.github.io, pastebins ...).
+    link_allowed_domains: list[str] = Field(
+        default_factory=lambda: [
+            ".nvd.nist.gov",
+            ".cve.org",
+            ".cve.mitre.org",
+            ".attack.mitre.org",
+            ".cwe.mitre.org",
+            ".capec.mitre.org",
+            ".cisa.gov",
+            ".jvn.jp",
+            ".osv.dev",
+            ".first.org",
+        ]
+    )
+    # A URL that appeared in a tool result of the conversation (telemetry an attacker can write) is never
+    # clickable in an answer, even on an allowed domain. Turn off only if analysts need to follow reference
+    # links that lookup_vuln returns (they are then unfiltered).
+    block_tool_result_urls: bool = True
 
 
 class RetentionSettings(BaseModel):

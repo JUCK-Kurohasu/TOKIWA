@@ -108,6 +108,7 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
 ## インテル（`routes/intel.py`）
 | GET | /intel/vulns | user | `?q&kev&min_epss&min_cvss&matched&source&severity&limit&offset` → `Page[VulnRecord]`（既定順: KEV→EPSS→CVSS→modified） |
 | GET | /intel/vulns/{id} | user | → `{vuln: VulnRecord, matches: VulnMatch[], advisories: Advisory[]}`（id は CVE または GHSA/JVNDB エイリアス） |
+| GET | /intel/version-preview | user | `?version&ecosystem` → `{input, upstream, revision, kind, normalized}`（#120。資産フォームのプレビュー用。`kind` は `distro` / `maven` / `build` / null。規則は `intel.matcher.split_version` だけが持つ） |
 | GET | /intel/matches | user | `?status&asset_id&vuln_id&kev&min_confidence` → `Page[VulnMatch]`（追加: `asset_name, asset_criticality, vuln_title, kev, epss, cvss_score, vuln_withdrawn_at, vuln_withdrawn`。後ろ 2 つは監査 #132: 提供元が脆弱性全体を取り下げた日時（`data.withdrawn_at`）と、取り下げられたアドバイザリ ID → 日時（`data.withdrawn`、一部のみのこともある）。KEV→EPSS→confidence 順） |
 | PATCH | /intel/matches/{id} | analyst | `{status}` |
 | POST | /intel/matches/rescan | analyst | 全資産×全脆弱性を再照合 → `{evaluated_vulns, matches, new, updated, closed}` |
@@ -137,9 +138,10 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
 
 ## デセプション（`routes/deception.py`）
 | GET | /deception/assets | user | `?kind&enabled` → `DeceptionAsset[]` |
-| POST | /deception/assets | analyst | `DeceptionAssetIn` → `DeceptionAsset`（422 検証 / 409 重複） |
+| POST | /deception/assets | analyst | `DeceptionAssetIn` + `force`（既定 false）→ `DeceptionAsset`（422 検証 / 409 重複・上流がそのパスに 2xx/3xx を返している（#226、`force: true` で上書き。監査に記録）） |
 | GET | /deception/assets/{id} | user | → `DeceptionAsset` |
-| PATCH | /deception/assets/{id} | analyst | `DeceptionAssetUpdate`（`schemas/deception.py`。`token: null` でローテーション） |
+| PATCH | /deception/assets/{id} | analyst | `DeceptionAssetUpdate`（`schemas/deception.py`。`token: null` でローテーション。パス変更・有効化は上流確認の対象で `force` を受ける） |
+| GET | /deception/diagnostics | user | → `DeceptionDiagnostics`（`{upstream_check{enabled, window_days, max_events, gate_events_in_window}, seed_skipped[], seed_unverified[]}`） |
 | DELETE | /deception/assets/{id} | analyst | 204 |
 | GET | /deception/trips | user | `?asset_id&source_ip&limit&offset` → `Page[Event]`（トリップしたイベント。`deception` 情報付き） |
 | GET | /deception/preview/{id} | analyst | `?path` → `DeceptionPreview`（`{asset_id, path, content_type, body, status_code, headers, served, extra_paths}`） |
@@ -154,8 +156,8 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
 ## LLM（`routes/llm.py`）
 | Method | Path | 権限 | 入出力 |
 |---|---|---|---|
-| GET | /llm/config | user | → `LLMConfigOut` `{provider, active_provider, available, model_fast, model_deep, effort_fast, effort_deep, daily_budget_usd, spent_today_usd, output_language, enable_fallbacks, prompt_cache, max_output_tokens, max_input_tokens_per_call, request_timeout_seconds, anthropic_base_url, openai_base_url, anthropic_api_key_set, openai_api_key_set, overridden[], ui_override_allowed, ignored_overrides[], api_key_rebind_required[], unpriced_models[]}` |
-| PUT | /llm/config | admin | `LLMConfigUpdate`（部分更新。省略=変更なし、`null`=静的設定に戻す。未知フィールドは 422）→ `LLMConfigOut`。settings_kv `llm.config` に保存し gateway を再構築。`anthropic_api_key` / `openai_api_key` は書き込み専用（`""`/`null` で削除）。`llm.allow_ui_override=false` のときは 409 |
+| GET | /llm/config | user | → `LLMConfigOut` `{provider, active_provider, available, model_fast, model_deep, effort_fast, effort_deep, daily_budget_usd, spent_today_usd, output_language, enable_fallbacks, prompt_cache, max_output_tokens, max_input_tokens_per_call, request_timeout_seconds, anthropic_base_url, openai_base_url, anthropic_api_key_set, openai_api_key_set, overridden[], ui_override_allowed, ignored_overrides[], api_key_rebind_required[], api_key_unreadable[], unpriced_models[]}`。`api_key_unreadable`（`anthropic` / `openai_compat`）= 保存済みキーを今の `secret.key` で復号できない（入れ直しが必要。mock には切り替わらない、#228） |
+| PUT | /llm/config | admin | `LLMConfigUpdate`（部分更新。省略=変更なし、`null`=静的設定に戻す。未知フィールドは 422）→ `LLMConfigOut`。settings_kv `llm.config` に保存し gateway を再構築。`anthropic_api_key` / `openai_api_key` は書き込み専用（`""`/`null` で削除）。`llm.allow_ui_override=false` のとき、または暗号化に使える `secret.key` が無いときは 409。base URL のホスト名が内部・リンクローカル・メタデータのアドレスに解決される（または解決できない）ときは 422（#228）。キーは DB に `enc:v1:` で暗号化保存。成功すると bus `llm.config.changed` → notify が高優先で通知（値は含まない） |
 | DELETE | /llm/config | admin | 画面で保存した上書き（settings_kv `llm.config`）をすべて削除して gateway を静的設定（env / YAML / 既定値）で再構築 → `LLMConfigOut`。監査 `llm.config.reset`（`{cleared: [フィールド名]}`）。`allow_ui_override=false` でも可 |
 | GET | /llm/models | user | → `{source: api\|builtin, models:[{id, display_name?, max_input_tokens?}], error?}`。設定画面の Anthropic モデル選択用。gateway が Anthropic のときは `GET /v1/models`（有効・構造化出力対応のモデルのみ、5 分キャッシュ）、それ以外・取得失敗時は内蔵一覧（`error` に理由）。LLM 呼び出しではないので予算・監査の対象外 |
 | GET | /llm/usage | user | `?days=14`（1〜366, UTC 日単位, 古い順, 0 件の日も含む）→ `{days:[{date, cost_usd, calls, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, by_purpose:{purpose: cost_usd}, by_purpose_calls:{purpose: calls}, unpriced_calls}], unpriced_models[]}` |
@@ -194,7 +196,12 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
   `error {code: error|budget_exceeded|refused|max_tool_iterations|busy|internal, error, message_id?}` / `done {conversation_id, stop_reason: end_turn|llm_not_configured|refused|max_tool_iterations|error|busy, message_id, iterations, llm_call_ids}`。必ず `done` で終わる。
 - LLM 未設定（mock）時は設定案内を `text` で返し `stop_reason=llm_not_configured`。
 - ツール（参照専用のみ）: search_events, get_alert, list_alerts, get_incident, list_incidents, get_session, top_sources, lookup_vuln, list_vuln_matches, get_asset, list_actions。
-- 設定 `copilot.*`: `enabled`, `max_tool_iterations`(chat 呼び出し上限), `max_history_messages`, `tier`(fast|deep, 既定 deep), `max_tool_result_chars`(既定 12000), `min_role`(既定 analyst), `messages_per_minute`(既定 6)。
+- 設定 `copilot.*`: `enabled`, `max_tool_iterations`(chat 呼び出し上限), `max_history_messages`, `tier`(fast|deep, 既定 deep), `max_tool_result_chars`(既定 12000), `min_role`(既定 analyst), `messages_per_minute`(既定 6), `link_allowed_domains`(既定は NVD/MITRE/CISA/JVN/OSV/FIRST。`example.com`=そのホストのみ、`.example.com`=ドメイン+サブドメイン), `block_tool_result_urls`(既定 true)。
+- ツール結果由来の URL（issue #237）: `text` / `done` イベントと `GET /copilot/conversations/{id}` に `untrusted_urls: string[]`（その会話のツール結果・文脈スナップショットに現れた URL。生の文字列で、`host`+`path` の組も URL にして含む）と `untrusted_urls_truncated: bool`（上限 500 件で切った。true なら UI はすべての外部リンクを無効にする）を付ける。`text` イベントは「それまでの累積」を毎回送る。UI は正規化（スキーム・フラグメント・ホスト大文字小文字・末尾 `/`・既定ポートを無視）して比較し、一致するリンクを許可ドメイン上でもクリック不可にする。保存済みの assistant メッセージは書き換えない（モデルへそのまま再送するため）。`copilot.block_tool_result_urls=false` なら常に空。
+
+| GET | /copilot/link-policy | user | → `{allowed_domains, default_domains, source: "config"|"runtime", block_tool_result_urls, updated_at?, updated_by?}`（実効の許可ドメイン） |
+| PUT | /copilot/link-policy | admin | `{allowed_domains: string[]}`（最大 100。ホスト名のみ・`*`/IP/スキーム/ポート/パス/公開サフィックスは 422）→ 上と同じ。監査 `copilot.link_policy.update`（before/after）。設定キー `copilot.link_policy` |
+| DELETE | /copilot/link-policy | admin | 上書きを消して `copilot.link_allowed_domains` に戻す。監査 `copilot.link_policy.reset` |
 
 ## システム（`routes/system.py`）・ストリーム（`routes/stream.py`）
 | GET | /system/info | user | → `SystemInfo`。`config_hash` = 静的な設定（環境変数・設定ファイル・既定値）の短いハッシュ（複数台の設定のずれの確認用。秘密は有無だけ。#206） |
@@ -204,9 +211,12 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
 | GET | /audit/access | admin | `?actor&route(完全一致 or 末尾*で前方一致)&target&since&limit&offset` → `Page[AccessLogEntry {id, created_at, last_at, actor, actor_id, role, route, target, filters, hits, items}]`（閲覧監査、監査 #167。`routes/access_log.py`） |
 
 閲覧監査（`tokiwa.access_log`、テーブル `access_log`）: `events.list` / `events.get` / `sessions.list` / `sessions.get` /
-`llm.calls.get` / `copilot.tool.<name>` を記録。同じ actor(id)・route・target・filter の閲覧は 5 分窓で 1 行にまとめ
+`llm.calls.get` / `copilot.tool.<name>` に加え、`alerts.list` / `alerts.get` / `incidents.list` / `incidents.get` /
+`deception.trips.list`（トリップの詳細用ルートは無い）を記録（監査 #235）。同じ actor(id)・route・target・filter の閲覧は 5 分窓で 1 行にまとめ
 （`hits` = 回数、`items` = 返した件数の合計）、窓の最初の 1 回だけ INSERT、以降はメモリ上で加算し窓の切替時と
-`GET /audit/access` の直前に書き戻す（ポーリングで行が増えず、GET が毎回書き込みにならない）。
+`GET /audit/access` の直前・正常終了時（シャットダウンフック）に書き戻す（ポーリングで行が増えず、GET が毎回書き込みにならない）。
+kill / クラッシュでは最後の窓の加算分（`hits` / `items`）を失うことがある（最初の 1 回は残る）。保持期間は `retention.access_log_days`
+（既定 0 = 無期限。消さない）。UI は 設定 →「閲覧記録」タブ。
 | POST | /stream/ticket | user（ヘッダの JWT） | `{"ticket": "...", "expires_in": 60}`（`Cache-Control: no-store`）。`GET /stream?ticket=` 用の 1 回限りの券 |
 | GET | /stream | user(`?ticket` / `Authorization`) | **SSE**: `data: {"topic": "...", "data": {...}}`（alert/incident/action/deception/llm.call） |
 

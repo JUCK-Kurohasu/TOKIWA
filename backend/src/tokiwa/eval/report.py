@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from tokiwa import __version__
-from tokiwa.eval.dataset import dataset_summary, meta_path, read_dataset, split_truth
+from tokiwa.eval.dataset import dataset_summary, meta_path, read_dataset, sample_sessions, split_truth
 from tokiwa.eval.harness import ReplayOptions, RunResults, replay
 from tokiwa.eval.metrics import compute_metrics
 from tokiwa.util import utcnow
@@ -226,7 +226,7 @@ def comparison_exit_code(cmp_doc: dict[str, Any], *, fail_on_regression: bool, a
 
 
 def comparability_record(
-    dataset: Path, opts: ReplayOptions, results: RunResults, *, n_events: int
+    dataset: Path, opts: ReplayOptions, results: RunResults, *, n_events: int, max_sessions: int | None = None
 ) -> dict[str, Any]:
     """What must match for two runs to be compared (see module docstring). Stored as metrics.json ``comparability``."""
     meta: dict[str, Any] = {}
@@ -241,6 +241,19 @@ def comparability_record(
     with dataset.open("rb") as fh:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             digest.update(chunk)
+    replay_cfg: dict[str, Any] = {
+        "speed": opts.speed,
+        "batch_window_seconds": opts.batch_window_seconds,
+        "batch_size": opts.batch_size,
+    }
+    # Only present when used: an ablated / sampled run is not comparable with a plain one, a plain one stays
+    # comparable with baselines written before these options existed.
+    if opts.ablate_signals:
+        replay_cfg["ablate_signals"] = sorted(opts.ablate_signals)
+    if opts.strip_ua_headers:
+        replay_cfg["strip_ua_headers"] = True
+    if max_sessions:
+        replay_cfg["max_sessions"] = max_sessions
     return {
         "schema": 1,
         "dataset_sha256": digest.hexdigest(),
@@ -252,11 +265,7 @@ def comparability_record(
         "llm_provider": results.llm_provider,
         "detectors_enabled": sorted(results.detectors_enabled),
         "sigma_rules_loaded": results.sigma_rules_loaded,
-        "replay": {
-            "speed": opts.speed,
-            "batch_window_seconds": opts.batch_window_seconds,
-            "batch_size": opts.batch_size,
-        },
+        "replay": replay_cfg,
         "settings": results.settings_snapshot,
     }
 
@@ -379,6 +388,118 @@ def render_comparison(cmp_doc: dict[str, Any]) -> list[str]:
         out.append(
             f"| {d['metric']} | {_fmt(d['previous'])} | {_fmt(d['current'])} | {_fmt(d['delta'])} | {d['status']} |"
         )
+    return out
+
+
+def _secs(d: dict[str, Any], key: str) -> str:
+    v = d.get(key)
+    return "–" if v is None else f"{v:g}"
+
+
+def _delay_cells(block: dict[str, Any], name: str) -> str:
+    d = block.get(name) or {}
+    return f"{d.get('n', 0)} | {_secs(d, 'median')} | {_secs(d, 'p90')} | {_secs(d, 'max')}"
+
+
+def render_campaigns(m: dict[str, Any]) -> list[str]:
+    """Campaign-level detection and time-to-first-alert (#238 (5))."""
+    camp = m.get("campaigns")
+    if not camp or not camp["overall"]["campaigns"]:
+        return []
+    ov = camp["overall"]
+    out = [
+        "",
+        "## Campaigns: time to first alert",
+        "",
+        f"{ov['campaigns']} campaign(s); {camp['definition']}.",
+        "",
+        "| level | campaigns reaching it | n delays | median s | p90 s | max s |",
+        "|---|---|---|---|---|---|",
+    ]
+    for label, rate, delay in (
+        ("any alert", "detected_any", "time_to_first_alert_s"),
+        ("first medium+ alert (primary)", "detected_medium_plus", "time_to_first_medium_s"),
+        ("incident created from an alert", "with_incident", "time_to_incident_s"),
+    ):
+        rs = ov[rate]
+        out.append(
+            f"| {label} | {rs['x']} / {rs['n']} ({_pct(rs.get('value'))}, 95% CI {_ci(rs)})"
+            f"{' 参考値 (n<30)' if rs.get('reference_only') else ''} | {_delay_cells(ov, delay)} |"
+        )
+    if ov.get("alert_before_attack_start"):
+        out += [
+            "",
+            f"{ov['alert_before_attack_start']} campaign(s) alerted before their first attack-labelled event (counted as 0 s).",
+        ]
+    out += [
+        "",
+        "| profile | campaigns | medium+ detected | median s | p90 s | incident | median s (incident) |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for name, b in camp["by_profile"].items():
+        det, inc = b["detected_medium_plus"], b["with_incident"]
+        out.append(
+            f"| {name} | {b['campaigns']} | {det['x']} / {det['n']} | {_secs(b['time_to_first_medium_s'], 'median')} "
+            f"| {_secs(b['time_to_first_medium_s'], 'p90')} | {inc['x']} / {inc['n']} "
+            f"| {_secs(b['time_to_incident_s'], 'median')} |"
+        )
+    return out
+
+
+_VARIANT_LABELS = {
+    "behaviour_only": "behaviour score only",
+    "behaviour_alert": "behaviour + alert score (no triage)",
+    "triage_actual": "as run (triage included)",
+    "triage_all_benign": "triage fixed to 0 (everything benign)",
+    "triage_all_malicious": "triage fixed to 1 (everything malicious)",
+}
+
+
+def render_triage_ablation(m: dict[str, Any]) -> list[str]:
+    """AI attribution with the triage term removed / fixed to 0 or 1, and triage-alone AUC vs behaviour (#239)."""
+    ab = m.get("triage_ablation")
+    if not ab:
+        return []
+    out = ["", "## Triage ablation (AI attribution without / with a fixed triage verdict)", ""]
+    if ab.get("caveat"):
+        out += [f"> {ab['caveat']}", ""]
+    out += [
+        f"{ab['sessions_with_triage']} session(s) have a triage result; the fixed variants replace the triage term on exactly those.",
+        f"{ab['note']}.",
+        "",
+        "| variant | precision | recall | F1 | AUC | AUC (attack sessions only) |",
+        "|---|---|---|---|---|---|",
+    ]
+    for key, label in _VARIANT_LABELS.items():
+        v = ab["variants"][key]
+        pr, rc = v["precision_ci"], v["recall_ci"]
+        out.append(
+            f"| {label} | {_pct(v['precision'])} ({pr['x']}/{pr['n']}) | {_pct(v['recall'])} ({rc['x']}/{rc['n']}) "
+            f"| {_fmt(v['f1'])} | {_fmt(v['auc'])} | {_fmt(v['auc_attack_only'])} |"
+        )
+    p = ab["paired_auc"]
+    out += ["", "Triage alone vs behaviour, on the same sessions (those with a triage result):", ""]
+    if p["triage"] is None:
+        out.append("not computable (needs AI and non-AI sessions with a triage result).")
+    else:
+        ci = (
+            f", 95% bootstrap interval {_fmt(p['delta_ci_low'])} – {_fmt(p['delta_ci_high'])}"
+            if p.get("delta_ci_low") is not None
+            else " (too few sessions for an interval)"
+        )
+        out += [
+            f"- sessions: {p['sessions_with_triage']} ({p['ai_sessions']} AI / {p['non_ai_sessions']} non-AI)",
+            f"- AUC triage {_fmt(p['triage'])} / behaviour {_fmt(p['behaviour'])} / alert score {_fmt(p['alert'])}",
+            f"- triage − behaviour = {_fmt(p['delta_triage_minus_behaviour'])}{ci}",
+        ]
+    va = ab["verdict_agreement"]
+    if va["judged_against_truth"]:
+        out += [
+            "",
+            f"Malicious-verdict agreement over {va['judged_against_truth']} triaged item(s): as run "
+            f"{_pct(va['actual']['value'])}, constant 'benign' {_pct(va['all_benign']['value'])}, "
+            f"constant 'malicious' {_pct(va['all_malicious']['value'])} (what a verdict that ignores the data scores).",
+        ]
     return out
 
 
@@ -538,6 +659,8 @@ def render_markdown(doc: dict[str, Any]) -> str:
         for model, usd in est_by_model.items():
             out.append(f"| `{model}` | {calls_by_model.get(model, '–')} | 0 | ~{_fmt(usd)} |")
         out += ["", f"Estimate basis: {cost.get('estimated_cost_basis')}."]
+    out += render_campaigns(m)
+    out += render_triage_ablation(m)
     cmp_doc = doc.get("comparison")
     if cmp_doc:
         out += render_comparison(cmp_doc)
@@ -570,13 +693,29 @@ async def run_evaluation(
     *,
     compare: Path | None = None,
     keep_work: bool = False,
+    max_sessions: int | None = None,
+    sample_seed: int = 0,
 ) -> dict[str, Any]:
-    """Dataset -> replay -> metrics -> ``out_dir/metrics.json`` + ``out_dir/report.md``. Returns the document."""
+    """Dataset -> replay -> metrics -> ``out_dir/metrics.json`` + ``out_dir/report.md``. Returns the document.
+
+    ``max_sessions`` keeps a deterministic, profile-stratified sample of that many labelled sessions (cost control for
+    opt-in live-LLM runs, see :func:`tokiwa.eval.dataset.sample_sessions`); the dataset hash in the comparability
+    record still identifies the whole file, ``replay.max_sessions`` the cap.
+    """
     opts = opts or ReplayOptions()
-    events = read_dataset(dataset)
+    all_events = read_dataset(dataset)
+    sample_info: dict[str, Any] | None = None
+    events = all_events
+    if max_sessions:
+        events, sample_info = sample_sessions(all_events, max_sessions, seed=sample_seed)
     clean, truth = split_truth(events)
     work = out_dir / "work"
     results = await replay(clean, work, opts)
+    if sample_info is not None and sample_info["sessions_after"] < sample_info["sessions_before"]:
+        results.notes.append(
+            f"sampled {sample_info['sessions_after']} of {sample_info['sessions_before']} sessions "
+            f"(--max-sessions {max_sessions}, profile-stratified, seed {sample_seed}); rates describe the sample"
+        )
     approx = sum(1 for e in events if e.labels.get("timing") == "approx")
     if approx:
         results.notes.append(
@@ -594,9 +733,12 @@ async def run_evaluation(
             "batch_size": opts.batch_size,
             "detector_overrides": opts.detector_overrides,
             "tokiwa_version": __version__,
+            **({"sample": sample_info} if sample_info is not None else {}),
         },
         "dataset": dataset_summary(events),
-        "comparability": comparability_record(dataset, opts, results, n_events=len(events)),
+        "comparability": comparability_record(
+            dataset, opts, results, n_events=len(events), max_sessions=max_sessions
+        ),
         "metrics": compute_metrics(truth, results),
     }
     if compare is not None:

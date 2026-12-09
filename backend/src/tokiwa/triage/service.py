@@ -67,7 +67,7 @@ from tokiwa.triage.evidence import (
     validate_evidence_ids,
 )
 from tokiwa.triage.fallback import RULES_PROMPT_VERSION, rule_based_triage
-from tokiwa.triage.prompts import TRIAGE_ALERT, TRIAGE_INCIDENT, build_user_prompt, system_prompt
+from tokiwa.triage.prompts import TRIAGE_ALERT, TRIAGE_INCIDENT, build_prompt, system_prompt
 from tokiwa.util import utcnow
 
 log = logging.getLogger(__name__)
@@ -477,16 +477,24 @@ class TriageService:
         # Sized to the gateway's input cap (runtime overlay included) so the cap never cuts envelopes, the trailing
         # instructions or the retry note (#96).
         budget = gw.max_input_chars()
-        prompts = (
-            build_user_prompt(subject, ctx, max_chars=budget),
-            build_user_prompt(subject, ctx, max_chars=budget, retry=True),
+        built = (
+            build_prompt(subject, ctx, max_chars=budget),
+            build_prompt(subject, ctx, max_chars=budget, retry=True),
         )
+        prompts = (built[0].text, built[1].text)
+        # Only what the model was shown may be cited (#58): events left out for size are not valid evidence ids.
+        shown_ids = built[0].shown_evidence_ids
+        if built[0].omitted_events:
+            log.info(
+                "triage %s %s: %d evidence events did not fit the prompt budget",
+                subject.kind,
+                subject.id,
+                built[0].omitted_events,
+            )
         first_tier = LLMTier.DEEP if tier == LLMTier.DEEP else LLMTier.FAST
         rejected: list[str] = []
 
-        first = await self._attempt(
-            gw, first_tier, system, prompts, template, purpose, related, ctx.evidence_ids
-        )
+        first = await self._attempt(gw, first_tier, system, prompts, template, purpose, related, shown_ids)
         rejected += first.rejected
         if first.result is None:
             log.info(
@@ -502,7 +510,7 @@ class TriageService:
         if tier is None and should_escalate(first.result, subject.severity, settings.triage):
             escalated = True
             deep = await self._attempt(
-                gw, LLMTier.DEEP, system, prompts, template, purpose, related, ctx.evidence_ids
+                gw, LLMTier.DEEP, system, prompts, template, purpose, related, shown_ids
             )
             rejected += deep.rejected
             if deep.result is not None:
