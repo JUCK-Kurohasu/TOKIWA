@@ -369,17 +369,24 @@ def sweep_cmd(
 def check_tolerances_cmd(
     run: Path = typer.Argument(..., exists=True, help="Run directory or its metrics.json"),
     print_measured: bool = typer.Option(
-        False, "--print-measured", help="Print the run's counts as a MEASURED table (to refresh the floors)"
+        False,
+        "--print-measured",
+        help="Print the run's counts as MEASURED / MEASURED_CAMPAIGNS tables (to refresh the floors)",
     ),
 ) -> None:
-    """Compare a run of the CI dataset (--profile ci) with the per-profile tolerances; exit 1 on a violation."""
-    from tokiwa.eval.tolerances import check, measured_table
+    """Compare a run of the CI dataset (--profile ci) with the per-profile and campaign tolerances; exit 1 on a violation."""
+    from tokiwa.eval.tolerances import check, measured_campaigns, measured_table
 
     path = run / "metrics.json" if run.is_dir() else run
     doc = json.loads(path.read_text(encoding="utf-8"))
     if print_measured:
-        for profile, counts in measured_table(doc.get("metrics", doc)).items():
+        metrics = doc.get("metrics", doc)
+        typer.echo("# MEASURED (judged AI, detected medium+, sessions)")
+        for profile, counts in measured_table(metrics).items():
             typer.echo(f'    "{profile}": {counts},')
+        typer.echo("# MEASURED_CAMPAIGNS (campaigns with a medium+ alert, campaigns)")
+        for key, pair in measured_campaigns(metrics).items():
+            typer.echo(f'    "{key}": {pair},')
         return
     problems = check(doc.get("metrics", doc))
     for p in problems:

@@ -141,6 +141,14 @@ total de alertas y el número por detector.
 
 El job de CI `eval` reproduce el conjunto de evaluación de la CI (`--profile ci`, semilla 7) con el LLM simulado y lo compara con tolerancias por perfil (`tokiwa eval check-tolerances`). Las tolerancias son **valores medidos, no objetivos** (el extremo inferior del intervalo del 95% de la medición del 2026-12-03; el superior para los perfiles benignos), y los detectores no se ajustaron a estos perfiles. Por debajo de un mínimo es una regresión; muy por encima, vuelva a medir y suba el mínimo.
 
+**Mínimos por campaña (añadidos el 2026-12-09)**: contando cada sesión de ataque como una campaña, la proporción que llegó a una alerta
+medium o superior también tiene mínimos, en total y por perfil atacante (`metrics.campaigns`; medición del 2026-12-09: total 203/203 →
+mínimo 0.98, cada perfil con los mismos recuentos que la tabla de abajo). Usan la misma atribución que los recuentos por sesión, así que
+por perfil hoy coinciden con la tabla. Aportan dos cosas: el mínimo total es un margen de 4 fallos de 203, más estricto que los mínimos
+por perfil juntos (27), y solo cuentan las campañas cuya hora de alerta en el conjunto de datos se registró, de modo que la CI falla si se
+rompe la medición del tiempo hasta la detección. No hay techo para el tiempo hasta la detección (mediana / p90) ni mínimo de precisión,
+porque no se ha comprobado su estabilidad entre ejecuciones.
+
 Medición del 2026-12-03 (**una sola ejecución con la semilla 7**. n=30 sesiones por perfil, LLM simulado; no verificado con un LLM real ni herramientas reales.
 La variación al cambiar la semilla se mide en «Variación entre semillas», más abajo):
 

@@ -7,6 +7,17 @@ were not tuned against and several sit near zero on purpose (#43, #114). A run b
 for the benign profiles) is a regression; a run far above a floor is good news — re-measure and raise the floor.
 
 Measured 2026-12-03 (seed 7, mock LLM, full triage drain): see ``MEASURED`` and HANDOFF.md.
+
+Campaign floors (decision 2026-12-09, #238 (5)): the share of campaigns (labelled attack sessions) that got a medium+
+alert, overall and per attacker profile, from ``metrics["campaigns"]`` — measured 2026-12-09, see
+``MEASURED_CAMPAIGNS``. The counts use the same alert attribution as the session floors above, so per profile they
+match ``MEASURED`` today. What they add: ``overall`` is a tighter miss budget than the per-profile floors together
+(0.98 of 203 = at most 4 misses, where the per-profile floors together let 27 through), and a campaign counts only
+when its alert's dataset time was recorded (``harness._SimTimeRecorder``), so a break in the record behind the
+time-to-detect numbers fails CI instead of quietly emptying them. No ceiling on time-to-detect (median / p90) and no
+precision floor: their run-to-run stability has not been shown. Two replays of the same seed-7 dataset on one machine
+gave identical campaign counts and delay distributions, but ``alert_before_attack_start`` differed (135 / 133), so the
+time record is not fully deterministic.
 """
 
 from __future__ import annotations
@@ -64,6 +75,24 @@ MEASURED: dict[str, tuple[int, int, int]] = {
 }
 
 
+# Campaign medium+ detection on CI_MIX / CI_SEED: (campaigns with a medium+ alert, campaigns). "overall" = every
+# attack session. Refresh with `--print-measured` too (printed under its own header).
+MEASURED_CAMPAIGNS: dict[str, tuple[int, int]] = {
+    "overall": (203, 203),
+    "ai_agent": (10, 10),
+    "api_only_agent": (30, 30),
+    "headless_browser_agent": (30, 30),
+    "human_attacker": (5, 5),
+    "llm_app_attacker": (3, 3),
+    "llm_tool_chain": (30, 30),
+    "mcp_fetch_agent": (30, 30),
+    "scanner": (5, 5),
+    "slow_rotating_agent": (30, 30),
+    "ua_rotating_agent": (30, 30),
+}
+CAMPAIGN_OVERALL = "overall"
+
+
 def _floor(x: int, n: int) -> float:
     ci = clopper_pearson(x, n)
     return 0.0 if ci is None else math.floor(ci[0] * 100) / 100
@@ -97,6 +126,14 @@ def derive(measured: dict[str, tuple[int, int, int]]) -> dict[str, Tolerance]:
 TOLERANCES: dict[str, Tolerance] = derive(MEASURED)
 
 
+def derive_campaign_floors(measured: dict[str, tuple[int, int]]) -> dict[str, float]:
+    """Medium+ campaign detection floors: the 95 % interval's lower end, rounded down (as :func:`derive`)."""
+    return {key: _floor(x, n) for key, (x, n) in measured.items()}
+
+
+CAMPAIGN_FLOORS: dict[str, float] = derive_campaign_floors(MEASURED_CAMPAIGNS)
+
+
 def _value(metrics: dict[str, Any], profile: str) -> tuple[float | None, float | None, int]:
     ai = (metrics.get("ai_attribution") or {}).get("per_profile", {}).get(profile) or {}
     det = (metrics.get("per_profile") or {}).get(profile) or {}
@@ -106,8 +143,46 @@ def _value(metrics: dict[str, Any], profile: str) -> tuple[float | None, float |
     return ai_rate, det_rate, n
 
 
-def check(metrics: dict[str, Any], tolerances: dict[str, Tolerance] | None = None) -> list[str]:
-    """Violations of the tolerances (empty = pass). A profile missing from the run is a violation too."""
+def _campaign_block(metrics: dict[str, Any], key: str) -> dict[str, Any] | None:
+    campaigns = metrics.get("campaigns")
+    if not isinstance(campaigns, dict):
+        return None
+    block = campaigns.get(key) if key == CAMPAIGN_OVERALL else (campaigns.get("by_profile") or {}).get(key)
+    det = (block or {}).get("detected_medium_plus")
+    return det if isinstance(det, dict) else None
+
+
+def check_campaigns(metrics: dict[str, Any], floors: dict[str, float] | None = None) -> list[str]:
+    """Violations of the campaign floors. A run without ``metrics["campaigns"]`` (or without a profile) fails."""
+    floors = CAMPAIGN_FLOORS if floors is None else floors
+    if not floors:
+        return []
+    if not isinstance(metrics.get("campaigns"), dict):
+        return ["campaigns: no campaign metrics in this run (metrics.campaigns, #238)"]
+    out: list[str] = []
+    for key, low in sorted(floors.items()):
+        det = _campaign_block(metrics, key)
+        n = int((det or {}).get("n") or 0)
+        if det is None or n == 0:
+            out.append(f"campaigns {key}: no campaigns in this run (use --profile ci for the CI dataset)")
+            continue
+        value = int(det.get("x") or 0) / n
+        if value < low:
+            out.append(
+                f"campaigns {key}: medium+ detection rate {value:.3f} below the floor {low:.3f} (n={n})"
+            )
+    return out
+
+
+def check(
+    metrics: dict[str, Any],
+    tolerances: dict[str, Tolerance] | None = None,
+    campaign_floors: dict[str, float] | None = None,
+) -> list[str]:
+    """Violations of the tolerances (empty = pass). A profile missing from the run is a violation too.
+
+    ``campaign_floors`` defaults to :data:`CAMPAIGN_FLOORS`; pass ``{}`` to check the per-profile tolerances only.
+    """
     out: list[str] = []
     for profile, tol in sorted((tolerances or TOLERANCES).items()):
         ai_rate, det_rate, n = _value(metrics, profile)
@@ -124,6 +199,7 @@ def check(metrics: dict[str, Any], tolerances: dict[str, Tolerance] | None = Non
                 out.append(f"{profile}: {label} {value:.3f} below the floor {low:.3f} (n={n})")
             if high is not None and value > high:
                 out.append(f"{profile}: {label} {value:.3f} above the ceiling {high:.3f} (n={n})")
+    out.extend(check_campaigns(metrics, campaign_floors))
     return out
 
 
@@ -140,4 +216,14 @@ def measured_table(
             int(det.get("detected_medium_plus") or 0),
             int(ai.get("sessions") or 0),
         )
+    return out
+
+
+def measured_campaigns(metrics: dict[str, Any], keys: list[str] | None = None) -> dict[str, tuple[int, int]]:
+    """``{"overall" | profile: (campaigns with a medium+ alert, campaigns)}`` of a run (to refresh
+    :data:`MEASURED_CAMPAIGNS`)."""
+    out = {}
+    for key in keys or list(MEASURED_CAMPAIGNS):
+        det = _campaign_block(metrics, key) or {}
+        out[key] = (int(det.get("x") or 0), int(det.get("n") or 0))
     return out

@@ -252,4 +252,4 @@ tokiwa eval ablate --dataset FILE.jsonl [--variant NAME ...] [--list] [--jobs N]
 | `import-artex --split-gap-minutes` | Per host, start a new session (with its own source IP) wherever the recording pauses for N minutes or more. No splitting by default |
 | `--drain-timeout` | Seconds to wait for queued triage after the replay (default 600 mock / 900 live) |
 | `sweep` | Sensitivity of AI attribution to one behaviour of `ai_agent` at a time (`parallelism`, `think_median`, `browser_ua`, `spec_rate`, `nl_rate`, `nl_vocab`, `canary_rate`, `mutate`, `discovery`, `idor`; `--set` adds fixed knobs to every point). See [Lab and Evaluation](Lab-and-Evaluation-en) |
-| `check-tolerances` | Compare a run of the CI dataset (`--profile ci`) with the per-profile tolerances (exit 1 on a violation) |
+| `check-tolerances` | Compare a run of the CI dataset (`--profile ci`) with the per-profile tolerances and the campaign medium+ detection floors (exit 1 on a violation) |

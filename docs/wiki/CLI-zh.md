@@ -248,4 +248,4 @@ tokiwa eval ablate --dataset FILE.jsonl [--variant NAME ...] [--list] [--jobs N]
 | `import-artex --split-gap-minutes` | 按主机，在记录中断 N 分钟以上处拆分为新的会话（使用不同的源 IP）。默认不拆分 |
 | `--drain-timeout` | 回放结束后等待排队中的分诊的秒数（默认 mock 600 / live 900） |
 | `sweep` | 每次只改变 `ai_agent` 的一个行为，测量 AI 判定的敏感度（`parallelism`、`think_median`、`browser_ua`、`spec_rate`、`nl_rate`、`nl_vocab`、`canary_rate`、`mutate`、`discovery`、`idor`；`--set` 为每个点追加固定的项）。见 [实验环境与评估](Lab-and-Evaluation-zh) |
-| `check-tolerances` | 将 CI 评估数据集（`--profile ci`）的运行结果与各配置的容许范围比较（越界时退出码 1） |
+| `check-tolerances` | 将 CI 评估数据集（`--profile ci`）的运行结果与各配置的容许范围及活动级 medium+ 检测下限比较（越界时退出码 1） |
