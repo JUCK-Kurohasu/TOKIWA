@@ -105,8 +105,19 @@ Como el LLM podría seguir instrucciones que un atacante haya colocado en la tel
 - Los enlaces externos solo se pueden pulsar si son páginas https de sitios permitidos (NVD, MITRE, CISA, JVN, OSV, FIRST), y junto a la etiqueta se muestra el nombre de host real.
   El resto se muestra como texto no pulsable, junto con su nombre de host y "link disabled" (enlace desactivado).
 - Si una etiqueta tiene forma de URL pero no coincide con el destino real, se muestra la advertencia "label and destination differ" (la etiqueta y el destino no coinciden).
+- Un enlace a una URL que apareció en un resultado de herramienta de la misma conversación (telemetría como el cuerpo y la ruta de los eventos, que un atacante puede escribir) no se puede pulsar,
+  aunque esté en un sitio permitido (se muestra el motivo como "link disabled: from a tool result" (enlace desactivado: procede de un resultado de herramienta)). Lo mismo ocurre cuando el LLM une en una sola URL un `host` + `path` que un evento devuelve como campos separados.
+  Las diferencias de esquema (http / https), lo que va después de `#`, las mayúsculas del nombre de host y una `/` final se consideran la misma URL.
+  Cuando el servidor no pudo listar todas las URL (más de 500), actúa del lado seguro y desactiva todos los enlaces externos.
+  La misma regla se aplica al reabrir una conversación guardada. También se incluyen los enlaces de referencia que devuelve `lookup_vuln` (ábralos desde la pantalla de vulnerabilidades).
+  Si no lo necesita, ponga `copilot.block_tool_result_urls: false`.
 
-Los sitios permitidos se configuran en `EXTERNAL_LINK_ALLOWLIST` de `frontend/src/components/common/linkPolicy.ts` (requiere volver a compilar).
+Un administrador puede cambiar los sitios permitidos en tiempo de ejecución desde "Link domains" (Dominios de enlaces), abajo a la izquierda en la pantalla del Copiloto (uno por línea; se registra en el registro de auditoría como
+`copilot.link_policy.update`). El formato es el mismo que el de `notify.allowed_hosts` de las notificaciones: `example.com` es solo ese host
+y `.example.com` es ese dominio y todos sus subdominios. No se pueden usar comodines (`*`), direcciones IP, esquemas, puertos ni rutas.
+Los sufijos públicos como `.co.jp` y los alojamientos compartidos como `.github.io` no se pueden añadir en esta pantalla (en el archivo de configuración sí se puede, pero
+no se recomienda). "Reset to default" (Restablecer valores por defecto) vuelve a `copilot.link_allowed_domains`. La API es `GET/PUT/DELETE /api/v1/copilot/link-policy`
+(GET para todos los usuarios, PUT/DELETE para administradores).
 
 ### Incidents (Incidentes)
 

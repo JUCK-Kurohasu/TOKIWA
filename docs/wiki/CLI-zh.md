@@ -134,6 +134,10 @@ tokiwa data export [--ip IP] [--session ID] [--before ...] [--out subject.jsonl]
 
 用于确认和手动执行按保留期限的自动删除（[配置参考](Configuration-zh) 中的 `retention.*`）。`tokiwa retention run --dry-run` 只显示会删除多少条，不做任何更改（加 `--pressure` 还可查看磁盘空间紧张时采用较短保留期的结果）。不加 `--dry-run` 则不等待启动后的延迟，立即删除（未关闭的事件（incident）、处于提议中或生效中的响应、欺骗（Deception）触发的证据、审计日志均不会删除；操作会以 actor `retention` 记入审计日志）。`tokiwa retention status` 显示可用空间和上次运行的结果；`tokiwa retention vacuum --yes` 把 SQLite 的空间归还给操作系统（需要与 DB 同样大小的空闲空间，运行期间会锁定写入；不加 `--yes` 则只做确认）。定期任务的首次删除被推迟，以避免在更新之后立刻执行。
 
+## tokiwa gate derive-key
+
+`tokiwa gate derive-key` 会显示用于 `deception.gate_derive_key` 的新随机密钥（64 位十六进制）。加上 `--fingerprint` 则显示该进程中已配置密钥的指纹（密钥 HMAC 的前 8 位；不会显示密钥本身），可用来在服务器和各个 Gate 之间比对（不一致时 Gate 不会下发诱饵。[欺骗防御](Deception-zh)）。
+
 ## tokiwa gate run
 
 ```bash
@@ -194,7 +198,8 @@ tokiwa sim profiles
 tokiwa sim run      [--profile mixed] [--target http://localhost:8080] [--sessions N] [--seed 1] \
                     [--time-scale 1.0] [--spread 60] [--max-requests 2000] [--max-rps 50] \
                     [--spoof-xff] [--record FILE.jsonl] [--loop] [--i-own-this-target]
-tokiwa sim generate --out FILE.jsonl [--profile mixed] [--sessions N] [--seed 1] [--start ISO8601] [--spread 1800] [--no-canary]
+tokiwa sim generate --out FILE.jsonl [--profile mixed] [--sessions N] [--seed 1] [--start ISO8601] [--spread 1800] [--no-canary] \
+                    [--benign-ratio 0.9]
 tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--profile mixed] [--batch-size 200]
 ```
 
@@ -207,6 +212,7 @@ tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--prof
 
 `--profile` 的指定方式如 `ai_agent`、`ai_agent,scanner`、`ai_agent=2,benign_browser=5`、`mixed`、`ci`（CI 评估用数据集：每个 AI 保留（holdout）配置 30 个会话）。
 `--time-scale` 小于 1 时会更快结束，但请求的节奏会改变，也会影响 AI 判定所用的特征。
+`--benign-ratio r`（`generate`）保持攻击会话不变，补充良性会话，使良性占整体的比例为 `r`（0 到 1 之间；`0.99` 表示良性 99%，即 10 个攻击会话对应 990 个良性会话）。补充的良性会话来自 `100.64.0.0/10` 中互不相同的地址。
 
 ## tokiwa eval
 
@@ -219,12 +225,19 @@ tokiwa eval import-artex <source> --out FILE.jsonl [--host HOST] [--session LABE
 tokiwa eval info FILE.jsonl
 tokiwa eval sweep --param KNOB [--value V ...] | --all  [--set KNOB=V ...] [--sessions 30] [--seed 7] [--out DIR]
 tokiwa eval check-tolerances RUN_DIR [--print-measured]
+tokiwa eval multiseed [--profile ci] [--seeds 7,8,9|7-11] [--benign-ratio R] [--jobs N] [--out DIR]
+tokiwa eval sweep-ratio [--ratio R ...] [--attack-mix name=count,...] [--seed 7] [--out DIR]
+tokiwa eval ablate --dataset FILE.jsonl [--variant NAME ...] [--list] [--jobs N] [--out DIR]
 ```
 
 | 选项 | 说明 |
 |---|---|
 | `--llm` | `mock`（免费、离线，默认）或 `live`（使用已配置的提供商。**会产生费用**） |
 | `--budget-usd` | 使用 `--llm live` 时 **必填**。本次运行的费用上限 |
+| `--max-sessions` | 回放的会话数上限（按配置分层抽样；0 = 不限制）。默认在 mock 下不限制，`--llm live` 下为 60 |
+| `multiseed` | 用多个 seed 运行同一组混合数据，将主要指标的平均值 ± SD（样本标准差）、合并后的 x / n 及 95% 区间写入 `seeds.md`（附 seed 数） |
+| `sweep-ratio` | 固定攻击会话，把良性比例依次提高到 0.5 / 0.9 / 0.95 …，输出精确率和召回率（`ratio-sweep.md`） |
+| `ablate` | 逐个去掉由 UA 和请求头得到的特征并回放，输出各特征对 AI 判定的贡献（`ablation.md`）。`--list` 列出各变体 |
 | `--out` | 输出位置（默认 `eval/runs/<UTC 时间>`） |
 | `--compare` / `--fail-on-regression` | 与上次结果比较 / 若指标变差则以退出码 1 结束。两次运行的条件（数据集 sha256、LLM 提供商、启用的检测器、已加载的 Sigma 规则数、阈值、批处理设置）不同时视为“不可比较”，退出码为 3 |
 | `--allow-mismatch` | 即使条件不同也进行比较并判定是否变差（差异以警告显示） |

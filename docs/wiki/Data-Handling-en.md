@@ -46,7 +46,7 @@ Redacted values are replaced with `[REDACTED:<type>]`.
 | Redacted | Not redacted (examples) |
 |---|---|
 | Private keys, JWTs, API key / token formats of major services (Anthropic, OpenAI, AWS, GitHub, Slack, Google, and TOKIWA's own `tkw_...`), `Bearer` / `Basic` credentials | Names, phone numbers, addresses, dates of birth |
-| Values of 3 or more characters following `password=`, `token=`, `secret=`, `api_key=`, `auth=`, `session=` and similar | Login IDs (values of `username=` and similar), passwords of 2 characters or fewer |
+| Values of 3 or more characters following `password=`, `token=`, `secret=`, `api_key=`, `auth=`, `session=` and similar (names with a delimited word in front, such as `access_token=`, `client_secret=` and `db_password=`, are also covered; names that start in the middle of a word with no delimiter, such as `xtoken=`, and `Your password: must ...` in running text are not) | Login IDs (values of `username=` and similar), passwords of 2 characters or fewer |
 | Credentials embedded in URLs (`https://user:pass@...`) | URL-encoded email addresses (containing `%40`) |
 | Card numbers that pass the Luhn check | IPv6 addresses (`mask_ips` only covers IPv4) |
 | Email addresses (`mask_emails`, default ON) | The source / destination IP fields of events (not covered even with `mask_ips` ON) |
@@ -110,10 +110,11 @@ For triage, only the following items are extracted from each evidence event. The
 
 - ID, time, kind, source / destination IP and port, host name, session ID, tags
 - HTTP: method, Host, path, query, status, sizes, Content-Type, some headers (13 kinds, such as User-Agent, Referer, Origin,
-  the Accept family and `X-Forwarded-For`) and the header order, **the first 512 characters of the body**
+  the Accept family and `X-Forwarded-For`) and the header order (each name up to 64 characters, up to 30 of them), **the first 512 characters of the body**.
+  An event that exceeds the per-event character budget (`triage.evidence_block_chars` / `evidence_event_max_chars`) is sent with its headers, body and so on shortened
 - Non-HTTP: the event content except `raw`, labels, etc. (including host sensor command lines)
 
-Right before sending, the server redacts again with its own `llm.redaction.*` and wraps the data in an "untrusted data" envelope.
+Right before sending, the server redacts again with its own `llm.redaction.*` and wraps the data in an "untrusted data" envelope (a tag with a random suffix per call).
 How long the provider keeps the data and under what terms it may use it depend on each provider's terms (TOKIWA cannot control this; the details are unverified).
 
 ### Not sending to an external LLM
@@ -194,9 +195,11 @@ decided by the API permissions below (items the UI does not show can still be fe
 - ³ The default is `copilot.min_role: analyst`; set it to `viewer` to let viewers use it. Each user can send up to `copilot.messages_per_minute` messages per minute (default 6).
 - The live stream (`GET /api/v1/stream`) sends every signed-in user the content of alerts (including `details`), incidents and response actions,
   and deception trips (source IP). Events are sent only as counts; LLM prompts and responses are not sent.
-- **Read access log**: event and AI-session lists and details, LLM call details and copilot tool runs are recorded in `access_log`
+- **Read access log**: lists and details of events, AI sessions, alerts and incidents, lists of deception trips, LLM call details and copilot tool runs are recorded in `access_log`
   (who, which view, which filter, how many rows; repeated reads by the same user with the same filter are folded into one row per 5 minutes).
-  Login success and failure, logout and first-run setup go to the audit log. Viewing alerts and incidents is not recorded.
+  Admins can see it under **Settings → Read access**. It is not deleted by default (`retention.access_log_days` = 0; if set, the oldest rows are deleted).
+  On a clean shutdown the count of the last window is also written out, but a forced kill can lose what was added in the last window.
+  Login success and failure, logout and first-run setup go to the audit log.
 
 ### Who can see it outside TOKIWA
 

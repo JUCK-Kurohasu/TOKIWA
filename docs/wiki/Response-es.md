@@ -35,8 +35,13 @@ Todas las operaciones quedan registradas en el log de auditoría.
 | `notify` | — | Envía a los canales de notificación |
 | `webhook` | — | Envía un JSON de formato fijo a un webhook configurado |
 
-Las acciones de respuesta que afectan a Gate se aplican la próxima vez que Gate obtiene la política (en un máximo de 5 segundos por defecto).
-**Una acción aprobada que aparece como «Active» (activa) no se aplica hasta que un Gate obtiene la política.** Además, solo afecta a las peticiones que pasan por un Gate;
+Las acciones de respuesta que afectan a Gate se aplican la próxima vez que Gate obtiene la política. El Gate la obtiene cada `policy_refresh_seconds` (5 segundos por defecto, con una variación de ±10 %),
+por lo que **desde la aprobación hasta que el bloqueo surte efecto pasan como máximo unos 5,5 segundos** (por defecto; medido en el laboratorio, unos 4–8 segundos). Que una petición pase justo después de la aprobación no es un fallo.
+Un Gate que no puede conectar con el servidor sigue funcionando con la política anterior, así que en ese caso el retraso no tiene límite superior.
+**Una acción aprobada que aparece como «Active» (activa) no se aplica hasta que un Gate obtiene la política.** Para acortar el intervalo, reduzca `TOKIWA_GATE__POLICY_REFRESH_SECONDS` del Gate
+(y el mismo ajuste en el servidor) (mínimo 0,5 segundos). El coste es que en cada obtención el servidor construye la política y escribe un registro de obtención, así que
+la carga crece en proporción a «número de Gates ÷ intervalo». Por el contrario, si lo alarga, alargue también `response.enforcement_grace_seconds` (60 segundos por defecto); si no,
+saltará por error la alerta «bloqueado pero sigue pasando». Para más detalles, véase [Conexión de sensores](Sensors-es) y el §9 de `docs/gate.md`. Además, solo afecta a las peticiones que pasan por un Gate;
 las rutas que no pasan por él (despliegues que solo ingieren registros, acceso directo que esquiva el Gate) no se bloquean.
 
 Cada tarjeta de la pantalla Response (respuesta) muestra si un Gate ha aplicado la acción.

@@ -81,7 +81,7 @@ Settings take precedence in this order: "CLI flags > environment variables `TOKI
 | capture_body_bytes | `--capture-body-bytes` | 4096 | Number of leading bytes of the request body to capture (0 disables capture) |
 | capture_field_chars | (environment variable / YAML) | 8192 | Number of leading characters kept after redaction for paths, queries and header values. Separate from `llm.redaction.max_field_chars` |
 | capture_tail_chars | (environment variable / YAML) | 4096 | Number of trailing characters kept in addition to the head, for the above and for the body (bytes for the body). 0 keeps only the head. Keep it equal to the server's `detection.web.max_inspect_chars` / `inspect_tail_chars`. Storage grows only for requests with long values |
-| policy_refresh_seconds | `--policy-refresh` | 5.0 | How often to pull the policy |
+| policy_refresh_seconds | `--policy-refresh` | 5.0 | How often to pull the policy (±10% jitter; minimum 0.5). **The upper bound of the delay before an approved block takes effect is about "this value × 1.1"**. Shortening it increases load on the server (set the same value on the server side too). See [Response](Response-en) |
 | trust_forwarded_for | `--trust-forwarded-for` | false | Take the source IP from `X-Forwarded-For` (only from `trusted_proxies` peers; read from the right, skipping trusted proxies) |
 | max_request_headers | — (`TOKIWA_GATE__MAX_REQUEST_HEADERS`) | 100 | Requests with more header lines than this get 431 instead of being forwarded (0 disables) |
 | forward_client_headers | — (`TOKIWA_GATE__FORWARD_CLIENT_HEADERS`) | `[]` | Headers normally removed (see below) to pass to the upstream unchanged |
