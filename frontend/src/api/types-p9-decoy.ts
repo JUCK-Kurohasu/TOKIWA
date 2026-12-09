@@ -31,3 +31,25 @@ export interface DeceptionDiagnostics {
   seed_skipped: DeceptionSeedSkip[];
   seed_unverified: string[];
 }
+
+/**
+ * GET /health for a signed-in user: `checks` come from `system_checks()` (sigma, deception_policy, ...). The names are
+ * not fixed, and an unknown `status` must be shown as is (never styled as ok).
+ */
+export interface DeceptionPolicyCheck {
+  /** ok / warning (the Gate policy carries the honeytoken values) / degraded (gate_derive_key set but unusable). */
+  status?: string;
+  /** off / derived / values_in_policy / invalid_key */
+  mode?: string;
+  detail?: string;
+  key_fingerprint?: string;
+  old_keys?: number;
+}
+
+export interface HealthResponse {
+  status: string;
+  version?: string;
+  checks?: Record<string, ({ status?: string; detail?: string } & Record<string, unknown>) | undefined> & {
+    deception_policy?: DeceptionPolicyCheck;
+  };
+}
