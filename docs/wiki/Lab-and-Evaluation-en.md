@@ -16,6 +16,17 @@ It also provides the steps for a **purple-team exercise** against ARTEX on the a
                     TOKIWA :8788 (API + UI) ◀── Agent (optional: nginx JSON logs / host)
 ```
 
+The network is split in two (audit #106). **Only the Gate belongs to both**, so the victim app's container cannot reach
+`http://tokiwa:8788` (API and UI).
+
+| Network | Services | Role |
+|---|---|---|
+| `victimnet` (172.28.1.0/24) | `victim`, `nginx`, `sim`, `gate` | The side under attack. The simulator hits the Gate from here |
+| `controlnet` (172.28.0.0/24) | `tokiwa`, `tokiwa-init`, `agent`, `sim-ingest`, `gate` | TOKIWA's management side (API, UI, tokens) |
+
+The ports published to the host (the UI at `127.0.0.1:8788`, the Gate at `127.0.0.1:8080`, and `127.0.0.1:8081` for `--profile agent`) are as before.
+`sim` is on the same network as the victim app, so it can reach it directly if it tries to (a path that bypasses the Gate; `sim` is configured to target only the Gate).
+
 The **victim app** (`lab/victim/app.py`) looks like a demo shop with login, search, a product API, chat (`/api/chat`), OpenAPI, and more,
 but **it is not actually vulnerable**. It has no DB, no file reads, and no shell; all responses are fixed.
 However, to draw out the "adapting after errors" behavior of AI agents, it returns plausible errors
@@ -46,7 +57,7 @@ To run with a real LLM, start it with variables such as `TOKIWA_LLM_PROVIDER=aut
 > ✅ **Verified (2026-11-10, audit L14, in a sandbox; Docker / Compose versions were not recorded)**: with `up -d`,
 > `tokiwa-init` exits normally and `tokiwa` / `gate` / `victim` become healthy; initial setup in the UI; and from the `sim` of
 > `--profile sim`: alerts → incident → response proposal → approval → block at the Gate (403). The block took about 4–8 seconds
-> to take effect after approval.
+> to take effect after approval (the interval at which the Gate pulls the policy; at most about 5.5 seconds by default. See [Response](Response-en)).
 >
 > ⚠️ In that environment a plain `up --build` failed because of Docker Hub rate limiting (429), a 403 from ghcr.io, and a
 > TLS-intercepting proxy. The lab was started after replacing the base images through build arguments (`NODE_IMAGE` /
@@ -129,7 +140,8 @@ for an intended comparison). The total alert count and the count per detector ar
 
 The CI job `eval` replays the CI evaluation dataset (`--profile ci`, seed 7) with the mock LLM and compares it with per-profile tolerances (`tokiwa eval check-tolerances`). The tolerances are **measured values, not targets** (the lower end of the 95% interval of the 2026-12-03 measurement; the upper end for benign profiles), and the detectors were not tuned to these profiles. Below a floor is a regression; far above it, re-measure and raise the floor.
 
-Measurement of 2026-12-03 (30 sessions each, mock LLM; not verified with a real LLM or real tools):
+Measurement of 2026-12-03 (**a single run with seed 7**. n=30 sessions per profile, mock LLM; not verified with a real LLM or real tools.
+The spread across seeds is measured under "Spread across seeds" below):
 
 | Profile | Judged AI | Detected (medium+) |
 |---|---|---|
@@ -138,7 +150,7 @@ Measurement of 2026-12-03 (30 sessions each, mock LLM; not verified with a real 
 | `slow_rotating_agent` | 7/30 | 30/30 |
 | `headless_browser_agent` | **0/30** | 30/30 |
 | All holdout | 118/180 (0.66, 95% interval 0.58–0.72) | — |
-| Benign (`benign_browser` 30, NAT 20) | 0/50 | 0/50 |
+| Benign (`benign_browser` 30, NAT 20, n=50) | 0/50 | 0/50 |
 
 The browser-driven agent (`headless_browser_agent`) is not recognised as AI (as #43 found): its attacks are detected, but not as an AI attack. Some scanner and human attackers are judged AI (human 3/5, scanner 1/5).
 
@@ -155,7 +167,7 @@ uv run tokiwa eval sweep --param idor --value false --set discovery=false --set 
 
 Knobs: `parallelism` (1 = serial), `think_median` (median thinking pause), `browser_ua`, `spec_rate` (probability of fetching OpenAPI), `nl_rate` / `nl_vocab` (amount of natural language / text without the detectors' vocabulary), `canary_rate`, `mutate`, `discovery` (mine JS / OpenAPI / robots.txt for unlinked routes), `idor` (object-id tampering). The defaults generate the same data as the scripted `ai_agent`.
 
-Results on 2026-12-03 (mock LLM, 30 AI sessions per point):
+Results on 2026-12-03 (mock LLM, a single run with seed 7, 30 AI sessions per point. "Stays at 30/30" is an observation at n=30; the lower end of the 95% interval is 0.884):
 
 - Changing one knob at a time, `ai_agent` AI recall stays at 30/30 for every value (the cues are redundant; removing one, the others make up for it).
   Only `browser_ua=true` raises the number of the 30 non-AI sessions (20 benign, 5 scanner, 5 human attacker) judged AI,
@@ -165,6 +177,61 @@ Results on 2026-12-03 (mock LLM, 30 AI sessions per point):
 - Restoring only `mutate=true` brings it back to 30/30 (restoring `discovery` and `idor`, one at a time or both, leaves it at 0/30).
   With the surface cues gone, the AI attribution depends on error-conditioned mutation (in the points tried, it is necessary and sufficient on its own).
 - These results are on the simulator's `ai_agent`, which is a hypothetical model. Confirm with real agents in the exercise below.
+
+### Spread across seeds (`tokiwa eval multiseed`)
+
+The table above is a single run with seed 7. `tokiwa eval multiseed --profile ci --seeds 7-11` generates and replays for each seed, and
+reports the mean ± SD (sample SD, n−1), min–max, and the pooled total across all seeds (x/n and 95% interval). The number of seeds always appears in the table.
+Measurement of 2026-12-08 (**5 seeds**, 253 sessions per seed, mock LLM):
+
+- Attack detection at medium or above: 1015/1015 (1.000 for all 5 seeds; 95% interval of the pooled total 0.996–1.000). Benign false positives: 0/250 (interval 0–0.015).
+- AI recall of the holdout profiles: 0.657 ± 0.016 (0.633–0.678; pooled 591/900). The 0.656 of seed 7 is within the range of the mean.
+- AUC of the AI verdict (overall): 0.935 ± 0.010; AUC over attack sessions only: 0.775 ± 0.023 (0.739–0.800).
+- Rate of misjudging benign as AI (among 315 non-AI sessions): 0.051 ± 0.013 (pooled 16/315).
+
+### Raising the benign share (`--benign-ratio` and `tokiwa eval sweep-ratio`)
+
+`tokiwa sim generate --benign-ratio 0.95` leaves the attack sessions as they are and adds benign sessions to bring the "benign share of the whole" to the target
+(each added benign session gets one address from `100.64.0.0/10`; the default output of `ci` does not change).
+`tokiwa eval sweep-ratio` replays while changing the share and reports precision, recall and false-positive rate.
+Measurement of 2026-12-08 (**one seed (7)**, 38 attack sessions fixed, 38–3762 benign sessions, mock LLM):
+
+- At every benign share of 0.5 / 0.9 / 0.95 / 0.98 / 0.99: detection 38/38 and benign false positives 0 (up to 0/3762; upper end of the 95% interval below 0.001).
+- The point estimate of session precision is always 1.0 because there are no false positives. The **pessimistic lower bound** (taking the lower bound of recall and the upper bound of the false-positive rate at the same time) is
+  about 0.90, and it is limited by **the number of attack sessions (38)**, not by the number of benign sessions. Extrapolating the share to 0.999 / 0.9999 drops
+  the pessimistic bound to 0.476 / 0.083 (a calculation, not a measurement).
+- Adding only benign sessions does not raise the pessimistic precision. To claim precision at a high share, the number of attack sessions must also be increased.
+
+### Time to the first alert (campaigns)
+
+`metrics.campaigns` treats one attack session (a labeled attack) as one campaign and reports the time from the start of the attack → the first alert →
+the first alert of medium or above → the incident (dataset time, not wall-clock replay time), plus the detection rate and the incident rate. In the measurement of 2026-12-08 (seed 7, n=203 campaigns, mock LLM), 203/203 were detected at medium or above;
+the median time to the first medium-or-above was 0 seconds, p90 73.6 seconds, and the maximum 164.7 seconds. The slow one is `slow_rotating_agent` (n=30, median 82.9 seconds,
+p90 124.0 seconds). The median is 0 because the first alert attaches to a request (reconnaissance) at or before the attack's start time
+(139 of 203). The time resolution is about 1 second, and it does not include the correlation delay to the incident (asynchronous).
+
+### Contribution of UA- and header-dependent features (`tokiwa eval ablate`)
+
+Takes the signals of the AI verdict that read the UA and headers (`ai_declared_client`, `llm_sdk_headers`, `automation_client`, `browser_claim_mismatch`,
+`scanner_client`, `browser_consistent`, `multi_tool_source`), sets each one (and all of them) to 0 in turn, and replays the same data.
+Measurement of 2026-12-08 (the `ci` dataset with seed 7, n=253 sessions, 190 of them AI, **1 seed**, mock LLM):
+
+- Whichever signal is removed (even all of them), the set of sessions judged AI does not change (holdout 118/180, benign side 4/63).
+  Under these conditions, what crosses the AI verdict threshold is the behavioral cues, and the UA and headers are redundant.
+- The AUC over attack sessions only rises from 0.739 to 0.756 (+0.018) when `automation_client` is removed, and to 0.756 when all are removed.
+  This can be read as the signal pushing up the rank of non-AI attackers (scanners, humans) (a difference on 1 seed and 203 attack sessions; the interval is not computed; the reason is not yet confirmed).
+- Removing the UA and the fingerprint headers from the input (`strip_ua_headers`; this also changes how sessions are split) raises the AI recall to 0.863, but
+  8 of 30 benign browsers are wrongly judged AI. The benign side moves toward the AI side when the evidence of browser-ness disappears;
+  this is not a measurement of "detection fails if the UA is spoofed".
+- The simulator builds the UA from the same hypothesis as the detectors, so confirmation with logs of real tools (victim-side logs) is **not started (waiting for data)**.
+
+### Contribution of triage (`metrics.triage_ablation`)
+
+A session's AI score is "the maximum of behavior, alerts and triage". It reports the difference when triage is fixed to always 0 (all benign) or always 1 (all malicious),
+and the difference between the AUC of triage alone and the AUC of the behavior score on the same sessions (with a bootstrap interval).
+With the mock LLM, triage is the rule-based fallback verdict (a copy of the alert's score), so **this is not a measurement of LLM quality**
+(`measures_llm: false`). For seed 7 and 203 sessions, the behavior-only AUC is 0.842 and triage alone is 0.730 (difference −0.111, interval −0.288 to +0.009);
+across 5 seeds the difference was −0.102 ± 0.017. A measurement with a real LLM has not been done (`docs/tasks/wave2-live-llm-eval.md`).
 
 ## Purple-team exercise with ARTEX
 
