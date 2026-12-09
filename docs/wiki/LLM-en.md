@@ -33,13 +33,13 @@ export ANTHROPIC_API_KEY=sk-ant-...          # Or TOKIWA_LLM__ANTHROPIC_API_KEY
 ```
 
 You can also enter it under **LLM → Settings** in the Web UI (write-only; it is never shown on screen again). A key entered in the UI is
-**stored encrypted in the DB** (AES-GCM with a key derived from `secret.key`. Someone who gets only the DB cannot read it, but someone who has both the DB and `secret.key` can.
-A `tokiwa backup` contains both, so keep backups encrypted). A key that an older version stored in plain text is re-encrypted automatically at startup.
+**stored encrypted in the DB** (AES-GCM with the key in its own key file, `data_dir/llm.key`. Someone who gets only the DB cannot read it, but someone who has both the DB and `llm.key` can.
+A `tokiwa backup` contains both, so keep backups encrypted). A key that an older version stored in plain text, or encrypted with the login key (`secret.key`, the 2026-12-08 version), is re-encrypted with the `llm.key` key automatically at startup.
 Use the environment variable if you can.
 
-**When `secret.key` changes** (it was deleted and regenerated, you rotated the login key, or you restored without `secret.key`), the stored keys cannot be decrypted.
+**When `llm.key` changes** (it was deleted and regenerated, or you restored without `llm.key`), the stored keys cannot be decrypted. Rotating the login key (`secret.key`) does not affect them.
 Even then it does not switch to mock: LLM → Settings shows "the stored API key cannot be read", and LLM calls to that provider fail
-(with a WARNING in the log too). **Enter the key again and save**, or put the original `secret.key` back. Keys passed by environment variable are not affected.
+(with a WARNING in the log too). **Enter the key again and save**, or put the original `llm.key` back. Keys passed by environment variable are not affected.
 
 **Settings changes are notified**: when LLM settings are changed or reset from the UI (API), a notification channel gets "LLM settings changed" (the actor and the names of the changed items; no keys or values)
 at severity high. If you do not recognize it, revoke that account's sessions and reissue the API keys.

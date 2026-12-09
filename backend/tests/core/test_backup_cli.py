@@ -284,3 +284,18 @@ def test_the_backup_subcommand_is_registered() -> None:
     assert result.exit_code == 0
     for word in ("create", "verify", "restore"):
         assert word in result.output
+
+
+def test_llm_key_is_backed_up_and_restored_when_present(install: Settings, tmp_path: Path) -> None:
+    """llm.key (decision 2026-12-09) encrypts the LLM API keys stored from the UI: it belongs with the database."""
+    data = Path(install.server.data_dir)
+    llm_value = "12" * 32
+    create_private_file(data / "llm.key", llm_value + "\n")
+    dest = _make_backup(tmp_path)
+    manifest = json.loads((dest / "manifest.json").read_text())
+    assert "llm.key" in manifest["files"] and _mode(dest / "llm.key") == 0o600
+    (data / "llm.key").unlink()
+    result = _run("restore", "--force", "--keys-only", str(dest))
+    assert result.exit_code == 0, result.output
+    assert (data / "llm.key").read_text().strip() == llm_value and _mode(data / "llm.key") == 0o600
+    assert llm_value not in result.output

@@ -89,7 +89,7 @@ deception:
 | `server.cors_origins` | `["http://localhost:5173"]` | Solo si la interfaz se sirve desde otro origen. No se usan cookies, así que el modo credentials está desactivado (el JWT va en la cabecera Authorization; #232) |
 | `server.static_dir` | Ninguno | Interfaz compilada (`frontend/dist`). Si se indica, se sirve en `/` |
 | `server.data_dir` | `./data` | Ubicación de los datos (clave de firma, etc.) |
-| `server.secret_key` | Generada automáticamente | Clave de firma del inicio de sesión (JWT), de al menos 32 caracteres. Si no se define o está vacía, se genera y se guarda en `data_dir/secret.key` (permisos 0600). También se usa para cifrar las claves de API de LLM introducidas desde la interfaz, así que si la cambia o la borra tendrá que introducir esas claves de nuevo (la página LLM muestra un aviso) |
+| `server.secret_key` | Generada automáticamente | Clave de firma del inicio de sesión (JWT), de al menos 32 caracteres. Si no se define o está vacía, se genera y se guarda en `data_dir/secret.key` (permisos 0600). No se usa para cifrar las claves de API de LLM introducidas desde la interfaz (tienen su propio `data_dir/llm.key` desde el 2026-12-09), así que rotarla no obliga a introducirlas de nuevo |
 | `server.token_ttl_minutes` | 720 | Tiempo de validez de la sesión iniciada |
 | `auth.setup_code_required` | `true` | La configuración inicial (crear el primer administrador) exige el código de un solo uso que aparece en el log de arranque y en `data_dir/setup-code` |
 | `server.max_body_bytes` | 1048576 (1 MiB) | Límite del cuerpo de la petición; si se supera, 413. Se aplica a toda la API salvo la ingesta (ingest) |

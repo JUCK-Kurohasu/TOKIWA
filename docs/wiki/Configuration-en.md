@@ -88,7 +88,7 @@ deception:
 | `server.cors_origins` | `["http://localhost:5173"]` | Only when the UI is served from a different origin. No cookies are used, so the credentials mode is off (the JWT goes in the Authorization header; #232) |
 | `server.static_dir` | None | Built UI (`frontend/dist`). When set, it is served at `/` |
 | `server.data_dir` | `./data` | Where data is stored (signing key, and so on) |
-| `server.secret_key` | Auto-generated | Signing key for logins (JWT), at least 32 characters. If unset or empty, it is generated and saved to `data_dir/secret.key` (mode 0600). It is also used to encrypt LLM API keys entered in the UI, so if you change or delete it you must enter those keys again (the LLM page shows a notice) |
+| `server.secret_key` | Auto-generated | Signing key for logins (JWT), at least 32 characters. If unset or empty, it is generated and saved to `data_dir/secret.key` (mode 0600). It is not used to encrypt LLM API keys entered in the UI (they have their own `data_dir/llm.key` since 2026-12-09), so rotating it does not require entering them again |
 | `server.token_ttl_minutes` | 720 | Login lifetime |
 | `auth.setup_code_required` | `true` | First-run setup (creating the first admin) requires the single-use code printed in the startup log and saved to `data_dir/setup-code` |
 | `server.max_body_bytes` | 1048576 (1 MiB) | Request body limit; larger bodies get 413. Applies to every API except ingest |

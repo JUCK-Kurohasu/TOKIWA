@@ -33,13 +33,13 @@ export ANTHROPIC_API_KEY=sk-ant-...          # O bien TOKIWA_LLM__ANTHROPIC_API_
 ```
 
 También puede introducirse en **LLM → Settings** (LLM → Configuración) de la interfaz web (es de solo escritura y no vuelve a mostrarse en pantalla). La clave introducida desde la interfaz
-**se guarda cifrada en la base de datos** (AES-GCM con una clave derivada de `secret.key`. Quien obtenga solo la base de datos no puede leerla, pero quien tenga la base de datos y `secret.key` sí.
-Una copia de `tokiwa backup` contiene ambas, así que guarde las copias cifradas). Una clave que una versión anterior guardó en texto plano se vuelve a cifrar automáticamente al arrancar.
+**se guarda cifrada en la base de datos** (AES-GCM con la clave de su propio archivo, `data_dir/llm.key`. Quien obtenga solo la base de datos no puede leerla, pero quien tenga la base de datos y `llm.key` sí.
+Una copia de `tokiwa backup` contiene ambas, así que guarde las copias cifradas). Una clave que una versión anterior guardó en texto plano, o cifrada con la clave de inicio de sesión (`secret.key`, la versión del 2026-12-08), se vuelve a cifrar automáticamente con la clave de `llm.key` al arrancar.
 Si es posible, use una variable de entorno.
 
-**Cuando `secret.key` cambia** (se borró y se regeneró, rotó la clave de inicio de sesión o restauró sin `secret.key`), las claves guardadas no se pueden descifrar.
+**Cuando `llm.key` cambia** (se borró y se regeneró, o restauró sin `llm.key`), las claves guardadas no se pueden descifrar. Rotar la clave de inicio de sesión (`secret.key`) no les afecta.
 Aun así no se cambia a mock: LLM → Settings muestra «no se puede leer la clave de API guardada» y las llamadas al LLM de ese proveedor fallan
-(con un WARNING también en el log). **Introduzca la clave de nuevo y guarde**, o devuelva el `secret.key` original. Las claves pasadas por variable de entorno no se ven afectadas.
+(con un WARNING también en el log). **Introduzca la clave de nuevo y guarde**, o devuelva el `llm.key` original. Las claves pasadas por variable de entorno no se ven afectadas.
 
 **Los cambios de configuración se notifican**: cuando la configuración del LLM se cambia o se restablece desde la interfaz (API), un canal de notificación recibe «Configuración del LLM modificada» (el autor y los nombres de los elementos cambiados; sin claves ni valores)
 con severidad high. Si no lo reconoce, revoque las sesiones de esa cuenta y vuelva a emitir las claves de API.
