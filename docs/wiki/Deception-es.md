@@ -90,6 +90,8 @@ Cuando **crea un señuelo, cambia su ruta o lo habilita estando deshabilitado**,
 - El `deploy_canary` automático nunca usa `force`. Si la ruta existe en el upstream, la ejecución tras la aprobación falla indicando el motivo. Solo para `deploy_canary`, la pantalla de aprobación muestra un aviso de que «afecta a todos los usuarios».
 - El período, el número de eventos leídos y la desactivación de la comprobación se controlan con los siguientes ajustes.
 
+Cuando la pantalla recibe un 409 al crear o activar, muestra el cuerpo (cuántas respuestas del upstream se vieron, la última hora y el estado) y solo reenvía la misma petición con `force: true` si pulsa "Crear de todos modos (puede afectar a todos los usuarios)"; por defecto nunca se envía `force`. Los señuelos predeterminados que no se crearon (el upstream respondía) o que no se pudieron verificar (`seed_skipped` / `seed_unverified` del diagnóstico) aparecen como aviso en la parte superior de la pantalla Engaño (Mirage), y la comprobación de salud `deception_policy` se muestra en el estado de funcionamiento de Ajustes > Sistema: warning con el color de atención y degraded con el color de error.
+
 ## Ajustes principales (`deception.*`)
 
 | Clave | Por defecto | Descripción |

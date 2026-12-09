@@ -10,6 +10,7 @@ import { useSearchParams } from "react-router";
 import { api } from "@/api/client";
 import type { DeceptionAsset, DeceptionKind, Page, TkEvent } from "@/api/types";
 import { DECEPTION_KINDS } from "@/api/types-ops";
+import type { DeceptionDiagnostics } from "@/api/types-p9-decoy";
 import { KpiCard, Mono, PageHeader } from "@/components/common";
 import { EventDetail } from "@/components/common/EventDetail";
 import { FilterChip, Notice, Pager, TableSkeleton } from "@/components/common/OpsKit";
@@ -36,6 +37,9 @@ import { cn } from "@/lib/utils";
 import { CreateAssetDialog } from "./CreateAssetDialog";
 import { KindTag } from "./kinds";
 import { PreviewDialog } from "./PreviewDialog";
+import { SeedDiagnosticsNotice } from "./SeedDiagnosticsNotice";
+import { UpstreamConflictNotice } from "./UpstreamConflictNotice";
+import { setDeceptionEnabled, upstreamConflictOf } from "./upstreamConflict";
 
 type TabKey = "assets" | "trips";
 const TRIPS_LIMIT = 50;
@@ -242,6 +246,13 @@ export function DeceptionPage() {
     queryFn: () => api.get<DeceptionAsset[]>("/deception/assets"),
     refetchInterval: 60_000,
   });
+  // A hint only (seed_skipped / seed_unverified): a failed request just shows nothing.
+  const diagQ = useQuery({
+    queryKey: ["deception", "diagnostics"],
+    queryFn: () => api.get<DeceptionDiagnostics>("/deception/diagnostics"),
+    refetchInterval: 5 * 60_000,
+    retry: false,
+  });
   const tripsQ = useQuery({
     queryKey: ["deception", "trips", tripsOffset],
     queryFn: () => api.get<Page<TkEvent>>("/deception/trips", { limit: TRIPS_LIMIT, offset: tripsOffset }),
@@ -263,10 +274,12 @@ export function DeceptionPage() {
     .at(-1);
 
   const toggle = useMutation({
-    mutationFn: (a: DeceptionAsset) =>
-      api.patch<DeceptionAsset>(`/deception/assets/${encodeURIComponent(a.id)}`, { enabled: !a.enabled }),
+    // Enabling is checked against the upstream (409, audit #226); `force` only after the person confirmed.
+    mutationFn: (v: { asset: DeceptionAsset; force?: boolean }) =>
+      setDeceptionEnabled(v.asset, { force: v.force }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["deception", "assets"] }),
   });
+  const toggleConflict = upstreamConflictOf(toggle.error);
   const remove = useMutation({
     mutationFn: (a: DeceptionAsset) => api.delete<unknown>(`/deception/assets/${encodeURIComponent(a.id)}`),
     onSuccess: () => {
@@ -303,6 +316,8 @@ export function DeceptionPage() {
           </>
         }
       />
+
+      <SeedDiagnosticsNotice diagnostics={diagQ.data} />
 
       <AiCanaryExplainer />
 
@@ -429,7 +444,7 @@ export function DeceptionPage() {
                             aria-label={`${L.toggle}: ${a.name}`}
                             checked={a.enabled}
                             disabled={!canOperate || toggle.isPending}
-                            onChange={() => toggle.mutate(a)}
+                            onChange={() => toggle.mutate({ asset: a })}
                           />
                         </TD>
                         <TD className="text-right">
@@ -464,7 +479,16 @@ export function DeceptionPage() {
               )}
               {toggle.error && (
                 <div className="p-3">
-                  <ErrorState error={toggle.error} />
+                  {toggleConflict !== null && toggle.variables ? (
+                    <UpstreamConflictNotice
+                      detail={toggleConflict}
+                      action="enable"
+                      pending={toggle.isPending}
+                      onForce={() => toggle.mutate({ asset: toggle.variables.asset, force: true })}
+                    />
+                  ) : (
+                    <ErrorState error={toggle.error} />
+                  )}
                 </div>
               )}
             </Card>

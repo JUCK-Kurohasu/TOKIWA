@@ -9,6 +9,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Calculator, HeartPulse, RefreshCw, Trash2 } from "lucide-react";
 import { api } from "@/api/client";
 import type { ReadyCheck, ReadyResponse, RetentionReport, RetentionStatus } from "@/api/types";
+import type { HealthResponse } from "@/api/types-p9-decoy";
 import { Mono } from "@/components/common";
 import { DataState } from "@/components/common/DataState";
 import { Notice } from "@/components/common/OpsKit";
@@ -27,7 +28,9 @@ import {
   checkEntries,
   checkTone,
   isDaysKey,
+  mergeHealthChecks,
   orderSettings,
+  overallStatus,
 } from "./systemStatus";
 
 const strings = {
@@ -38,8 +41,11 @@ const strings = {
     refresh: "更新",
     ok: "正常",
     degraded: "縮退",
+    warning: "注意",
     overallDegraded:
       "いずれかのチェックが縮退（degraded）です。詳細は各チェックを確認してください。再起動で直るとは限りません（ディスク容量不足など）。",
+    overallWarning:
+      "注意（warning）のチェックがあります。動作はしていますが、各チェックの内容を確認してください。",
     overallOk: "すべてのチェックが正常です。",
     noChecks: "チェックが返されませんでした",
     unknownStatus: "不明",
@@ -100,8 +106,10 @@ const strings = {
     refresh: "Refresh",
     ok: "ok",
     degraded: "degraded",
+    warning: "warning",
     overallDegraded:
       "At least one check is degraded. Look at each check; a restart may not fix it (e.g. a full disk).",
+    overallWarning: "At least one check has a warning. It is working, but read what the check says.",
     overallOk: "All checks are ok.",
     noChecks: "No checks were returned",
     unknownStatus: "unknown",
@@ -183,7 +191,15 @@ function EntryValue({ e, L }: { e: CheckEntry; L: Strings }) {
 function CheckBlock({ name, check, L }: { name: string; check: ReadyCheck; L: Strings }) {
   const status = typeof check.status === "string" ? check.status : "";
   const label =
-    status === "ok" ? L.ok : status === "degraded" ? L.degraded : status ? status : L.unknownStatus;
+    status === "ok"
+      ? L.ok
+      : status === "degraded"
+        ? L.degraded
+        : status === "warning"
+          ? L.warning
+          : status
+            ? status
+            : L.unknownStatus;
   const detail = checkDetail(check);
   return (
     <div className="rounded-md border border-line p-3">
@@ -192,7 +208,7 @@ function CheckBlock({ name, check, L }: { name: string; check: ReadyCheck; L: St
         <Badge tone={checkTone(status)}>{status ? <SafeText text={label} /> : label}</Badge>
       </div>
       {detail && (
-        <p className="mt-1 text-xs text-sev-medium">
+        <p className={cn("mt-1 text-xs", status === "degraded" ? "text-sev-critical" : "text-sev-medium")}>
           <SafeText text={detail} />
         </p>
       )}
@@ -215,8 +231,14 @@ export function ReadinessCard() {
   const q = useApiQuery<ReadyResponse>(["system", "ready"], "/health/ready", undefined, {
     refetchInterval: 60_000,
   });
+  // GET /health (same key and request as the sidebar): only it carries `deception_policy` (#233). Not needed for the
+  // card to work, so a failure here just leaves that block out.
+  const healthQ = useApiQuery<HealthResponse>(["system", "health"], "/health", undefined, {
+    refetchInterval: 30_000,
+  });
   const d = q.data;
-  const entries = d ? Object.entries(d.checks ?? {}) : [];
+  const entries = d ? mergeHealthChecks(d.checks, healthQ.data) : [];
+  const overall = d ? overallStatus(d.status, entries) : "ok";
   return (
     <Card>
       <CardHeader
@@ -225,8 +247,14 @@ export function ReadinessCard() {
             <HeartPulse className="h-4 w-4 text-muted" aria-hidden />
             {L.readyTitle}
             {d && (
-              <Badge tone={d.status === "ok" ? "accent" : "warn"}>
-                {d.status === "ok" ? L.ok : d.status === "degraded" ? L.degraded : L.unknownStatus}
+              <Badge tone={d.status === "ok" || d.status === "degraded" ? checkTone(overall) : "neutral"}>
+                {d.status === "ok" || d.status === "degraded"
+                  ? overall === "ok"
+                    ? L.ok
+                    : overall === "warning"
+                      ? L.warning
+                      : L.degraded
+                  : L.unknownStatus}
               </Badge>
             )}
           </span>
@@ -242,8 +270,10 @@ export function ReadinessCard() {
       <DataState loading={q.isLoading} error={q.error} onRetry={() => q.refetch()} className="p-4">
         {d && (
           <div className="space-y-3 p-4">
-            {d.status === "degraded" ? (
+            {overall === "degraded" ? (
               <Notice tone="warn">{L.overallDegraded}</Notice>
+            ) : overall === "warning" ? (
+              <Notice tone="warn">{L.overallWarning}</Notice>
             ) : (
               <p className="text-xs text-muted">{L.overallOk}</p>
             )}

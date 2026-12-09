@@ -2,7 +2,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Bot, ShieldAlert } from "lucide-react";
 import { type FormEvent, useState } from "react";
-import { api } from "@/api/client";
 import type { DeceptionAsset, DeceptionKind } from "@/api/types";
 import { DECEPTION_KINDS, type DeceptionAssetIn } from "@/api/types-ops";
 import { Notice } from "@/components/common/OpsKit";
@@ -11,6 +10,8 @@ import { Button, Dialog, ErrorState, Input, Label, Textarea } from "@/components
 import { useLabel, useLocal } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { kindFields, kindIcon } from "./kinds";
+import { UpstreamConflictNotice } from "./UpstreamConflictNotice";
+import { createDeceptionAsset, upstreamConflictOf } from "./upstreamConflict";
 
 const strings = {
   ja: {
@@ -88,12 +89,21 @@ export function CreateAssetDialog({
   const cfg = kindFields[kind];
 
   const m = useMutation({
-    mutationFn: (body: DeceptionAssetIn) => api.post<DeceptionAsset>("/deception/assets", body),
+    // `force` is only ever true when the person confirmed the upstream-route 409 (see UpstreamConflictNotice).
+    mutationFn: (v: { body: DeceptionAssetIn; force?: boolean }) =>
+      createDeceptionAsset(v.body, { force: v.force }),
     onSuccess: (asset) => {
       void qc.invalidateQueries({ queryKey: ["deception"] });
       onCreated(asset);
     },
   });
+
+  const conflict = upstreamConflictOf(m.error);
+
+  function close() {
+    m.reset();
+    onClose();
+  }
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -103,25 +113,27 @@ export function CreateAssetDialog({
     if (p && !p.startsWith("/")) return setFormError(L.errPath);
     setFormError(null);
     m.mutate({
-      kind,
-      name: name.trim(),
-      path: cfg.path !== "hidden" && p ? p : null,
-      token: cfg.token && token.trim() ? token.trim() : null,
-      content_template: cfg.template && template.trim() ? template : null,
-      description: description.trim() || null,
-      enabled,
+      body: {
+        kind,
+        name: name.trim(),
+        path: cfg.path !== "hidden" && p ? p : null,
+        token: cfg.token && token.trim() ? token.trim() : null,
+        content_template: cfg.template && template.trim() ? template : null,
+        description: description.trim() || null,
+        enabled,
+      },
     });
   }
 
   return (
     <Dialog
       open={open}
-      onClose={onClose}
+      onClose={close}
       title={L.title}
       wide
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={close}>
             {L.cancel}
           </Button>
           <Button type="submit" form="create-deception" disabled={m.isPending}>
@@ -251,7 +263,17 @@ export function CreateAssetDialog({
         </label>
 
         {formError && <p className="text-xs text-sev-critical">{formError}</p>}
-        {m.error && <ErrorState error={m.error} />}
+        {conflict !== null && m.variables ? (
+          <UpstreamConflictNotice
+            detail={conflict}
+            action="create"
+            pending={m.isPending}
+            // the very request that was refused, now with force: true
+            onForce={() => m.mutate({ body: m.variables.body, force: true })}
+          />
+        ) : (
+          m.error && <ErrorState error={m.error} />
+        )}
 
         <p className="flex items-start gap-1.5 text-[11px] text-muted">
           <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />

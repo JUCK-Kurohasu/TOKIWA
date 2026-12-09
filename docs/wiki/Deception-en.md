@@ -90,6 +90,8 @@ When you **create a decoy, change its path, or enable it from disabled**, the re
 - The automatic `deploy_canary` never uses `force`. If the path exists upstream, the execution after approval fails with the reason. Only for `deploy_canary`, the approval screen shows a notice that it "affects all users".
 - The period, the number of events read, and turning the check off are controlled by the following settings.
 
+When the page's create or enable request is refused with a 409, it shows the body (how many upstream answers were seen, the latest time and status) and resends the same request with `force: true` only after you press "Create anyway (may affect all users)"; `force` is never sent by default. Default decoys that were not created (the upstream answered) or could not be verified (`seed_skipped` / `seed_unverified` in the diagnostics) appear as a notice at the top of the Deception page, and the `deception_policy` health check is shown in the readiness card of Settings > System: a warning in the attention color, degraded in the bad color.
+
 ## Main settings (`deception.*`)
 
 | Key | Default | Description |
