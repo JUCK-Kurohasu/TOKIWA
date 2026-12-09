@@ -96,15 +96,18 @@ async def test_put_llm_config_notifies_every_channel_without_the_key(
 
 async def test_reset_is_reported_too(client: httpx.AsyncClient, admin_headers: dict[str, str]) -> None:
     await _webhook()
-    await client.put("/api/v1/llm/config", json={"daily_budget_usd": 4.0}, headers=admin_headers)
-    await bus.drain()
+    # The setup PUT is itself a reported change: keep it inside the mock too, or its notice goes to the real
+    # network (fails fast behind a refusing proxy, hangs until bus.drain's timeout on an open CI runner).
     with respx.mock(assert_all_called=False) as mock:
         route = mock.post(HOOK).mock(return_value=httpx.Response(204))
+        await client.put("/api/v1/llm/config", json={"daily_budget_usd": 4.0}, headers=admin_headers)
+        await bus.drain()
+        assert route.call_count == 1  # the update
         r = await client.delete("/api/v1/llm/config", headers=admin_headers)
         assert r.status_code == 200
         await bus.drain()
-        assert route.call_count == 1
-        payload = json.loads(route.calls[0].request.content.decode())
+        assert route.call_count == 2  # ... and the reset
+        payload = json.loads(route.calls[1].request.content.decode())
     assert payload["data"]["action"] == "reset" and payload["data"]["fields"] == ["daily_budget_usd"]
 
 
