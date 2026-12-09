@@ -18,7 +18,8 @@ on the static settings to build the process-wide :class:`~tokiwa.llm.gateway.LLM
 - Other modules that need runtime LLM values (e.g. ``output_language``) should read ``get_gateway().llm``
   (or :func:`effective_llm_settings`), not ``get_settings().llm``.
 - **API keys are bound to their endpoint (#98).** A runtime ``*_base_url`` must pass
-  :func:`tokiwa.llm.endpoints.validate_runtime_base_url` (https, http only for loopback, no link-local / metadata).
+  :func:`tokiwa.llm.endpoints.validate_runtime_base_url` (https, http only for loopback, no link-local / metadata,
+  no private address unless ``llm.runtime_allow_private_endpoints``).
   Changing it drops the stored key for that provider unless a new key comes in the same update, and while a runtime
   URL is set only a key entered *for that URL* is used - the static / ``ANTHROPIC_API_KEY`` key is blanked, so a
   hijacked admin session cannot make TOKIWA send an existing key to a host of its choosing. The binding is kept in
@@ -192,7 +193,9 @@ def clean_overlay(base: LLMSettings, overlay: dict[str, Any]) -> dict[str, Any]:
             continue
         try:
             if key in _URL_FIELDS:
-                value = validate_runtime_base_url(str(value))
+                # allow_private=True: a URL saved before the private-address rule is kept (and refused per call,
+                # with a reason the LLM page shows) rather than silently replaced by the static endpoint.
+                value = validate_runtime_base_url(str(value), allow_private=True)
             _validate_with(base, {key: value})
         except (ValidationError, ValueError) as exc:
             reason = str(exc).splitlines()[0] if key in _URL_FIELDS else "invalid value"

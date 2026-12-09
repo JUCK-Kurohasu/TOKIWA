@@ -169,6 +169,10 @@ class LLMSettings(BaseModel):
     # PUT /llm/config return 409, so e.g. TOKIWA_LLM__PROVIDER=mock really pins "nothing leaves this host" (#172).
     # Only settable from env / YAML (never from the UI).
     allow_ui_override: bool = True
+    # Base URLs set from the UI may not point at a private address (RFC 1918, CGNAT 100.64.0.0/10, ULA fc00::/7),
+    # as a number or through DNS (decision 2026-12-09). True allows them (a LAN inference server behind TLS set from
+    # the UI). Only settable from env / YAML; env / YAML base URLs are never restricted. See tokiwa.llm.endpoints.
+    runtime_allow_private_endpoints: bool = False
     # Audit rows that could not be written (e.g. SQLite "database is locked") wait in an in-memory buffer and are
     # retried in the background; their cost counts against the daily budget meanwhile (#78). A row holds up to
     # ~200 KB of prompt / response text, so the buffer's worst case is audit_buffer_max x 200 KB. When it is full the

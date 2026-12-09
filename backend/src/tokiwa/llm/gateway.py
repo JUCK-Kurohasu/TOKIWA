@@ -122,7 +122,9 @@ class LLMGateway:
         cached = self._endpoint_check
         if cached is None or now - cached[0] >= ENDPOINT_CHECK_TTL_SECONDS:
             try:
-                await check_resolved(url, require_resolvable=False)
+                await check_resolved(
+                    url, require_resolvable=False, allow_private=self.llm.runtime_allow_private_endpoints
+                )
                 cached = (now, None)
             except EndpointResolutionError as exc:
                 log.warning("LLM endpoint refused: %s", exc)

@@ -50,8 +50,14 @@ La clave no se escribe en los logs, en el log de auditoría, en las entradas al 
 (`169.254.0.0/16`, `fe80::/10`) y los endpoints de metadatos de la nube (`169.254.169.254`, `metadata.google.internal`, …,
 incluidas las formas decimales y hexadecimales).
 Los nombres de host se resuelven al guardar y de nuevo justo antes de conectar, y también se rechazan los nombres que resuelven a direcciones link-local, de metadatos o de loopback (cuando el nombre no es `localhost`)
-(se permiten las direcciones de una LAN interna). Un nombre que no se puede resolver no se puede guardar. **Como la comprobación y la conexión real resuelven el nombre por separado, el DNS rebinding no se previene por completo**
+(las direcciones de una LAN interna requieren el ajuste de abajo). Un nombre que no se puede resolver no se puede guardar. **Como la comprobación y la conexión real resuelven el nombre por separado, el DNS rebinding no se previene por completo**
 (no está implementada la fijación del destino; detalles en `docs/security/llm-safety.md`).
+**Las direcciones de una LAN interna se rechazan por defecto**: las direcciones RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`),
+CGNAT (`100.64.0.0/10`), ULA (`fc00::/7`) y site-local (`fec0::/10`), escritas como números o devueltas por la resolución de nombres, dan 422 al
+guardarlas desde la UI o la API, y una URL guardada antes da un error con el motivo en cada llamada (no se envía nada). Así, quien se apodere
+de la UI de administración no puede enviar los prompts (es decir, sus registros) ni la clave a un receptor en la LAN. Para indicar desde la UI
+un servidor de inferencia interno, establezca `TOKIWA_LLM__RUNTIME_ALLOW_PRIVATE_ENDPOINTS=true` (`llm.runtime_allow_private_endpoints`, por
+defecto false; no se puede cambiar desde la UI), o ponga la URL en una variable de entorno o en `tokiwa.yaml`.
 **La clave de API queda vinculada al endpoint para el que se introdujo**: al
 cambiar la URL en la UI, la clave guardada deja de ser válida y no se envía ninguna clave (ni siquiera la de la variable de entorno)
 hasta que introduzca la clave para el nuevo endpoint. Puede introducir la URL y la clave en el mismo guardado. Para usar HTTP sin

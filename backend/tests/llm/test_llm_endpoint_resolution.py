@@ -60,12 +60,34 @@ def test_forbidden_answers_are_refused(
     assert not any(a in str(exc.value) for a in answers)
 
 
-@pytest.mark.parametrize(
-    "answers", [["203.0.113.10"], ["10.1.2.3"], ["fd12:3456::1"], ["203.0.113.10", "2001:db8::1"]]
-)
-def test_public_and_lan_answers_are_allowed(stub_dns: dict[str, list[str]], answers: list[str]) -> None:
-    """Private LAN addresses are allowed for names exactly as ``https://10.0.0.5`` is allowed as a number."""
+@pytest.mark.parametrize("answers", [["203.0.113.10"], ["203.0.113.10", "2001:db8::1"]])
+def test_public_answers_are_allowed(stub_dns: dict[str, list[str]], answers: list[str]) -> None:
     stub_dns["llm.corp.example"] = answers
+    check_resolved_blocking(URL)
+
+
+@pytest.mark.parametrize(
+    ("answers", "reason"),
+    [
+        (["10.1.2.3"], "RFC 1918"),
+        (["172.31.0.9"], "RFC 1918"),
+        (["192.168.0.20"], "RFC 1918"),
+        (["100.100.1.1"], "CGNAT"),
+        (["fd12:3456::1"], "ULA"),
+        (["::ffff:192.168.0.20"], "RFC 1918"),
+        (["203.0.113.10", "10.1.2.3"], "RFC 1918"),  # one private answer among public ones is enough
+    ],
+)
+def test_lan_answers_need_the_setting(
+    stub_dns: dict[str, list[str]], settings: Settings, answers: list[str], reason: str
+) -> None:
+    """Decision 2026-12-09 (open question 4 -> C): names follow the same rule as numbers."""
+    stub_dns["llm.corp.example"] = answers
+    with pytest.raises(EndpointResolutionError) as exc:
+        check_resolved_blocking(URL)
+    assert reason in str(exc.value) and "runtime_allow_private_endpoints" in str(exc.value)
+    assert not any(a in str(exc.value) for a in answers)  # the address is never echoed
+    settings.llm.runtime_allow_private_endpoints = True
     check_resolved_blocking(URL)
 
 
@@ -82,8 +104,11 @@ def test_numeric_hosts_are_not_resolved(monkeypatch: pytest.MonkeyPatch) -> None
         raise AssertionError(f"resolved {host}")
 
     monkeypatch.setattr(endpoints, "_resolve", boom)
-    check_resolved_blocking("https://10.0.0.5/v1")
+    check_resolved_blocking("https://203.0.113.10/v1")
     check_resolved_blocking("https://[2001:db8::1]/v1")
+    # a numeric private host (a row saved before the rule) is refused here too, still without a lookup
+    with pytest.raises(EndpointResolutionError, match="RFC 1918"):
+        check_resolved_blocking("https://10.0.0.5/v1")
 
 
 def test_unresolvable_name_save_vs_use(stub_dns: dict[str, list[str]]) -> None:
@@ -212,3 +237,43 @@ async def test_environment_urls_are_not_restricted(
     stub_dns["ollama"] = ["169.254.169.254"]
     gateway = gw.LLMGateway()
     await gateway.ensure_endpoint_safe()  # no runtime endpoints -> nothing resolved, nothing raised
+
+
+# --------------------------------------------------------------------------- a private URL saved before the rule
+
+
+@pytest.mark.usefixtures("db")
+async def test_private_url_saved_earlier_is_kept_and_refused_per_call_with_the_reason(
+    settings: Settings, stub_dns: dict[str, list[str]]
+) -> None:
+    """Upgrade path: the row is not silently dropped at load; calls fail and say which setting to change."""
+    settings.llm.runtime_allow_private_endpoints = True  # how it was saved (the old rule allowed it)
+    gateway, _ = await llm_settings.update_config(
+        LLMConfigUpdate(provider="openai_compat", openai_base_url="https://10.0.0.5/v1")
+    )
+    settings.llm.runtime_allow_private_endpoints = False  # the new default after the upgrade
+    gw.set_gateway(None)
+    gateway = await llm_settings.rebuild_gateway()
+    assert gateway.llm.openai_base_url == "https://10.0.0.5/v1"  # kept, not replaced by the static endpoint
+    calls: list[httpx.Request] = []
+    gateway.provider._transport = httpx.MockTransport(
+        lambda r: calls.append(r) or httpx.Response(200, json={})
+    )  # type: ignore[attr-defined]
+    res = await gateway.structured(_req(), _Out)
+    assert res.status == "error" and "runtime_allow_private_endpoints" in (res.error or "")
+    assert calls == []  # nothing was sent into the private network
+
+    settings.llm.runtime_allow_private_endpoints = True  # the operator allows it: works again
+    gw.set_gateway(None)
+    gateway = await llm_settings.rebuild_gateway()
+    await gateway.ensure_endpoint_safe()
+
+
+@pytest.mark.usefixtures("db")
+async def test_route_refuses_a_private_url_by_default(
+    client: httpx.AsyncClient, admin_headers: dict[str, str]
+) -> None:
+    r = await client.put(
+        "/api/v1/llm/config", json={"openai_base_url": "https://192.168.1.10/v1"}, headers=admin_headers
+    )
+    assert r.status_code == 422 and "runtime_allow_private_endpoints" in r.text
