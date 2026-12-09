@@ -7,9 +7,14 @@
     tokiwa eval import-artex <artex traffic> --out eval/datasets/artex-<name>.jsonl [--host gate]
                              [--since T] [--until T] [--split-gap-minutes 30]
     tokiwa eval info <dataset.jsonl>
+    tokiwa eval multiseed --profile ci --seeds 7-11 [--benign-ratio R] [--jobs N] [--out DIR]
+    tokiwa eval sweep-ratio [--ratio 0.5 --ratio 0.9 ...] [--attack-mix ...] [--seed 7] [--out DIR]
+    tokiwa eval ablate --dataset <ds.jsonl> [--variant NAME ...] [--jobs N] [--out DIR]
 
 ``--llm live`` calls the configured real LLM (cost!). It requires an explicit ``--budget-usd`` which becomes the
-daily budget of the throw-away eval database, i.e. a hard cap for this run.
+daily budget of the throw-away eval database, i.e. a hard cap for this run. A live run also replays at most
+``--max-sessions`` sessions (default 60, profile-stratified; ``--max-sessions 0`` lifts the cap): a bigger dataset
+is sampled, not sent whole. Nothing in CI uses ``--llm live``.
 
 Exit codes with ``--fail-on-regression``: 1 = regression, 3 = the two runs are not comparable (different dataset,
 LLM provider, detectors, Sigma rules, thresholds or batching; see ``report.comparability_mismatches``) — pass
@@ -43,6 +48,9 @@ from tokiwa.eval.report import (
     run_evaluation,
 )
 from tokiwa.util import utcnow
+
+# Session cap of a live-LLM run unless --max-sessions says otherwise (cost control; the budget is the hard stop).
+LIVE_DEFAULT_MAX_SESSIONS = 60
 
 app = typer.Typer(
     help="Evaluation harness: replay labelled datasets through the pipeline and score them",
@@ -107,6 +115,12 @@ def run(
     enable_detector: list[str] = typer.Option([], "--enable-detector", help="Force-enable a detector id"),
     disable_detector: list[str] = typer.Option([], "--disable-detector", help="Force-disable a detector id"),
     budget_usd: float | None = typer.Option(None, help="Required with --llm live: hard USD cap for this run"),
+    max_sessions: int | None = typer.Option(
+        None,
+        help="Replay at most this many sessions (profile-stratified sample; 0 = no cap). "
+        f"Default: no cap with --llm mock, {LIVE_DEFAULT_MAX_SESSIONS} with --llm live",
+    ),
+    sample_seed: int = typer.Option(0, help="Seed of the --max-sessions sample"),
     keep_work: bool = typer.Option(False, help="Keep the throw-away eval DB under <out>/work"),
     as_json: bool = typer.Option(False, "--json", help="Print metrics JSON instead of a summary"),
     drain_timeout: float | None = typer.Option(
@@ -122,6 +136,9 @@ def run(
             "--llm live calls a paid API: pass --budget-usd <cap> to confirm the spending limit", err=True
         )
         raise typer.Exit(2)
+    if max_sessions is None and llm == "live":
+        max_sessions = LIVE_DEFAULT_MAX_SESSIONS
+        typer.echo(f"live run: replaying at most {max_sessions} sessions (--max-sessions 0 lifts the cap)")
     out_dir = out or default_runs_dir() / utcnow().strftime("%Y%m%dT%H%M%SZ")
     opts = ReplayOptions(
         llm=llm,  # type: ignore[arg-type]
@@ -132,7 +149,17 @@ def run(
         drain_timeout=drain_timeout,
     )
     try:
-        doc = asyncio.run(run_evaluation(dataset, out_dir, opts, compare=compare, keep_work=keep_work))
+        doc = asyncio.run(
+            run_evaluation(
+                dataset,
+                out_dir,
+                opts,
+                compare=compare,
+                keep_work=keep_work,
+                max_sessions=max_sessions or None,
+                sample_seed=sample_seed,
+            )
+        )
     except EvalError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(2) from exc
@@ -167,6 +194,13 @@ def run(
             + _rate(ivs, "ai_attribution.recall")
             + f", AUC {m['ai_attribution']['auc']}, attack-only AUC {m['ai_attribution'].get('auc_attack_only')}"
         )
+        camp = (m.get("campaigns") or {}).get("overall") or {}
+        if camp.get("campaigns"):
+            t = camp["time_to_first_medium_s"]
+            typer.echo(
+                f"campaigns detected (medium+) {_rs(camp['detected_medium_plus'])}; time to first medium+ alert "
+                f"(dataset time, n={t['n']}) median {t['median']} s, p90 {t['p90']} s"
+            )
         if any(iv.get("reference_only") for iv in ivs.values()):
             typer.echo("(*) n < 30: reference value only — read the 95% interval, not the point value")
         cost = m["cost"]
@@ -353,3 +387,103 @@ def check_tolerances_cmd(
     if problems:
         raise typer.Exit(1)
     typer.echo("tolerances: ok")
+
+
+@app.command("multiseed")
+def multiseed_cmd(
+    profile: str = typer.Option(
+        "ci", "--profile", "-p", help="Profile mix (name list, name=count, mixed, all, ci)"
+    ),
+    sessions: int | None = typer.Option(None, help="Sessions per named profile (as in `sim generate`)"),
+    seeds: str = typer.Option("7,8,9", help="Seeds: 7,8,9 or 7-11 (inclusive) or both"),
+    benign_ratio: float | None = typer.Option(
+        None, help="Benign share of all sessions (as in `sim generate`)"
+    ),
+    spread: float = typer.Option(1800.0, help="Seconds over which session start times are spread"),
+    jobs: int = typer.Option(1, help="Seeds replayed in parallel processes (each replay is CPU-bound)"),
+    keep_datasets: bool = typer.Option(False, help="Keep each seed's generated dataset"),
+    out: Path | None = typer.Option(None, "--out", "-o", help="Output dir (default eval/runs/seeds-<UTC>)"),
+) -> None:
+    """Same mix, several seeds: mean +- SD of the headline metrics (seeds.md / seeds.json) + one run per seed."""
+    from tokiwa.eval.multiseed import parse_seeds, run_multiseed
+    from tokiwa.eval.profiles import benign_extra_for_ratio, parse_mix
+
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    try:
+        mix = parse_mix(profile, default_count=sessions)
+        seed_list = parse_seeds(seeds)
+        extra = benign_extra_for_ratio(mix, benign_ratio) if benign_ratio is not None else None
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    out_dir = out or default_runs_dir() / f"seeds-{utcnow().strftime('%Y%m%dT%H%M%SZ')}"
+    asyncio.run(
+        run_multiseed(
+            mix,
+            seed_list,
+            out_dir,
+            spread=spread,
+            extra_benign=extra,
+            benign_ratio=benign_ratio,
+            jobs=jobs,
+            keep_datasets=keep_datasets,
+        )
+    )
+    typer.echo((out_dir / "seeds.md").read_text(encoding="utf-8"))
+
+
+@app.command("sweep-ratio")
+def sweep_ratio_cmd(
+    ratio: list[float] = typer.Option(
+        [], "--ratio", help="Benign share of all sessions (repeatable; default 0.5 0.9 0.95)"
+    ),
+    attack_mix: str | None = typer.Option(
+        None,
+        "--attack-mix",
+        help="Attack profiles as name=count list (default: 38 sessions over the profile families)",
+    ),
+    seed: int = typer.Option(7, help="Random seed"),
+    spread: float = typer.Option(1800.0, help="Seconds over which session start times are spread"),
+    out: Path | None = typer.Option(None, "--out", "-o", help="Output dir (default eval/runs/ratio-<UTC>)"),
+) -> None:
+    """Precision / recall as the benign share of the sessions grows (same attack sessions in every point)."""
+    from tokiwa.eval.profiles import parse_mix
+    from tokiwa.eval.sweep import RATIO_ATTACK_MIX, parse_ratios, run_ratio_sweep
+
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    out_dir = out or default_runs_dir() / f"ratio-{utcnow().strftime('%Y%m%dT%H%M%SZ')}"
+    try:
+        ratios = parse_ratios([str(r) for r in ratio])
+        mix = parse_mix(attack_mix) if attack_mix else dict(RATIO_ATTACK_MIX)
+        asyncio.run(run_ratio_sweep(mix, ratios, seed=seed, out_dir=out_dir, spread=spread))
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo((out_dir / "ratio-sweep.md").read_text(encoding="utf-8"))
+
+
+@app.command("ablate")
+def ablate_cmd(
+    dataset: Path = typer.Option(
+        ..., "--dataset", "-d", exists=True, dir_okay=False, help="Labelled JSONL dataset"
+    ),
+    variant: list[str] = typer.Option(
+        [], "--variant", help="Variant to run besides the baseline (repeatable; default all)"
+    ),
+    list_variants: bool = typer.Option(False, "--list", help="Print the variants and exit"),
+    jobs: int = typer.Option(1, help="Variants replayed in parallel processes"),
+    out: Path | None = typer.Option(None, "--out", "-o", help="Output dir (default eval/runs/ablate-<UTC>)"),
+) -> None:
+    """Remove the UA / header features one at a time and report each one's contribution (#222)."""
+    from tokiwa.eval.ablation import default_variants, run_ablation, select_variants
+
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    if list_variants:
+        for name, v in default_variants().items():
+            typer.echo(f"{name:38s} {v.description}")
+        return
+    try:
+        chosen = select_variants(variant)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    out_dir = out or default_runs_dir() / f"ablate-{utcnow().strftime('%Y%m%dT%H%M%SZ')}"
+    asyncio.run(run_ablation(dataset, out_dir, chosen, jobs=jobs))
+    typer.echo((out_dir / "ablation.md").read_text(encoding="utf-8"))

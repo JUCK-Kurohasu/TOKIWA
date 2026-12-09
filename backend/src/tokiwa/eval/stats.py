@@ -107,3 +107,65 @@ def rate_summary(x: int, n: int, *, confidence: float = DEFAULT_CONFIDENCE) -> d
         "method": "clopper-pearson",
         "reference_only": n < MIN_N_FOR_ESTIMATE,
     }
+
+
+def quantile(values: list[float], pct: float) -> float | None:
+    """Linear-interpolated percentile (``pct`` in 0..100), None for an empty list."""
+    if not values:
+        return None
+    data = sorted(values)
+    k = (len(data) - 1) * pct / 100.0
+    lo, hi = int(k), min(int(k) + 1, len(data) - 1)
+    return data[lo] + (data[hi] - data[lo]) * (k - lo)
+
+
+def distribution(values: list[float]) -> dict[str, object]:
+    """Median / p90 / mean / max of a sample (seconds, counts ...), rounded for metrics.json."""
+    if not values:
+        return {"n": 0, "median": None, "p90": None, "mean": None, "max": None}
+
+    def r(v: float | None) -> float | None:
+        return None if v is None else round(v, 3)
+
+    return {
+        "n": len(values),
+        "median": r(quantile(values, 50)),
+        "p90": r(quantile(values, 90)),
+        "mean": r(math.fsum(values) / len(values)),
+        "max": r(max(values)),
+    }
+
+
+def mean_sd(values: list[float]) -> dict[str, object]:
+    """Mean and *sample* standard deviation (n - 1; None for fewer than two values) across e.g. seeds."""
+    n = len(values)
+    if n == 0:
+        return {"n": 0, "mean": None, "sd": None, "min": None, "max": None}
+    mean = math.fsum(values) / n
+    sd = math.sqrt(math.fsum((v - mean) ** 2 for v in values) / (n - 1)) if n > 1 else None
+    return {
+        "n": n,
+        "mean": round(mean, 4),
+        "sd": None if sd is None else round(sd, 4),
+        "min": round(min(values), 4),
+        "max": round(max(values), 4),
+    }
+
+
+def auc_rank(positives: list[float], negatives: list[float]) -> float | None:
+    """ROC AUC by the rank-sum (Mann-Whitney) formula in O(n log n); ties count half. Same value as the pairwise
+    definition in ``metrics.roc_auc`` (used where many resamples are needed)."""
+    if not positives or not negatives:
+        return None
+    pooled = sorted([(v, 1) for v in positives] + [(v, 0) for v in negatives])
+    rank_sum = 0.0
+    i = 0
+    while i < len(pooled):
+        j = i
+        while j + 1 < len(pooled) and pooled[j + 1][0] == pooled[i][0]:
+            j += 1
+        avg_rank = (i + j) / 2.0 + 1.0
+        rank_sum += avg_rank * sum(label for _, label in pooled[i : j + 1])
+        i = j + 1
+    n_pos, n_neg = len(positives), len(negatives)
+    return (rank_sum - n_pos * (n_pos + 1) / 2.0) / (n_pos * n_neg)

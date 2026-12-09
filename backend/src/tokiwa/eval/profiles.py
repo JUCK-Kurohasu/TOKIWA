@@ -1041,3 +1041,33 @@ def parse_mix(spec: str | None, *, default_count: int | None = None) -> dict[str
         get_profile(name.strip())
         mix[name.strip()] = int(count) if count else (default_count or 1)
     return mix
+
+
+def benign_extra_for_ratio(mix: dict[str, int], ratio: float) -> dict[str, int]:
+    """Extra benign sessions so that benign sessions are ``ratio`` of all sessions (``sim generate --benign-ratio``).
+
+    Attack sessions (every non-benign profile of ``mix``) stay as they are; the benign ones already in the mix count
+    towards the target, and the missing ones are added to the benign profiles of the mix in proportion to their
+    counts (``benign_browser`` when the mix has none). ``0.99`` with 10 attack sessions gives 990 benign sessions.
+    """
+    if not 0.0 < ratio < 1.0:
+        raise ValueError(f"--benign-ratio must be between 0 and 1 (exclusive), got {ratio}")
+    attacks = sum(n for name, n in mix.items() if get_profile(name).actor != "benign")
+    if attacks <= 0:
+        raise ValueError("--benign-ratio needs at least one attack session in the mix")
+    benign = {name: n for name, n in mix.items() if get_profile(name).actor == "benign" and n > 0}
+    target = math.ceil(round(attacks * ratio / (1.0 - ratio), 9))
+    have = sum(benign.values())
+    if target < have:
+        raise ValueError(
+            f"the mix already has {have} benign sessions, more than {ratio:g} of the total allows ({target}); "
+            "lower the benign counts or raise the ratio"
+        )
+    missing = target - have
+    shares = benign or {"benign_browser": 1}
+    total = sum(shares.values())
+    extra = {name: missing * n // total for name, n in shares.items()}
+    leftover = missing - sum(extra.values())
+    for name in sorted(shares, key=lambda k: (-shares[k], k))[:leftover]:
+        extra[name] += 1
+    return {k: v for k, v in sorted(extra.items()) if v}

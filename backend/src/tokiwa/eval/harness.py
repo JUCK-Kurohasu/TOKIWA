@@ -30,6 +30,7 @@ from typing import Any, Literal
 from sqlalchemy import select
 
 from tokiwa import runtime
+from tokiwa.aidetect.scoring import ablated_signals
 from tokiwa.bus import bus
 from tokiwa.config import get_settings, reset_settings_cache
 from tokiwa.db.models.detection import AlertRow, IncidentRow
@@ -63,6 +64,11 @@ class ReplayOptions:
     detector_overrides: dict[str, bool] = field(default_factory=dict)
     budget_usd: float | None = None
     max_sleep_seconds: float = 30.0
+    # Ablations (#222). ``ablate_signals``: aidetect signals forced to 0 (tokiwa.aidetect.scoring.ablated_signals).
+    # ``strip_ua_headers``: remove User-Agent and client-fingerprint headers from the replayed events (input level;
+    # this also changes the sessionizer key). Both default to "off" and are then absent from the comparability record.
+    ablate_signals: tuple[str, ...] = ()
+    strip_ua_headers: bool = False
 
 
 @dataclass
@@ -87,6 +93,12 @@ class RunResults:
     # disable every Sigma rule with a single WARNING and change the alert count without a trace (#177).
     sigma_rules_loaded: int | None = None
     sigma_rule_dirs_missing: list[str] = field(default_factory=list)
+    # Simulation-time bookkeeping for time-to-first-alert (#238 (5)). Alert / incident timestamps in the DB are wall
+    # clock (the replay runs faster than real time), so the harness records, per alert, the dataset time (epoch seconds
+    # in the *rebased* frame; ``rebase_shift_s`` converts back to the dataset's own clock) of the batch in which it
+    # first appeared and first reached medium+. Resolution: the replay batch (1 s window).
+    rebase_shift_s: float = 0.0
+    alert_sim_times: dict[str, dict[str, float]] = field(default_factory=dict)
     # Detection / triage / deception knobs in effect (no paths, no secrets): two runs are only comparable when these
     # match (#178).
     settings_snapshot: dict[str, Any] = field(default_factory=dict)
@@ -176,6 +188,85 @@ def make_batches(events: Sequence[Event], *, window_seconds: float, max_size: in
     if cur:
         batches.append(cur)
     return batches
+
+
+# Header names that feed the client fingerprint / UA-derived signals (aidetect.fingerprints). ``strip_ua_headers``
+# removes them (and the User-Agent) from the replayed events; other headers (content-type, authorization, the
+# deception canary header ...) stay, so only the UA / client-fingerprint information disappears.
+_FINGERPRINT_HEADERS = frozenset(
+    {
+        "user-agent",
+        "accept",
+        "accept-language",
+        "accept-encoding",
+        "connection",
+        "dnt",
+        "sec-gpc",
+        "upgrade-insecure-requests",
+        "cache-control",
+    }
+)
+_FINGERPRINT_HEADER_PREFIXES = ("sec-ch-ua", "sec-fetch-", "x-stainless-", "mcp-", "anthropic-", "openai-")
+
+
+def strip_ua_headers(events: Sequence[Event]) -> int:
+    """Remove the UA and client-fingerprint headers from ``events`` in place; returns how many events changed."""
+    changed = 0
+    for e in events:
+        h = e.http
+        if h is None:
+            continue
+        keep = {
+            k: v
+            for k, v in (h.headers or {}).items()
+            if k.lower() not in _FINGERPRINT_HEADERS
+            and not k.lower().startswith(_FINGERPRINT_HEADER_PREFIXES)
+        }
+        if h.user_agent is not None or keep != (h.headers or {}) or h.header_order:
+            changed += 1
+        h.user_agent = None
+        h.headers = keep
+        h.header_order = []
+    return changed
+
+
+class _SimTimeRecorder:
+    """Per alert: the dataset time of the replay batch in which it first appeared / first reached medium+ (#238 (5)).
+
+    A separate bus queue, drained synchronously right after each ``process_events`` call: the engine publishes
+    ``alert.created`` / ``alert.updated`` / ``alert.escalated`` inline, so every payload of the batch is already queued
+    when the call returns (deterministic, independent of machine speed — unlike the async correlation / triage
+    handlers). Within a batch an alert is dated by the latest of its evidence events that belong to the batch
+    (the trigger), else by the batch's last event.
+    """
+
+    def __init__(self, queue: asyncio.Queue[tuple[str, Any]]) -> None:
+        self.queue = queue
+        self.times: dict[str, dict[str, float]] = {}
+
+    def drain(self, batch: Sequence[Event]) -> None:
+        in_batch = {e.id: e.timestamp.timestamp() for e in batch}
+        fallback = max(in_batch.values(), default=0.0)
+        while True:
+            try:
+                topic, payload = self.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+            if topic not in ("alert.created", "alert.updated", "alert.escalated"):
+                continue
+            aid = getattr(payload, "id", None) or (payload.get("id") if isinstance(payload, dict) else None)
+            sev = getattr(payload, "severity", None) or (
+                payload.get("severity") if isinstance(payload, dict) else None
+            )
+            evidence = getattr(payload, "evidence_event_ids", None) or []
+            if not aid:
+                continue
+            hits = [in_batch[i] for i in evidence if i in in_batch]
+            when = max(hits) if hits else fallback
+            row = self.times.setdefault(str(aid), {})
+            row.setdefault("first", when)
+            if "medium_plus" not in row and str(sev) in ("medium", "high", "critical"):
+                row["medium_plus"] = when
 
 
 # ---------------------------------------------------------------------------------------- observer
@@ -322,10 +413,18 @@ async def _replay_inner(events: list[Event], opts: ReplayOptions) -> RunResults:
         )
     gw.set_gateway(gw.LLMGateway(provider=provider, settings=settings))
 
+    if opts.strip_ua_headers:
+        res.notes.append(
+            f"strip_ua_headers: User-Agent and client-fingerprint headers removed from {strip_ua_headers(events)} "
+            "replayed event(s) (the sessionizer key changes too)"
+        )
+    if opts.ablate_signals:
+        res.notes.append("ablated aidetect signals (forced to 0): " + ", ".join(sorted(opts.ablate_signals)))
     init_engine()
     try:
         await create_all()
-        await _run_pipeline(events, opts, res)
+        with ablated_signals(opts.ablate_signals):
+            await _run_pipeline(events, opts, res)
     finally:
         await dispose_engine()
     return res
@@ -346,8 +445,13 @@ async def _run_pipeline(events: list[Event], opts: ReplayOptions, res: RunResult
     observer = _TriageObserver()
     queue = bus.listen(maxsize=1_000_000)
     consumer = asyncio.create_task(observer.consume(queue))
+    sim_queue = bus.listen(maxsize=1_000_000)
+    recorder = _SimTimeRecorder(sim_queue)
     try:
+        first_ts = min((e.timestamp for e in events), default=None)
         ordered = rebase(events, opts.speed)
+        if first_ts is not None and ordered:
+            res.rebase_shift_s = (ordered[0].timestamp - first_ts).total_seconds()
         batches = make_batches(ordered, window_seconds=opts.batch_window_seconds, max_size=opts.batch_size)
         started = time.perf_counter()
         prev: datetime | None = None
@@ -358,6 +462,7 @@ async def _run_pipeline(events: list[Event], opts: ReplayOptions, res: RunResult
             prev = batch[0].timestamp
             t0 = time.perf_counter()
             await process_events(batch)
+            recorder.drain(batch)
             res.batch_latencies_ms.append((time.perf_counter() - t0) * 1000)
             res.batch_sizes.append(len(batch))
             await asyncio.sleep(0)  # let bus subscribers make progress, like a live server would
@@ -371,6 +476,8 @@ async def _run_pipeline(events: list[Event], opts: ReplayOptions, res: RunResult
         res.drain_seconds = time.perf_counter() - t0
         await asyncio.sleep(0)
     finally:
+        bus.unlisten(sim_queue)
+        res.alert_sim_times = recorder.times
         bus.unlisten(queue)
         while not queue.empty():
             observer.handle(*queue.get_nowait())

@@ -21,7 +21,7 @@ import httpx
 import typer
 
 from tokiwa.eval.dataset import generate_events, split_truth, write_dataset
-from tokiwa.eval.profiles import PROFILES, parse_mix
+from tokiwa.eval.profiles import PROFILES, benign_extra_for_ratio, parse_mix
 from tokiwa.eval.safety import TargetNotAllowedError, check_target
 from tokiwa.eval.sim import DEFAULT_START, build_plans, exchanges_to_events, simulate_live
 from tokiwa.util import utcnow
@@ -123,12 +123,28 @@ def generate(
     start: str = typer.Option(DEFAULT_START.isoformat(), help="Timestamp of the dataset start (ISO 8601)"),
     spread: float = typer.Option(1800.0, help="Seconds over which session start times are spread"),
     no_canary: bool = typer.Option(False, help="Model the victim without its AI canary (LAB_AI_CANARY=0)"),
+    benign_ratio: float | None = typer.Option(
+        None,
+        help="Add benign sessions until they are this share of all sessions (0 < r < 1; 0.99 = 99 % benign). "
+        "The attack sessions are unchanged; extras use their own addresses (100.64.0.0/10). Default: the mix as given",
+    ),
 ) -> None:
     """Generate a labelled dataset offline (simulator + virtual victim; no network)."""
     mix = _mix(profile, sessions)
+    extra: dict[str, int] | None = None
+    if benign_ratio is not None:
+        try:
+            extra = benign_extra_for_ratio(mix, benign_ratio)
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
     events = asyncio.run(
         generate_events(
-            mix, seed=seed, start=datetime.fromisoformat(start), spread_seconds=spread, canary=not no_canary
+            mix,
+            seed=seed,
+            start=datetime.fromisoformat(start),
+            spread_seconds=spread,
+            canary=not no_canary,
+            extra_benign=extra,
         )
     )
     info = write_dataset(
@@ -141,6 +157,7 @@ def generate(
             "start": start,
             "spread": spread,
             "canary": not no_canary,
+            **({"benign_ratio": benign_ratio, "extra_benign": extra} if benign_ratio is not None else {}),
         },
     )
     s = info["summary"]
