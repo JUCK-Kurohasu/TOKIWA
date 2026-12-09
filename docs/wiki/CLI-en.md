@@ -138,6 +138,10 @@ and backups are not covered.
 
 For checking and manually running the automatic deletion by retention period (`retention.*` in the [Configuration reference](Configuration-en)). `tokiwa retention run --dry-run` only shows how many rows would be deleted and changes nothing (`--pressure` also shows the result with the shorter retention used when disk space is tight). Without `--dry-run` it deletes right now, without the wait after startup (open incidents, proposed or active responses, evidence of Deception trips, and the audit log are not deleted; it is recorded in the audit log with actor `retention`). `tokiwa retention status` shows the free space and the result of the last run; `tokiwa retention vacuum --yes` returns SQLite space to the OS (it needs free space as large as the DB, and locks writes while it runs; without `--yes` it only checks). The first deletion of the periodic job is deferred so that it does not hit right after an update.
 
+## tokiwa gate derive-key
+
+`tokiwa gate derive-key` prints a new random key (64 hex digits) for `deception.gate_derive_key`. With `--fingerprint` it prints the fingerprint of the key configured in that process (the first 8 digits of an HMAC of the key; the key itself is not shown), so you can compare the server and each Gate (if they differ, the Gate does not serve decoys; [Deception](Deception-en)).
+
 ## tokiwa gate run
 
 ```bash
@@ -198,7 +202,8 @@ tokiwa sim profiles
 tokiwa sim run      [--profile mixed] [--target http://localhost:8080] [--sessions N] [--seed 1] \
                     [--time-scale 1.0] [--spread 60] [--max-requests 2000] [--max-rps 50] \
                     [--spoof-xff] [--record FILE.jsonl] [--loop] [--i-own-this-target]
-tokiwa sim generate --out FILE.jsonl [--profile mixed] [--sessions N] [--seed 1] [--start ISO8601] [--spread 1800] [--no-canary]
+tokiwa sim generate --out FILE.jsonl [--profile mixed] [--sessions N] [--seed 1] [--start ISO8601] [--spread 1800] [--no-canary] \
+                    [--benign-ratio 0.9]
 tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--profile mixed] [--batch-size 200]
 ```
 
@@ -211,6 +216,7 @@ tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--prof
 
 Specify `--profile` like `ai_agent`, `ai_agent,scanner`, `ai_agent=2,benign_browser=5`, `mixed`, or `ci` (the CI evaluation dataset: 30 sessions per AI holdout profile).
 Setting `--time-scale` below 1 makes the run finish faster, but it changes the request rhythm and also affects the features used for the AI verdict.
+`--benign-ratio r` (`generate`) keeps the attack sessions as they are and adds benign sessions so that benign makes up the share `r` of the whole (a value between 0 and 1; `0.99` means 99% benign, so 10 attack sessions come with 990 benign). The added benign sessions come from separate addresses in `100.64.0.0/10`.
 
 ## tokiwa eval
 
@@ -223,12 +229,19 @@ tokiwa eval import-artex <source> --out FILE.jsonl [--host HOST] [--session LABE
 tokiwa eval info FILE.jsonl
 tokiwa eval sweep --param KNOB [--value V ...] | --all  [--set KNOB=V ...] [--sessions 30] [--seed 7] [--out DIR]
 tokiwa eval check-tolerances RUN_DIR [--print-measured]
+tokiwa eval multiseed [--profile ci] [--seeds 7,8,9|7-11] [--benign-ratio R] [--jobs N] [--out DIR]
+tokiwa eval sweep-ratio [--ratio R ...] [--attack-mix name=count,...] [--seed 7] [--out DIR]
+tokiwa eval ablate --dataset FILE.jsonl [--variant NAME ...] [--list] [--jobs N] [--out DIR]
 ```
 
 | Option | Description |
 |---|---|
 | `--llm` | `mock` (free, offline, default) or `live` (the configured provider; **incurs cost**) |
 | `--budget-usd` | **Required** with `--llm live`. Cost cap for this run |
+| `--max-sessions` | Upper limit on the number of sessions to replay (thinned out stratified by profile; 0 = unlimited). Default: unlimited with mock, 60 with `--llm live` |
+| `multiseed` | Run the same mix with several seeds and write the mean ± SD (sample SD) of the main metrics, plus the pooled x / n with a 95% interval, to `seeds.md` (with the number of seeds) |
+| `sweep-ratio` | Keep the attack sessions fixed and raise the benign share to 0.5 / 0.9 / 0.95 …, then report precision and recall (`ratio-sweep.md`) |
+| `ablate` | Remove the UA- and header-derived features one at a time, replay, and report each one's contribution to the AI verdict (`ablation.md`). `--list` shows the variants |
 | `--out` | Output directory (default `eval/runs/<UTC time>`) |
 | `--compare` / `--fail-on-regression` | Compare with a previous run / exit with code 1 if results got worse. If the two runs differ in their conditions (dataset sha256, LLM provider, enabled detectors, number of Sigma rules loaded, thresholds, batching), they are "not comparable" and the exit code is 3 |
 | `--allow-mismatch` | Compare and judge regressions even when the conditions differ (the differences are shown as a warning) |

@@ -88,7 +88,7 @@ deception:
 | `server.cors_origins` | `["http://localhost:5173"]` | Only when the UI is served from a different origin. No cookies are used, so the credentials mode is off (the JWT goes in the Authorization header; #232) |
 | `server.static_dir` | None | Built UI (`frontend/dist`). When set, it is served at `/` |
 | `server.data_dir` | `./data` | Where data is stored (signing key, and so on) |
-| `server.secret_key` | Auto-generated | Signing key for logins (JWT), at least 32 characters. If unset or empty, it is generated and saved to `data_dir/secret.key` (mode 0600) |
+| `server.secret_key` | Auto-generated | Signing key for logins (JWT), at least 32 characters. If unset or empty, it is generated and saved to `data_dir/secret.key` (mode 0600). It is also used to encrypt LLM API keys entered in the UI, so if you change or delete it you must enter those keys again (the LLM page shows a notice) |
 | `server.token_ttl_minutes` | 720 | Login lifetime |
 | `auth.setup_code_required` | `true` | First-run setup (creating the first admin) requires the single-use code printed in the startup log and saved to `data_dir/setup-code` |
 | `server.max_body_bytes` | 1048576 (1 MiB) | Request body limit; larger bodies get 413. Applies to every API except ingest |
@@ -163,6 +163,7 @@ See [LLM setup & cost](LLM-en). Main items: `provider`, `anthropic_api_key` (or 
 | `max_concurrent` | 4 | Number of concurrent triage runs |
 | `incident_window_minutes` | 60 | Time window for grouping alerts into the same incident |
 | `max_evidence_events` | 25 | Maximum number of evidence events passed to the LLM |
+| `evidence_block_chars` / `evidence_event_max_chars` | 40000 / 4000 | Character budget for all evidence events passed to the LLM, and the cap per event. The budget is split fairly by count, so one event swollen by header names or the like does not cut off the path / query / body of the others. An event that does not fit is left out of the prompt and also of the evidence IDs the LLM can cite. It shrinks automatically when the gateway's input limit is small |
 | `campaign_min_ips` | 4 | When the evidence shows this many addresses of one campaign, a block etc. is proposed once for the prefix (never auto-approved) |
 | `sweep_max_per_run` / `sweep_interval_seconds` | 20 / 60 | How many alerts left without a verdict (restart, a stop mid-triage) are picked up per run, most severe first, and how often (0 = off). The backlog is `triage_backlog` in `/api/v1/system/info` |
 
@@ -185,6 +186,11 @@ See [LLM setup & cost](LLM-en). Main items: `provider`, `anthropic_api_key` (or 
 ### Deception (`deception.*`) and intelligence (`intel.*`)
 
 See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-Intel-en).
+
+| Key | Default | Description |
+|---|---|---|
+| `deception.gate_derive_key` | unset | When set, honey-token and canary values are removed from the Gate policy and the Gate derives them (audit #233). Hex, at least 16 bytes. Give the same value to **both the server and every Gate**, by environment variable or `TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE`. While unset, the startup log and `/api/v1/health` warn |
+| `deception.gate_derive_old_keys` | unset | Old keys (comma- or space-separated). Server side only. Keeps detecting values handed out before a rotation |
 
 ### Gate (`gate.*`) and Agent (`agent.*`)
 
@@ -301,5 +307,7 @@ Problems of TOKIWA itself (a silent sensor, the LLM budget, a triage backlog) be
 | `copilot.max_tool_iterations` | 8 | Maximum number of tool uses per question |
 | `copilot.min_role` | `analyst` | Minimum role to create conversations and send messages (`viewer` / `analyst` / `admin`). One question can make up to 8 deep-tier calls against the shared daily budget, so viewers are excluded by default |
 | `copilot.messages_per_minute` | 6 | Per-user cap on messages per minute (0 = unlimited). Above it the API answers 429 |
+| `copilot.link_allowed_domains` | `.nvd.nist.gov` `.cve.org` `.cve.mitre.org` `.attack.mitre.org` `.cwe.mitre.org` `.capec.mitre.org` `.cisa.gov` `.jvn.jp` `.osv.dev` `.first.org` | Domains whose https links in answers can be clicked. `example.com` is that host only; `.example.com` is that domain and all its subdomains (same format as `notify.allowed_hosts`). An admin can override it at runtime from the Copilot screen (the override wins; "Reset to default" returns to this value) |
+| `copilot.block_tool_result_urls` | true | A link to a URL that appeared in a tool result (telemetry) of the same conversation cannot be clicked, even on an allowed domain |
 
 Every setting is defined in `backend/src/tokiwa/config.py`. For a Docker example, see `.env.example` in the repository root.

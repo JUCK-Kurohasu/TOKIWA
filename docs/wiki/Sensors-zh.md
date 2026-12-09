@@ -80,7 +80,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | capture_body_bytes | `--capture-body-bytes` | 4096 | 捕获请求体的前多少字节（0 表示不捕获） |
 | capture_field_chars | （环境变量 / YAML） | 8192 | 路径、查询、请求头的值在脱敏之后保留的开头字符数。与 `llm.redaction.max_field_chars` 无关 |
 | capture_tail_chars | （环境变量 / YAML） | 4096 | 对于上述内容和请求体，在开头之外额外保留的结尾字符数（请求体为字节）。0 表示只保留开头。请设为与服务器的 `detection.web.max_inspect_chars` / `inspect_tail_chars` 相同的值。只有带有很长值的请求才会增加存储量 |
-| policy_refresh_seconds | `--policy-refresh` | 5.0 | 拉取策略的间隔 |
+| policy_refresh_seconds | `--policy-refresh` | 5.0 | 拉取策略的间隔（±10% 的抖动；下限 0.5）。**已批准的封禁生效前的延迟上限约为“此值 × 1.1”**。缩短会增加服务器负载（服务器端也要设置相同的值）。参见 [处置](Response-zh) |
 | trust_forwarded_for | `--trust-forwarded-for` | false | 从 `X-Forwarded-For` 确定来源 IP（仅限 `trusted_proxies` 中的对端；从右向左读取并跳过可信代理） |
 | max_request_headers | —（`TOKIWA_GATE__MAX_REQUEST_HEADERS`） | 100 | 请求头行数超过此值的请求不转发给上游，返回 431（0 表示不限制） |
 | forward_client_headers | —（`TOKIWA_GATE__FORWARD_CLIENT_HEADERS`） | `[]` | 默认会移除的请求头（见下文）中，要原样转发给上游的那些 |

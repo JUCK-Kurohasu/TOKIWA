@@ -140,6 +140,10 @@ registro de auditoría con el actor `cli`. No cubre resúmenes de incidentes, co
 
 Sirve para comprobar y ejecutar manualmente el borrado automático por período de retención (`retention.*` en la [referencia de configuración](Configuration-es)). `tokiwa retention run --dry-run` solo muestra cuántos registros se borrarían y no cambia nada (`--pressure` muestra también el resultado con la retención más corta que se usa cuando queda poco espacio en disco). Sin `--dry-run` borra ahora mismo, sin la espera posterior al arranque (no se borran los incidentes abiertos, las respuestas propuestas o activas, las evidencias de los disparos de Deception ni el registro de auditoría; queda registrado en el registro de auditoría con el actor `retention`). `tokiwa retention status` muestra el espacio libre y el resultado de la última ejecución; `tokiwa retention vacuum --yes` devuelve al SO el espacio de SQLite (necesita un espacio libre del tamaño de la BD y bloquea las escrituras mientras se ejecuta; sin `--yes` solo comprueba). El primer borrado del trabajo periódico se retrasa para que no ocurra justo después de una actualización.
 
+## tokiwa gate derive-key
+
+`tokiwa gate derive-key` muestra una clave aleatoria nueva (64 dígitos hexadecimales) para `deception.gate_derive_key`. Con `--fingerprint` muestra la huella de la clave configurada en ese proceso (los primeros 8 dígitos de un HMAC de la clave; la clave en sí no se muestra), de modo que se pueden comparar el servidor y cada Gate (si difieren, el Gate no sirve señuelos; [Engaño](Deception-es)).
+
 ## tokiwa gate run
 
 ```bash
@@ -200,7 +204,8 @@ tokiwa sim profiles
 tokiwa sim run      [--profile mixed] [--target http://localhost:8080] [--sessions N] [--seed 1] \
                     [--time-scale 1.0] [--spread 60] [--max-requests 2000] [--max-rps 50] \
                     [--spoof-xff] [--record FILE.jsonl] [--loop] [--i-own-this-target]
-tokiwa sim generate --out FILE.jsonl [--profile mixed] [--sessions N] [--seed 1] [--start ISO8601] [--spread 1800] [--no-canary]
+tokiwa sim generate --out FILE.jsonl [--profile mixed] [--sessions N] [--seed 1] [--start ISO8601] [--spread 1800] [--no-canary] \
+                    [--benign-ratio 0.9]
 tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--profile mixed] [--batch-size 200]
 ```
 
@@ -213,6 +218,7 @@ tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--prof
 
 `--profile` se indica como `ai_agent`, `ai_agent,scanner`, `ai_agent=2,benign_browser=5`, `mixed` o `ci` (el conjunto de evaluación de la CI: 30 sesiones por perfil de IA reservado (holdout)).
 Con `--time-scale` inferior a 1 termina antes, pero cambia el ritmo de las solicitudes, lo que también afecta a las características usadas en la clasificación de IA.
+`--benign-ratio r` (`generate`) deja las sesiones de ataque tal cual y añade sesiones benignas hasta que las benignas sean la proporción `r` del total (un valor entre 0 y 1; `0.99` significa 99 % benignas, de modo que 10 sesiones de ataque van con 990 benignas). Las sesiones benignas añadidas provienen de direcciones distintas de `100.64.0.0/10`.
 
 ## tokiwa eval
 
@@ -225,12 +231,19 @@ tokiwa eval import-artex <source> --out FILE.jsonl [--host HOST] [--session LABE
 tokiwa eval info FILE.jsonl
 tokiwa eval sweep --param KNOB [--value V ...] | --all  [--set KNOB=V ...] [--sessions 30] [--seed 7] [--out DIR]
 tokiwa eval check-tolerances RUN_DIR [--print-measured]
+tokiwa eval multiseed [--profile ci] [--seeds 7,8,9|7-11] [--benign-ratio R] [--jobs N] [--out DIR]
+tokiwa eval sweep-ratio [--ratio R ...] [--attack-mix name=count,...] [--seed 7] [--out DIR]
+tokiwa eval ablate --dataset FILE.jsonl [--variant NAME ...] [--list] [--jobs N] [--out DIR]
 ```
 
 | Opción | Descripción |
 |---|---|
 | `--llm` | `mock` (gratis, sin conexión; por defecto) o `live` (el proveedor configurado; **genera costos**) |
 | `--budget-usd` | **Obligatorio** con `--llm live`. Límite de costo de esta ejecución |
+| `--max-sessions` | Límite superior del número de sesiones que se reproducen (se reduce de forma estratificada por perfil; 0 = sin límite). Por defecto: sin límite con mock, 60 con `--llm live` |
+| `multiseed` | Ejecuta la misma mezcla con varios seeds y escribe en `seeds.md` la media ± DE (desviación estándar muestral) de las métricas principales, más x / n agrupados con su intervalo del 95 % (con el número de seeds) |
+| `sweep-ratio` | Mantiene fijas las sesiones de ataque y sube la proporción de benignas a 0.5 / 0.9 / 0.95 …, e informa de precisión y exhaustividad (`ratio-sweep.md`) |
+| `ablate` | Quita una a una las características derivadas del UA y de las cabeceras, reproduce e informa de la contribución de cada una al veredicto de IA (`ablation.md`). `--list` muestra las variantes |
 | `--out` | Destino de salida (por defecto `eval/runs/<hora UTC>`) |
 | `--compare` / `--fail-on-regression` | Comparación con la ejecución anterior / código de salida 1 si hay empeoramiento. Si las dos ejecuciones difieren en sus condiciones (sha256 del conjunto de datos, proveedor LLM, detectores activos, número de reglas Sigma cargadas, umbrales, lotes), se consideran "no comparables" y el código de salida es 3 |
 | `--allow-mismatch` | Compara y evalúa el empeoramiento aunque las condiciones difieran (las diferencias se muestran como advertencia) |

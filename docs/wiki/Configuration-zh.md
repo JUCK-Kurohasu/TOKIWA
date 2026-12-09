@@ -85,7 +85,7 @@ deception:
 | `server.cors_origins` | `["http://localhost:5173"]` | 仅在从其他源提供 UI 时需要。不使用 Cookie，因此 credentials 模式关闭（JWT 放在 Authorization 头中。#232） |
 | `server.static_dir` | 无 | 已构建的 UI（`frontend/dist`）。指定后在 `/` 下提供 |
 | `server.data_dir` | `./data` | 数据的保存位置（签名密钥等） |
-| `server.secret_key` | 自动生成 | 登录（JWT）的签名密钥（至少 32 个字符）。未设置或为空时生成并保存到 `data_dir/secret.key`（权限 0600） |
+| `server.secret_key` | 自动生成 | 登录（JWT）的签名密钥（至少 32 个字符）。未设置或为空时生成并保存到 `data_dir/secret.key`（权限 0600）。它也用于加密在界面中填入的 LLM API 密钥，因此更改或删除后需要重新填入这些密钥（LLM 页面会显示提示） |
 | `server.token_ttl_minutes` | 720 | 登录的有效时间 |
 | `auth.setup_code_required` | `true` | 初始设置（创建第一个管理员）时要求输入启动日志和 `data_dir/setup-code` 中的一次性设置码 |
 | `server.max_body_bytes` | 1048576（1 MiB） | 请求体上限，超过返回 413。适用于除摄取（ingest）以外的所有 API |
@@ -160,6 +160,7 @@ deception:
 | `max_concurrent` | 4 | 同时分诊数 |
 | `incident_window_minutes` | 60 | 将告警归并到同一安全事件的时间窗口 |
 | `max_evidence_events` | 25 | 传给 LLM 的证据事件最大数量 |
+| `evidence_block_chars` / `evidence_event_max_chars` | 40000 / 4000 | 传给 LLM 的全部证据事件的字符数预算，以及单个事件的上限。预算按条数均分，因此即使某个事件因请求头名称等而膨胀，其他事件的 path / query / body 也不会被截断。放不下的事件既不会出现在提示词里，也不会成为 LLM 可引用的证据 ID。网关的输入上限较小时会自动缩小 |
 | `campaign_min_ips` | 4 | 证据中同一活动的地址达到此数量时，封禁等处置以前缀提议一次（不会自动批准） |
 | `sweep_max_per_run` / `sweep_interval_seconds` | 20 / 60 | 每次按严重程度从高到低重新处理未获判定的告警（重启、处理中途停止）的数量与间隔（0 表示关闭）。积压数见 `/api/v1/system/info` 的 `triage_backlog` |
 
@@ -182,6 +183,11 @@ deception:
 ### 欺骗防御（`deception.*`）、情报（`intel.*`）
 
 请参阅 [欺骗防御（Mirage）](Deception-zh) 和 [漏洞情报](Threat-Intel-zh)。
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `deception.gate_derive_key` | 未设置 | 设置后，蜜罐令牌（honey token）和金丝雀的值会从 Gate 策略中移除，改由 Gate 自行派生（审计 #233）。至少 16 字节的十六进制。通过环境变量或 `TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE`，把同一个值同时交给 **服务器和所有 Gate**。未设置期间，启动日志和 `/api/v1/health` 会发出警告 |
+| `deception.gate_derive_old_keys` | 未设置 | 旧密钥（以逗号或空格分隔）。仅服务器端使用。轮换前已下发的值仍会被检测到 |
 
 ### Gate（`gate.*`）、Agent（`agent.*`）
 
@@ -298,5 +304,7 @@ TOKIWA 自身的异常（传感器沉默、LLM 预算、分诊（研判）积压
 | `copilot.max_tool_iterations` | 8 | 单次提问中使用工具的最大次数 |
 | `copilot.min_role` | `analyst` | 创建会话和发送消息所需的最低角色（`viewer` / `analyst` / `admin`）。一次提问最多调用 8 次 deep 层级，且日预算全局共用，因此默认不允许 viewer |
 | `copilot.messages_per_minute` | 6 | 每个用户每分钟可发送的消息上限（0 表示不限）。超出时返回 429 |
+| `copilot.link_allowed_domains` | `.nvd.nist.gov` `.cve.org` `.cve.mitre.org` `.attack.mitre.org` `.cwe.mitre.org` `.capec.mitre.org` `.cisa.gov` `.jvn.jp` `.osv.dev` `.first.org` | 回答中的 https 链接可以点击的域名。`example.com` 只表示该主机，`.example.com` 表示该域名及其所有子域名（格式与 `notify.allowed_hosts` 相同）。管理员可在 Copilot 界面于运行时覆盖（以覆盖值为准；“恢复默认”会回到此值） |
+| `copilot.block_tool_result_urls` | true | 同一会话的工具结果（遥测）中出现过的 URL，即使在允许的域名上，指向它的链接也不可点击 |
 
 所有配置项都在 `backend/src/tokiwa/config.py` 中。Docker 用的示例请参阅仓库根目录下的 `.env.example`。

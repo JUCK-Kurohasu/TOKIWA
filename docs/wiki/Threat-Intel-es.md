@@ -33,6 +33,14 @@ export TOKIWA_INTEL__GITHUB_TOKEN=...      # Opcional
 
 1. **Registrar los activos**: en la página **Assets** (Activos), registre los hosts, servicios, aplicaciones web y aplicaciones LLM que se deben proteger, y el software que se ejecuta en ellos
    (proveedor, nombre del producto, versión, CPE, ecosistema de OSV).
+   Introduzca la **versión upstream (la distribuida por el proveedor)** (por ejemplo `2.4.49`). También sirven notaciones de paquete como `2.4.49-1` (una revisión de Debian / RPM),
+   `1.18.0-6ubuntu14.4`, `1:2.3-1`, `1.2.3+build5` y `5.3.17.RELEASE` / `5.4.0.Final` (Maven): la correlación juzga los rangos con la versión upstream
+   (`2.4.49`, `1.18.0`, `5.3.17`, etc.) y muestra el resultado como vista previa bajo el campo de entrada.
+   Las prerelease como `1.0.0-rc1` o `2.0-beta` se comparan tal cual. En ecosistemas como npm, Go y PyPI, `-1` tiene otro significado, así que no se separa.
+   Como las distribuciones a veces incorporan correcciones sin cambiar el número de versión upstream (backports), los resultados que coinciden de esta forma llevan la nota
+   «la distribución puede haber hecho backport de la corrección» (para `.RELEASE` de Maven y similares solo se añade una nota, y no menciona backports).
+   Cuando solo coincide la parte upstream con un CPE que nombra una única versión (por ejemplo httpd 2.4.49 de CVE-2021-41773), se conserva con confianza 0.35 (`CONF_INCONCLUSIVE`)
+   y no se descarta. Esta confianza no se usa para la decisión de exposición por KEV / EPSS (confianza 0.5 o superior).
 2. **Esperar a la sincronización (o ejecutarla manualmente)**: la sincronización puede iniciarse desde **Intelligence → Sources** (Inteligencia → Fuentes). También puede ejecutarse desde la CLI.
 
    ```bash
