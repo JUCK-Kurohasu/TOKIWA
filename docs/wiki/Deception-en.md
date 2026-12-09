@@ -80,6 +80,8 @@ You can also add traps in response to an incident with the `deploy_canary` respo
 
 Traps are returned to **every visitor** and never forwarded to the app you protect. Paths that would replace the whole site (`/.`, `//`, `/a/..` and others that mean the same as `/`) and prefix routes without a complete segment before `*` (`/a*` would also take `/about` and `/api/…`; write `/admin/*` instead) are therefore rejected.
 
+When the page's create or enable request is refused with a 409, it shows the body (how many upstream answers were seen, the latest time and status) and resends the same request with `force: true` only after you press "Create anyway (may affect all users)"; `force` is never sent by default. Default decoys that were not created (the upstream answered) or could not be verified (`seed_skipped` / `seed_unverified` in the diagnostics) appear as a notice at the top of the Deception page, and the `deception_policy` health check is shown in the readiness card of Settings > System: a warning in the attention color, degraded in the bad color.
+
 ## Main settings (`deception.*`)
 
 | Key | Default | Description |
