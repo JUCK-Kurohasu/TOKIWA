@@ -652,6 +652,7 @@ TOKIWA 自身の不調（センサーが黙った・LLM の予算が尽きた・
 | `system.sensor_silent` | 失効していない `ingest` / `gate` トークンで、一度でも使われ（`last_used`）、`selfmon.silence_minutes`（15 分）より長く使われていないもの。1 回の沈黙につき 1 件 | 中 | `selfmon.silence_minutes`（0 で無効）、`selfmon.silence_horizon_hours`（24。これより長く黙っているトークンは撤去済みセンサーとみなし、アップグレード直後に古いトークンが一斉にアラートにならないようにする）、`selfmon.silence_exclude`（トークン名の fnmatch か ID。意図して止めているセンサー） |
 | `system.llm_budget` | 直近 24 時間の LLM 費用が `llm.daily_budget_usd` の **50 / 80 / 100 %**（`selfmon.budget_thresholds`）を上向きに越えた | 50 % info、80 % 中、100 % 高 | 履歴は移動合計なので比率が行き来する。**しきい値 − `selfmon.budget_rearm_margin`（0.05）を下回るまで再武装しない**（行き来しても連発しない）。一度に複数を越えたら最も高い 1 件。mock プロバイダ・予算 0（`enforced=false`）では何もしない |
 | `system.llm_audit_gap` | LLM 呼び出しの監査行が書けない（DB 読み取り不可 / 諦めた行が増えた）。予算の計算元なので、予算の数字が実際より低い可能性がある | 中 | カウンタは**ワーカープロセスごと**（そのプロセスの台帳）なので、増えたときにそのプロセスが 1 件出す |
+| `system.deception_config` | `deception.gate_derive_key`（または `gate_derive_old_keys`）が設定されているのに使えない（16 進でない・短い）。そのあいだ Gate ポリシーにはデコイも AI カナリアも入らない（docs/gate.md §5） | 中 | 1 回の不具合につき 1 件。鍵を直す・外すと再武装。`deception.enabled=false` のときは見ない。`TOKIWA_STRICT_CONFIG=1` ならサーバーは起動しない |
 | `system.triage_backlog` | 直近 24 時間のアラートで判定待ちが `selfmon.backlog_alert_count`（100）件以上、または最古が `selfmon.backlog_alert_age_minutes`（30 分）以上 | 中 | 両方がしきい値の `selfmon.backlog_rearm_ratio`（0.5）倍を下回るまで再武装しない。`triage.auto_triage` が off のときは見ない（スイープが無いと減らないため）。24 時間より古い残りも数えない（スイープが触らないため） |
 
 全部 `TODO(verify)` の初期値です（実運用のデータがまだ無い）。`selfmon.enabled=false` で全部止まります。

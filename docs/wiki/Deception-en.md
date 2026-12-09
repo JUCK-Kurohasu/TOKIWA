@@ -124,6 +124,8 @@ Disable `html_injection` if the app has a mechanism that sends the page DOM back
   then put the key on the server. If the key differs between the server and a Gate, a trap being touched goes undetected, so the Gate compares fingerprints and,
   on a mismatch or a missing key, serves neither decoys nor injected HTML, and reports it with a `gate.health` event (a medium alert) and `/__tokiwa/health`.
   Keeping the old key in the server's `deception.gate_derive_old_keys` keeps detecting values handed out before a rotation.
+  If the key set on the server cannot be used (not hex, too short), the server serves no decoys and raises one self-monitoring alert,
+  `system.deception_config` (medium); `/api/v1/health` shows `degraded`. With `TOKIWA_STRICT_CONFIG=1` neither the server nor the Gate starts.
   The routes and wording of decoys can still be read even with derivation, so how you handle the `gate` scope does not change.
 - Fake credentials and canary values inside decoys are derived from `data_dir/deception.key` (a key ring). Rotating the login signing key `secret.key` does not change them. Include the file in backups; to rotate, add a new key as the first line and keep the old lines (old values keep being detected; see the backup section of [Installation](Installation-en)).
 - Place traps **only on your own organization's assets**. TOKIWA does not strike back at the attack source or send back malware-like payloads.

@@ -31,7 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tokiwa.audit import record_audit
 from tokiwa.bus import bus
-from tokiwa.config import Settings, get_settings
+from tokiwa.config import ConfigError, Settings, get_settings, strict_config_enabled
 from tokiwa.db import session as dbsession
 from tokiwa.db.models.deception import DeceptionTripRow
 from tokiwa.db.models.response import DeceptionAssetRow
@@ -885,10 +885,19 @@ async def _on_events_ingested(events: Sequence[Event]) -> None:
 
 
 def _warn_gate_values(settings: Settings) -> None:
-    """Audit #233: say it at startup when the Gate policy carries the honeytoken values (the default)."""
+    """Audit #233: say it at startup when the Gate policy carries the honeytoken values (the default).
+
+    A key that is set but unusable: ``TOKIWA_STRICT_CONFIG=1`` refuses to start (the Gate does the same in
+    :func:`tokiwa.gate.honey.honey_key_from`); otherwise the server runs without decoys, logs an ERROR and the
+    self-monitoring job raises ``system.deception_config`` (:mod:`tokiwa.selfmon.checks`). The default ``env=prod``
+    mode does not refuse: the key comes from the environment / a secret file, and environment problems stay warnings
+    (audit #206), and a deception mistake should not stop detection as a whole.
+    """
     try:
         keys = load_gate_keys(settings.deception)
     except GateDeriveError as exc:
+        if strict_config_enabled():
+            raise ConfigError(f"{exc} (TOKIWA_STRICT_CONFIG is set)") from None
         log.error("deception: %s; the Gate policy carries no decoys or AI canary until it is fixed", exc)
         return
     if keys is None:

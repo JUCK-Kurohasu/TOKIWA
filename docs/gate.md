@@ -316,7 +316,10 @@ DB の増加量（#80）が気になるなら `capture_tail_chars` / `capture_fi
   `derive_key_missing` / `derive_key_mismatch` / `derive_unsupported`、検知器 `sensor.gate_policy_health` が medium で起票）で知らせる。
   遮断など他のポリシーは通常どおり強制する。`tokiwa gate derive-key --fingerprint` で各プロセスの指紋を確かめられる。
 - 鍵が設定されているのに使えない（16 進でない・短い）ときは、サーバーは**値をポリシーに戻さず**、デコイを配らずにエラーログ
-  （`/api/v1/health` は `degraded`）。`TOKIWA_STRICT_CONFIG=1` では Gate が起動を拒否する。
+  （`/api/v1/health` は `degraded`）と自己監視アラート `system.deception_config`（中、1 回の不具合につき 1 件。直ると再武装）。
+  この状態のポリシーにはデコイが無いので、Gate 側の `sensor.gate_policy_health` は出ない。`TOKIWA_STRICT_CONFIG=1` では
+  **サーバーも Gate も起動を拒否**する（2026-12-09 の決定。既定の `env=prod` では拒否しない: 鍵は環境変数・シークレットファイルで
+  入り、環境変数の問題は警告に留める方針（#206）で、デセプションの設定ミスで検知全体を止めないため）。
 - **更新順序**: 先に全 Gate を更新してからサーバーに鍵を入れる。#233 より前の Gate は placeholder を理解せず、文字列のまま配る。
 - 鍵のローテーション: 新しい鍵をサーバーと全 Gate に入れ、旧鍵をサーバーの `gate_derive_old_keys` に残す（配布済みの値が照合され続ける。
   配った値は鍵ごとに別物になるので、旧鍵を外すと古い値の使用は検知されなくなる）。

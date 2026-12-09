@@ -1,4 +1,5 @@
-"""The decisions behind the internal alerts: LLM budget thresholds, triage backlog, silent sensors, audit-row health.
+"""The decisions behind the internal alerts: LLM budget thresholds, triage backlog, silent sensors, audit-row health,
+an unusable deception key.
 
 Everything that decides *whether* to raise is a plain function over numbers (testable without a database); the
 job in :mod:`tokiwa.selfmon.jobs` reads the state, calls these, and writes the alert through :mod:`~tokiwa.selfmon.claims`.
@@ -20,9 +21,10 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
 
-from tokiwa.config import SelfMonitorSettings
+from tokiwa.config import DeceptionSettings, SelfMonitorSettings
 from tokiwa.db.models.detection import AlertRow
 from tokiwa.db.session import session_scope
+from tokiwa.deception.gate_derive import GateDeriveError, load_gate_keys
 from tokiwa.llm.audit_ledger import BudgetStatus
 from tokiwa.schemas.alerts import AlertCategory, AlertDraft
 from tokiwa.schemas.common import Severity
@@ -34,6 +36,7 @@ RULE_SILENT = "system.sensor_silent"
 RULE_BUDGET = "system.llm_budget"
 RULE_BACKLOG = "system.triage_backlog"
 RULE_AUDIT_GAP = "system.llm_audit_gap"
+RULE_DECEPTION_CONFIG = "system.deception_config"
 SYSTEM_TAGS = ["system", "self-monitoring"]
 
 
@@ -273,4 +276,45 @@ def backlog_draft(b: Backlog, cfg: SelfMonitorSettings) -> AlertDraft:
         tags=[*SYSTEM_TAGS, "triage", "backlog"],
         fingerprint=RULE_BACKLOG,
         details={"count": b.count, "oldest_age_seconds": b.oldest_age_seconds},
+    )
+
+
+# ------------------------------------------------------------------------------------------------ deception key
+def deception_key_error(cfg: DeceptionSettings) -> str | None:
+    """Why ``deception.gate_derive_key`` / ``gate_derive_old_keys`` cannot be used, or None (fine, unset, or off).
+
+    Settings only (no I/O). The message names the setting, never the value (:class:`GateDeriveError`).
+    """
+    if not cfg.enabled:
+        return None
+    try:
+        load_gate_keys(cfg)
+    except GateDeriveError as exc:
+        return str(exc)
+    return None
+
+
+def deception_config_draft(error: str) -> AlertDraft:
+    """The key was set on purpose (opt-in, audit #233) and does not work: the deception layer is off until it is fixed.
+
+    Without this the only signs were one ERROR line at startup and ``deception_policy: degraded`` in
+    ``/api/v1/health``; the Gate sees a policy without decoys and has nothing to report.
+    """
+    return AlertDraft(
+        rule_id=RULE_DECEPTION_CONFIG,
+        title="Deception is off: the Gate derivation key is set but cannot be used",
+        description=(
+            f"{error}. While it stays like this the Gate policy carries no decoys and no AI canary (the values are "
+            "never put back into the policy in their place), so no decoy can be tripped. Fix the key on the server "
+            "(a hex string of at least 16 bytes; `tokiwa gate derive-key` makes one, and the same key goes to every "
+            "Gate) or unset it to go back to values in the policy. TOKIWA_STRICT_CONFIG=1 refuses to start in this "
+            "state. See docs/deception.md section 6."
+        ),
+        severity=Severity.MEDIUM,
+        confidence=0.95,
+        category=AlertCategory.ANOMALY,
+        entities={"component": "deception"},
+        tags=[*SYSTEM_TAGS, "deception", "config"],
+        fingerprint=RULE_DECEPTION_CONFIG,
+        details={"setting": "deception.gate_derive_key", "error": error[:300]},
     )
