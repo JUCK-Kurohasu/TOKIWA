@@ -46,7 +46,7 @@ Los valores enmascarados se sustituyen por `[REDACTED:<tipo>]`.
 | Se enmascara | No se enmascara (ejemplos) |
 |---|---|
 | Claves privadas, JWT, formatos de claves de API / tokens de servicios principales (Anthropic, OpenAI, AWS, GitHub, Slack, Google y los `tkw_...` del propio TOKIWA), credenciales `Bearer` / `Basic` | Nombres, números de teléfono, direcciones postales, fechas de nacimiento |
-| Valores de 3 o más caracteres que siguen a `password=`, `token=`, `secret=`, `api_key=`, `auth=`, `session=` y similares | ID de inicio de sesión (valores de `username=` y similares), contraseñas de 2 caracteres o menos |
+| Valores de 3 o más caracteres que siguen a `password=`, `token=`, `secret=`, `api_key=`, `auth=`, `session=` y similares (también se cubren los nombres con una palabra delimitada delante, como `access_token=`, `client_secret=` y `db_password=`; no se cubren los nombres que empiezan en mitad de una palabra sin delimitador, como `xtoken=`, ni `Your password: must ...` dentro de un texto corrido) | ID de inicio de sesión (valores de `username=` y similares), contraseñas de 2 caracteres o menos |
 | Credenciales incrustadas en URL (`https://user:pass@...`) | Direcciones de correo codificadas en URL (que contienen `%40`) |
 | Números de tarjeta que superan la comprobación de Luhn | Direcciones IPv6 (`mask_ips` solo cubre IPv4) |
 | Direcciones de correo electrónico (`mask_emails`, activado por defecto) | Los campos de IP de origen / destino de los eventos (no se cubren ni con `mask_ips` activado) |
@@ -110,10 +110,11 @@ En el triaje solo se extraen de cada evento de evidencia los siguientes elemento
 
 - ID, hora, tipo, IP y puerto de origen / destino, nombre del host, ID de sesión, etiquetas
 - HTTP: método, Host, ruta, consulta, estado, tamaños, Content-Type, algunos encabezados (13 tipos, como User-Agent, Referer, Origin,
-  la familia Accept y `X-Forwarded-For`) y el orden de los encabezados, **los primeros 512 caracteres del cuerpo**
+  la familia Accept y `X-Forwarded-For`) y el orden de los encabezados (cada nombre de hasta 64 caracteres, hasta 30), **los primeros 512 caracteres del cuerpo**.
+  Un evento que supera el presupuesto de caracteres por evento (`triage.evidence_block_chars` / `evidence_event_max_chars`) se envía con los encabezados, el cuerpo, etc. acortados
 - No HTTP: el contenido del evento salvo `raw`, las etiquetas, etc. (incluidas las líneas de comandos del sensor de host)
 
-Justo antes del envío, el servidor vuelve a enmascarar con su propio `llm.redaction.*` y envuelve los datos en un bloque de "datos no confiables".
+Justo antes del envío, el servidor vuelve a enmascarar con su propio `llm.redaction.*` y envuelve los datos en un bloque de "datos no confiables" (una etiqueta con un sufijo aleatorio por llamada).
 Cuánto tiempo conserva los datos el proveedor y en qué condiciones puede usarlos depende de las condiciones de cada proveedor (TOKIWA no puede controlarlo; los detalles no están verificados).
 
 ### No enviar a un LLM externo
@@ -196,10 +197,13 @@ lo deciden los permisos de la API indicados abajo (lo que la UI no muestra tambi
 - ³ Por defecto `copilot.min_role: analyst`; con `viewer` también pueden usarlo los viewers. Cada usuario puede enviar hasta `copilot.messages_per_minute` mensajes por minuto (6 por defecto).
 - El flujo en directo (`GET /api/v1/stream`) envía a todos los usuarios con sesión iniciada el contenido de alertas (incluido `details`),
   incidentes y acciones de respuesta, y las activaciones de engaño (IP de origen). De los eventos solo se envía el número; no se envían entradas ni respuestas del LLM.
-- **Registro de lecturas**: las listas y detalles de eventos y sesiones de IA, los detalles de llamadas al LLM y las ejecuciones de herramientas
+- **Registro de lecturas**: las listas y detalles de eventos, sesiones de IA, alertas e incidentes, las listas de activaciones de engaño, los detalles de llamadas al LLM y las ejecuciones de herramientas
   del copiloto se registran en `access_log` (quién, qué vista, qué filtro, cuántas filas; las lecturas repetidas del mismo usuario con el mismo
-  filtro se agrupan en una fila cada 5 minutos). Los inicios de sesión correctos y fallidos, los cierres de sesión y la configuración inicial
-  van al registro de auditoría. La consulta de alertas e incidentes no se registra.
+  filtro se agrupan en una fila cada 5 minutos). Los administradores pueden verlo en **Settings → Read access** (Ajustes → Acceso de lectura).
+  Por defecto no se borra (`retention.access_log_days` = 0; si se define, se borran primero las filas más antiguas).
+  En una parada normal también se escribe el recuento de la última ventana, pero una terminación forzada puede perder lo acumulado en la última ventana.
+  Los inicios de sesión correctos y fallidos, los cierres de sesión y la configuración inicial
+  van al registro de auditoría.
 
 ### Quién puede verlo fuera de TOKIWA
 

@@ -46,7 +46,7 @@
 | 会被遮盖 | 不会被遮盖（示例） |
 |---|---|
 | 私钥、JWT、主要服务的 API 密钥 / 令牌格式（Anthropic、OpenAI、AWS、GitHub、Slack、Google，以及 TOKIWA 自身的 `tkw_...`）、`Bearer` / `Basic` 认证的值 | 姓名、电话号码、住址、出生日期 |
-| 紧跟在 `password=`、`token=`、`secret=`、`api_key=`、`auth=`、`session=` 等之后的 3 个字符以上的值 | 登录 ID（`username=` 等的值）、2 个字符以下的密码 |
+| 紧跟在 `password=`、`token=`、`secret=`、`api_key=`、`auth=`、`session=` 等之后的 3 个字符以上的值（前面带分隔符的单词的名称，如 `access_token=`、`client_secret=`、`db_password=`，也在范围内；没有分隔符、从单词中间开始的名称，如 `xtoken=`，以及正文中的 `Your password: must ...` 不在范围内） | 登录 ID（`username=` 等的值）、2 个字符以下的密码 |
 | 嵌入 URL 的凭据（`https://user:pass@...`） | 经 URL 编码的电子邮件地址（包含 `%40`） |
 | 通过 Luhn 校验的卡号 | IPv6 地址（`mask_ips` 只针对 IPv4） |
 | 电子邮件地址（`mask_emails`，默认 ON） | 事件中的来源 / 目标 IP 字段（即使开启 `mask_ips` 也不在范围内） |
@@ -110,10 +110,11 @@ export TOKIWA_AGENT__HOST_SENSOR=false     # 不发送监听端口和进程信�
 
 - ID、时间、类型、来源 / 目标的 IP 与端口、主机名、会话 ID、标签
 - HTTP：方法、Host、路径、查询、状态码、大小、Content-Type、部分请求头（User-Agent、Referer、Origin、
-  Accept 系列、`X-Forwarded-For` 等 13 种）及请求头顺序、**请求体的前 512 个字符**
+  Accept 系列、`X-Forwarded-For` 等 13 种）及请求头顺序（名称每个最多 64 个字符，最多 30 个）、**请求体的前 512 个字符**。
+  超出单个事件字符数预算（`triage.evidence_block_chars` / `evidence_event_max_chars`）的事件，会缩短请求头、请求体等后再发送
 - 非 HTTP：除 `raw`、标签等之外的事件内容（包括主机传感器的命令行等）
 
-发送前，服务器会再用自身的 `llm.redaction.*` 脱敏一次，并包裹在“不可信数据”的块中。
+发送前，服务器会再用自身的 `llm.redaction.*` 脱敏一次，并包裹在“不可信数据”的块中（带有每次调用随机后缀的标签）。
 提供商一侧的保存期限和使用条件取决于各提供商的条款（TOKIWA 无法控制；具体内容未确认）。
 
 ### 不向外部 LLM 发送
@@ -192,9 +193,11 @@ export TOKIWA_COPILOT__ENABLED=false           # 停用 Copilot
 - ³ 默认 `copilot.min_role: analyst`；改为 `viewer` 后 viewer 也可使用。每个用户每分钟最多发送 `copilot.messages_per_minute` 条（默认 6）。
 - 实时推送（`GET /api/v1/stream`）会向所有已登录用户发送告警（含 `details`）、事件单和处置的内容，
   以及欺骗触发（来源 IP）。事件只发送数量，不发送 LLM 调用的输入和响应。
-- **读取访问记录**：事件和 AI 会话的列表与详情、LLM 调用详情、Copilot 工具执行会记录到 `access_log`
+- **读取访问记录**：事件、AI 会话、告警和事件单的列表与详情，欺骗触发的列表，LLM 调用详情，Copilot 工具执行会记录到 `access_log`
   （谁、哪个视图、什么条件、多少条；同一用户以同一条件的重复读取每 5 分钟合并为一行）。
-  登录成功与失败、登出以及首次设置会记入审计日志。查看告警和事件单不会被记录。
+  管理员可在 **设置 → Read access（读取访问记录）** 中查看。默认不删除（`retention.access_log_days` = 0；设置后从最旧的行开始删除）。
+  正常停止时也会写出最后一个时间窗的计数，但被强制终止时，最后一个时间窗内新增的部分可能丢失。
+  登录成功与失败、登出以及首次设置会记入审计日志。
 
 ### TOKIWA 之外能查看的人
 

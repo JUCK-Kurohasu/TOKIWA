@@ -47,6 +47,8 @@ Si los habilita, compruebe que no entren en conflicto con el contenido de la apl
 
 > Aunque **elimine** un activo, mientras siga en la configuración volverá a crearse en el siguiente arranque. Si quiere detenerlo, **desactívelo** o quítelo de la configuración.
 
+Antes de crearlos, los señuelos predeterminados habilitados comprueban que **el upstream no esté respondiendo realmente en esa ruta** (véase «No se puede colocar en una ruta a la que responde el upstream» más abajo). Un señuelo predeterminado al que se responde no se crea, y la ruta y el motivo aparecen en el registro del servidor y en `GET /api/v1/deception/diagnostics` (se vuelve a comprobar en el siguiente arranque). En un entorno nuevo en el que ningún Gate ha informado todavía, no se puede comprobar nada, así que se crean como antes (en el diagnóstico aparece como `seed_unverified`).
+
 ## Cuando se produce una detección
 
 | Clasificación | Severidad | Significado |
@@ -80,6 +82,14 @@ También se pueden añadir trampas según el incidente mediante la acción de re
 
 Las trampas se devuelven a **todos los visitantes** y nunca se reenvían a la aplicación protegida. Por eso se rechazan las rutas que sustituirían todo el sitio (`/.`, `//`, `/a/..` y otras que equivalen a `/`) y las rutas de prefijo sin un segmento completo antes de `*` (`/a*` también ocuparía `/about` y `/api/…`; escriba `/admin/*`).
 
+### No se puede colocar en una ruta a la que responde el upstream
+
+Cuando **crea un señuelo, cambia su ruta o lo habilita estando deshabilitado**, la petición se rechaza con **409** si, en los eventos de Gate de los últimos 7 días, **la aplicación protegida devolvió 2xx / 3xx** para la misma ruta (en un señuelo de prefijo, también para las rutas que cuelgan de él). El cuerpo incluye el número de coincidencias encontradas, la última hora y el estado. Un 200 que el propio Gate sirvió como señuelo no se cuenta. Para colocarlo a propósito, añada `force: true` a la petición (queda en el registro de auditoría).
+
+- Solo se ven las rutas que alguien solicitó a través del Gate en este período. Una ruta que nadie solicitó puede existir aunque la comprobación no lo muestre. En un entorno sin ningún evento de Gate no se puede comprobar nada y el señuelo se crea como antes.
+- El `deploy_canary` automático nunca usa `force`. Si la ruta existe en el upstream, la ejecución tras la aprobación falla indicando el motivo. Solo para `deploy_canary`, la pantalla de aprobación muestra un aviso de que «afecta a todos los usuarios».
+- El período, el número de eventos leídos y la desactivación de la comprobación se controlan con los siguientes ajustes.
+
 ## Ajustes principales (`deception.*`)
 
 | Clave | Por defecto | Descripción |
@@ -94,6 +104,9 @@ Las trampas se devuelven a **todos los visitantes** y nunca se reenvían a la ap
 | `downgrade_browser_induced` | true | Tratar como «inducidos» (low, sin tomarse como prueba de una IA) los disparos que el navegador envió desde otro sitio o como parte de una página |
 | `labyrinth_enabled` | false | Laberinto |
 | `labyrinth_prefix` / `labyrinth_max_depth` | `/archive/` / 8 | Ubicación y profundidad del laberinto |
+| `upstream_check_enabled` | true | Antes de crear un señuelo, cambiar su ruta o habilitarlo, y antes de crear los predeterminados, comprueba que el upstream no devuelva 2xx / 3xx en la misma ruta. Con false no se comprueba |
+| `upstream_check_window_days` | 7 | Cuántos días hacia atrás mira la comprobación (1–90) |
+| `upstream_check_max_events` | 5000 | Límite superior de eventos leídos por comprobación (100–100000). Si se supera, el resultado es «al menos N» |
 
 Desactive `html_injection` si la aplicación tiene algún mecanismo que devuelva al servidor el DOM de la página (session replay, etc.).
 
@@ -102,7 +115,14 @@ Desactive `html_injection` si la aplicación tiene algún mecanismo que devuelva
 - **Si se filtra un token de Gate (ámbito `gate`), se filtra toda la disposición del engaño.** La política de Gate contiene
   las rutas señuelo, los valores honeytoken y el texto de los canarios de IA, así que quien la tenga puede esquivar todas
   las trampas. Dé el ámbito `gate` solo a tokens de Gate (`tokiwa token create` usa por defecto solo `ingest`) y, si sospecha
-  una filtración, revoque el token y rote los tokens de los activos.
+  una filtración, revoque el token y rote los tokens de los activos. **Los valores por sí solos se pueden sacar**: si define `deception.gate_derive_key` (una clave hexadecimal creada con `tokiwa gate derive-key`)
+  en el servidor y en todos los Gate fuera de la API de políticas (una variable de entorno, o un archivo secreto mediante `…_KEY_FILE`), la política lleva
+  solo marcadores de posición y la huella de la clave en lugar de los valores, y es el Gate quien crea los valores y los sirve (el servidor detecta con los mismos valores).
+  Está desactivado por defecto y, mientras lo esté, el registro de arranque y `deception_policy` en `/api/v1/health` avisan. Actualice primero todos los Gate
+  y después ponga la clave en el servidor. Si la clave difiere entre el servidor y un Gate, una trampa que se toque no se detectará, así que el Gate compara las huellas y,
+  si no coinciden o falta la clave, no sirve señuelos ni inyecta HTML, y lo notifica con un evento `gate.health` (una alerta medium) y en `/__tokiwa/health`.
+  Si conserva la clave antigua en `deception.gate_derive_old_keys` del servidor, se siguen detectando los valores entregados antes de una rotación.
+  Las rutas y la redacción de los señuelos se pueden leer incluso con la derivación, así que el manejo del ámbito `gate` no cambia.
 - Las credenciales falsas y los valores de canario de los señuelos se derivan de `data_dir/deception.key` (un anillo de claves). Cambiar la clave de firma de inicio de sesión `secret.key` no los modifica. Incluya el archivo en las copias de seguridad; para rotar, añada una clave nueva como primera línea y conserve las antiguas (los valores antiguos se siguen detectando; véase la sección de copias de seguridad de [Instalación](Installation-es)).
 - Las trampas se colocan **solo en activos de la propia organización**. No se contraataca al origen del ataque ni se devuelven cargas útiles de tipo malware.
 - La intensidad y el idioma de la redacción de las instrucciones ocultas, así como su colocación en robots.txt / llms.txt, son decisiones operativas. Antes de implantarlo,
