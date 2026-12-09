@@ -41,7 +41,7 @@ A Gate that cannot reach the server keeps running on its previous policy, so the
 **An approved action shown as "Active" is not enforced until a Gate pulls the policy.** To shorten the interval, lower the Gate's `TOKIWA_GATE__POLICY_REFRESH_SECONDS`
 (and the same setting on the server side) (minimum 0.5 seconds). The cost is that each pull makes the server build the policy and write a pull record, so
 the load grows in proportion to "number of Gates ÷ interval". Conversely, if you lengthen it, also lengthen `response.enforcement_grace_seconds` (60 seconds by default); otherwise
-the "blocked but still getting through" alert fires by mistake. For details see [Connecting sensors](Sensors-en) and §9 of `docs/gate.md`. It also only affects requests that pass through a Gate;
+the "blocked but still getting through" alert fires by mistake. For details see [Connecting sensors](Sensors-en) and §9 of `docs/gate.md`. Note that a block only affects requests that pass through a Gate;
 paths that bypass the Gate (log-ingestion-only setups, direct access around the Gate) are not blocked.
 
 Each card on the Response screen shows whether a Gate has applied the action.

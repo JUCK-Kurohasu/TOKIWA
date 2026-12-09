@@ -41,7 +41,7 @@ proposed（提议）──批准──▶ approved ──执行成功──▶ a
 **即使批准后显示为“Active”（执行中），在 Gate 拉取策略之前也不会被强制执行。** 要缩短间隔，请调小 Gate 的 `TOKIWA_GATE__POLICY_REFRESH_SECONDS`
 （以及服务器端的同一设置）（下限 0.5 秒）。代价是每次拉取时服务器都要构建策略并写入拉取记录，
 因此负载会与“Gate 的台数 ÷ 间隔”成正比增加。反过来，如果调长，也要同时调长 `response.enforcement_grace_seconds`（默认 60 秒），否则
-会误发“已封禁却仍在通过”的告警。详见 [接入传感器](Sensors-zh) 和 `docs/gate.md` 的 §9。 而且只对经过 Gate 的请求有效，
+会误发“已封禁却仍在通过”的告警。详见 [接入传感器](Sensors-zh) 和 `docs/gate.md` 的 §9。另外，封禁只对经过 Gate 的请求有效，
 不经过 Gate 的路径（只做日志摄取的部署、绕过 Gate 的直接访问）不会被阻断。
 
 Response（处置）页面的每张卡片都会显示该处置在 Gate 上的生效情况。

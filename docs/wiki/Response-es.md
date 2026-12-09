@@ -41,7 +41,7 @@ Un Gate que no puede conectar con el servidor sigue funcionando con la política
 **Una acción aprobada que aparece como «Active» (activa) no se aplica hasta que un Gate obtiene la política.** Para acortar el intervalo, reduzca `TOKIWA_GATE__POLICY_REFRESH_SECONDS` del Gate
 (y el mismo ajuste en el servidor) (mínimo 0,5 segundos). El coste es que en cada obtención el servidor construye la política y escribe un registro de obtención, así que
 la carga crece en proporción a «número de Gates ÷ intervalo». Por el contrario, si lo alarga, alargue también `response.enforcement_grace_seconds` (60 segundos por defecto); si no,
-saltará por error la alerta «bloqueado pero sigue pasando». Para más detalles, véase [Conexión de sensores](Sensors-es) y el §9 de `docs/gate.md`. Además, solo afecta a las peticiones que pasan por un Gate;
+saltará por error la alerta «bloqueado pero sigue pasando». Para más detalles, véase [Conexión de sensores](Sensors-es) y el §9 de `docs/gate.md`. Tenga en cuenta que un bloqueo solo afecta a las peticiones que pasan por un Gate;
 las rutas que no pasan por él (despliegues que solo ingieren registros, acceso directo que esquiva el Gate) no se bloquean.
 
 Cada tarjeta de la pantalla Response (respuesta) muestra si un Gate ha aplicado la acción.
