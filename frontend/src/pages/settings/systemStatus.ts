@@ -5,15 +5,46 @@
  * so a check is shown generically: a status badge, an optional `detail`, and every other key as a key / value row whose
  * format is guessed from the key name (`*_bytes`, `*_percent`, `*_at` / `*_since`) and the value type.
  */
-import type { ReadyCheck } from "@/api/types";
+import type { ReadyCheck, ReadyResponse } from "@/api/types";
+import type { HealthResponse } from "@/api/types-p9-decoy";
 
-export type CheckTone = "accent" | "warn" | "neutral";
+export type CheckTone = "accent" | "warn" | "danger" | "neutral";
 
-/** ok -> accent, degraded -> warn, anything else (unknown, a status added later) -> neutral, never "ok". */
+/**
+ * ok -> accent, warning -> warn (needs attention, still working), degraded -> danger (something is not working),
+ * anything else (unknown, a status added later) -> neutral, never "ok".
+ */
 export function checkTone(status: unknown): CheckTone {
   if (status === "ok") return "accent";
-  if (status === "degraded") return "warn";
+  if (status === "warning") return "warn";
+  if (status === "degraded") return "danger";
   return "neutral";
+}
+
+/** Checks that only GET /health reports (GET /health/ready does not call system_checks()). Shown with the readiness ones. */
+const HEALTH_ONLY_CHECKS = ["deception_policy"] as const;
+
+/**
+ * The readiness checks plus the /health-only ones the card shows (#233: `deception_policy`). A name that /health/ready
+ * also returns wins, so a check is never listed twice. `health` may be undefined (not loaded / not allowed): then
+ * nothing is added.
+ */
+export function mergeHealthChecks(
+  ready: ReadyResponse["checks"] | undefined,
+  health: HealthResponse | undefined,
+): [string, ReadyCheck][] {
+  const out: [string, ReadyCheck][] = Object.entries(ready ?? {});
+  for (const name of HEALTH_ONLY_CHECKS) {
+    const c = health?.checks?.[name];
+    if (c && typeof c === "object" && !out.some(([n]) => n === name)) out.push([name, c as ReadyCheck]);
+  }
+  return out;
+}
+
+/** Worst status over the shown checks, starting from the status /health/ready reported for itself. */
+export function overallStatus(base: unknown, checks: [string, ReadyCheck][]): "ok" | "warning" | "degraded" {
+  if (base === "degraded" || checks.some(([, c]) => c.status === "degraded")) return "degraded";
+  return checks.some(([, c]) => c.status === "warning") ? "warning" : "ok";
 }
 
 export type ValueKind = "null" | "bool" | "number" | "bytes" | "percent" | "time" | "text" | "json";
