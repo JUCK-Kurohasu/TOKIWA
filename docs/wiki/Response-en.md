@@ -35,8 +35,13 @@ Every operation is recorded in the audit log.
 | `notify` | — | Sends to notification channels |
 | `webhook` | — | Sends fixed-format JSON to a configured webhook |
 
-Response actions that involve the Gate take effect the next time the Gate pulls its policy (within 5 seconds by default).
-**An approved action shown as "Active" is not enforced until a Gate pulls the policy.** It also only affects requests that pass through a Gate;
+Response actions that involve the Gate take effect the next time the Gate pulls its policy. The Gate pulls every `policy_refresh_seconds` (5 seconds by default, ±10% jitter),
+so **it takes at most about 5.5 seconds from approval until the block takes effect** (by default; measured in the lab at about 4–8 seconds). A request that gets through right after approval is not a bug.
+A Gate that cannot reach the server keeps running on its previous policy, so the delay has no upper bound in that case.
+**An approved action shown as "Active" is not enforced until a Gate pulls the policy.** To shorten the interval, lower the Gate's `TOKIWA_GATE__POLICY_REFRESH_SECONDS`
+(and the same setting on the server side) (minimum 0.5 seconds). The cost is that each pull makes the server build the policy and write a pull record, so
+the load grows in proportion to "number of Gates ÷ interval". Conversely, if you lengthen it, also lengthen `response.enforcement_grace_seconds` (60 seconds by default); otherwise
+the "blocked but still getting through" alert fires by mistake. For details see [Connecting sensors](Sensors-en) and §9 of `docs/gate.md`. It also only affects requests that pass through a Gate;
 paths that bypass the Gate (log-ingestion-only setups, direct access around the Gate) are not blocked.
 
 Each card on the Response screen shows whether a Gate has applied the action.
