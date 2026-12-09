@@ -3,14 +3,14 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-09（後片付けの PR JUCK-Kurohasu/TOKIWA#252 は 2026-12-08 に **main へマージ済み**（main = `3cbeed8`）。「判断なしで振れる」監査残タスク 15 件を推奨案で実装した PR JUCK-Kurohasu/TOKIWA#253 は下の最初の節（draft、CI 緑）。P3・P4・P5 の PR JUCK-Kurohasu/TOKIWA#251 は 2026-12-07 にマージ済み。それ以前: 監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理・PR JUCK-Kurohasu/TOKIWA#241・#242・P1（Gate）・P2（Web 検知）と「判断だけで閉じられる」6 件の PR JUCK-Kurohasu/TOKIWA#243 は **すべて main にマージ済み**）
+最終更新: 2026-12-09（「判断なしで振れる」監査残タスク 15 件を推奨案で実装した PR JUCK-Kurohasu/TOKIWA#253 は 2026-12-09 に **main へマージ済み**（main = `4292ec9`）。対応した 13 件の Issue は閉じ、#222・#239 は残りをコメントして開けてある（下の最初の節）。後片付けの PR JUCK-Kurohasu/TOKIWA#252 は 2026-12-08 にマージ済み。P3・P4・P5 の PR JUCK-Kurohasu/TOKIWA#251 は 2026-12-07 にマージ済み。それ以前: 監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理・PR JUCK-Kurohasu/TOKIWA#241・#242・P1（Gate）・P2（Web 検知）と「判断だけで閉じられる」6 件の PR JUCK-Kurohasu/TOKIWA#243 は **すべて main にマージ済み**）
 状態: **第 1 波はすべて main にマージ済み**。GitHub Actions の CI 全ジョブ緑（#242 の head で確認）。
 **第 2 波の仕様**（`docs/tasks/wave2-*.md`）は一部が古い（Alembic は #162 で導入済み、retention は #80、web_spray は #75、scoring-tuning は
 下の P7、live-llm-eval は実 LLM 群と重なる）。第 2 波を別の山として扱わず、**監査の残りを下の作業パッケージで進める**。§0 は経緯として残す。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
 
-## 判断なしで振れる監査残タスク（2026-12-08〜09、ブランチ `claude/optimistic-lovelace-v7xlvq`、PR JUCK-Kurohasu/TOKIWA#253）
+## 判断なしで振れる監査残タスク（2026-12-08〜09、ブランチ `claude/optimistic-lovelace-v7xlvq`、PR JUCK-Kurohasu/TOKIWA#253 は 2026-12-09 に main へマージ済み）
 
 - **ユーザーの指示（2026-12-08）**: 「判断なしで振れるものを全部推奨で進めて」。Issue に選択肢があるものは推奨案を採った。
   8 レーン（Sonnet・worktree）で並行に作り、1 本ずつ `--no-ff` で統合。各レーンの作業ログは `docs/handoff/2026-12-08-<レーン>.md`。
@@ -57,8 +57,10 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   4. #228 の名前解決の検査で RFC 1918 / ULA を許可したまま（数値の URL と揃えた）でよいか。
 - **状態**: 全レーン統合後、バックエンド全体 3506 件すべて通過（junit）、フロント typecheck・lint・build・vitest 通過、ruff・format・mypy（既存の 4 件のみ）・`scripts/check_wiki.py` 通過、CI の評価ゲート（`sim generate --profile ci --seed 7` → `eval run` → `check-tolerances`）は `tolerances: ok`。
   Wiki は 4 言語すべて更新（翻訳レーン）。翻訳で見つかった日本語の不自然な箇所 2 つ（Response の文のつなぎ、Sensors の「サーバー側にも同じ値」の設定名）も直した。
-- **次の一手（ユーザーの指示待ち）**: PR #253 のレビューとマージ。マージ後に、実装した Issue（#58 #227 #228 #237 #233 #224 #226 #184 #235 #106 #112 #120 #238）を閉じ、#222・#239 は残り（公開事例・実 LLM）を書いて開けておく。
-  方針が先に要るもの = P7・P9・P10・P12 の ADR、上の「要判断」4 件、前回から開いている 8 件。
+- **マージ後の後片付け（2026-12-09、済み）**: PR #253 はユーザーがマージ（main = `4292ec9`）。対応した 13 件（#58 #227 #228 #237 #233 #224 #226 #184 #235 #106 #112 #120 #238）は、
+  対応内容と残りの `TODO(verify)` をコメントして閉じた（#106 はラボの実起動が未確認であることを明記し、問題があれば再オープンか新しい Issue に）。
+  #222（公開事例での検証）・#239（実 LLM での評価）は、済んだ部分と残りをコメントして開けてある。
+- **次の一手（ユーザーの指示待ち）**: 方針が先に要るもの = 上の「要判断」4 件、P7・P9・P10・P12 の ADR、前回から開いている 8 件。
 - **残り・TODO(verify)**:
   - ラボの分離は実機で未確認（victim から `tokiwa` が名前解決できないこと、2 ネットワークの Gate のポート転送元、`victimnet` の `internal: true`）。
   - Debian / RPM / Maven の版規則の細部、Alpine `-r4`・FreeBSD `_1` は未対応。`web.header_bloat` のしきい値、`secret_param` の接頭辞・機能語リスト、Copilot の `TOO_BROAD_SUFFIXES` は実測なし。
