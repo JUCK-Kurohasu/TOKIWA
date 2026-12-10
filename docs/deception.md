@@ -89,7 +89,7 @@ event.ingested ──▶ service.record_trips ──▶ deception_trips 行 + tr
 | `--token X` `--api-key=X`、`X-Api-Key` / `Authorization` / `x-debug-auth` ヘッダ、`AWS_SECRET_ACCESS_KEY=`、`mysql -pX` `sshpass -p X` `redis-cli -a X` `curl -u user:X`、`htpasswd -b … X` `sqlplus user/X@db` `ldapsearch -w X` `docker login -p X` `lftp -u user,X` `keytool -storepass X` `xfreerdp /p:X` `net use \\host\share X`、impacket 系の `user:X@host`（#247） | ❌ | 伏字。位置引数・独自形式のパスワードは、プログラム名で決めた形だけ伏字（下記） |
 | 署名付き URL の署名（`?sig=` `?Signature=` `?X-Amz-Signature=` `?X-Goog-Signature=`） | ❌ | `mask_argv` が伏字（2026-12-08 の決定。`key=` はハニートークンの置き場所なので残し、`code=` は汎用の名前なので残す） |
 | `scheme://user:pass@` | ❌ | ユーザー名ごと伏字なので DB ユーザーでも照合されない |
-| 待ち受けのプロセス | ✅ / ❌ | スナップショットの `port.listeners[]` 自体は照合しないが、サーバーが派生させる `port_change`（opened / process_changed）が `process` を持つので、待ち受けの出現時（既定 `ports_first_snapshot: info` では初回スナップショットも）に照合される。`learn` では起動時から待ち受けていたプロセスは照合されない（既知の穴、#248）。待ち受けに inbound の接続が来れば、その `connection` イベントでも照合される |
+| 待ち受けのプロセス | ✅ / ❌ | スナップショットの `port.listeners[]` 自体は照合しないが、サーバーが派生させる `port_change`（opened / process_changed）が `process` を持つので、待ち受けの出現時（既定 `ports_first_snapshot: info` では初回スナップショットも）に照合される。`learn` では起動時から待ち受けていたプロセスは照合されない。また `process_changed` はプロセス名が変わったときだけ出るので、同じ名前のプロセスが引数だけ変えて 1 周期（`agent.interval_seconds`）以内に再起動し同じポートを開き直した場合も照合されない（どちらも既知の穴、#248。`send_cmdline` が既定 off で範囲も狭いため、現状は塞がない判断）。待ち受けに inbound の接続が来れば、その `connection` イベントでも照合される |
 
 コマンドライン中の AI カナリア値は `ai_canary_token`（観測）で、`ai_canary_followed` にはならない。位置引数・独自形式のパスワード
 （`htpasswd -b … <パスワード>`、`sqlplus user/<パスワード>@db` など）は、#247 でプログラム名ごとのルールとして伏字にした
