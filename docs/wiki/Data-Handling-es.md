@@ -218,16 +218,18 @@ Los datos de una dirección IP, una sesión de IA o un intervalo de tiempo se pu
 
 - **Buscar**: los eventos se filtran por IP de origen (`GET /api/v1/events?source_ip=...`) o por una subcadena de la ruta o el User-Agent (`q=`).
   Ninguna API busca dentro de cuerpos o queries.
-- **Exportar**: `tokiwa data export --ip 203.0.113.7 --out subject.jsonl` (`--session` / `--before` también acotan; el archivo de salida es 0600).
-- **Borrar**: `tokiwa data purge --ip 203.0.113.7` solo muestra cuántas filas se borrarían (dry run). Añada `--yes` para borrar.
+- **Exportar**: `tokiwa data export --ip 203.0.113.7 --out subject.jsonl` (`--cidr` / `--session` / `--before` también acotan; el archivo de salida es 0600).
+- **Borrar**: `tokiwa data purge --ip 203.0.113.7` solo muestra cuántas filas cambiarían, por tabla y por campo (dry run). Añada `--yes` para aplicarlo.
   - Los eventos, las sesiones de IA y los registros de activación de engaño se borran fila a fila.
-  - Las alertas conservan la fila; solo se vacía `details`.
-  - `llm_calls` conserva el registro de coste; solo se vacían los textos de entrada y respuesta (filas cuyo texto contiene la IP como palabra y filas de alertas relacionadas).
-  - La exportación y la purga (incluido el dry run) quedan en el registro de auditoría como `data.export` / `data.purge`.
-- **Lo que esto no elimina**: no hay búsqueda ni borrado por identificadores distintos de la IP (como IDs de inicio de sesión). Los resúmenes de
-  incidentes, el historial de notificaciones, las copias de seguridad de la base de datos y lo que los usuarios hayan guardado por su cuenta quedan
-  fuera. Si hace falta, revise la base de datos directamente (ver «Dónde se copian los datos dentro del servidor» arriba), y detenga el servidor y
-  haga una copia de seguridad antes de editarla a mano.
+  - Las alertas y los incidentes conservan la fila. Los campos estructurados pierden el sujeto (se eliminan las entradas coincidentes de `source_ips` / `entities` y se vacían `source_ip` y `details` de la alerta); en el texto libre (títulos, resúmenes, texto del análisis del LLM) el sujeto se sustituye por `[purged]`.
+  - Las conversaciones y mensajes del copiloto (incluidos los resultados de herramientas) y los filtros del registro de accesos se sustituyen igual.
+  - `llm_calls` conserva el registro de coste; solo se vacían los textos de entrada y respuesta (filas cuyo texto contiene la IP y filas de alertas relacionadas; los textos también caducan a los 7 días por defecto).
+  - Las IP dentro del texto libre se analizan y se comparan, así que se encuentran las grafías IPv6 mapeada desde IPv4 y expandida (`10.0.0.1` no se confunde con `10.0.0.10`). Otras notaciones, como hexadecimal o entero, no se encuentran.
+  - La exportación y la purga (incluido el dry run) quedan en el registro de auditoría como `data.export` / `data.purge`, pero **la IP o el ID de sesión no se escriben en claro** (hash con clave). `tokiwa data audit-lookup --ip 203.0.113.7` responde «¿se purgó o exportó antes esta IP?». Las entradas escritas en claro antes de #236 no se reescriben; hágalas caducar con `retention.audit_days`.
+- **Lo que esto no elimina**: no hay búsqueda ni borrado por identificadores distintos de la IP y la sesión (como IDs de inicio de sesión). Los eventos donde la IP aparece solo
+  como destino, el registro de acciones de respuesta (`response_actions`), las notificaciones en cola, el registro de auditoría, las copias de seguridad de la base de datos y lo que los usuarios
+  hayan guardado por su cuenta quedan fuera. Si hace falta, revise la base de datos directamente (ver «Dónde se copian los datos dentro del servidor» arriba), y detenga el servidor y
+  haga una copia de seguridad antes de editarla a mano. La seudonimización de IPs al mostrarlas no está implementada (se decidirá en el ADR de política P10).
 - **Lo enviado al exterior**: lo enviado al proveedor del LLM o a los destinos de notificación no se puede recuperar desde TOKIWA.
 
 ## Aspectos que el operador debe revisar

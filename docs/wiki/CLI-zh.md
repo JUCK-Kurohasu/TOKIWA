@@ -110,25 +110,35 @@ tokiwa db upgrade              # 执行未应用的迁移（请先备份）
 
 ## tokiwa backup create / verify / restore
 
-`tokiwa backup create --out DIR [--keys-only]` 会在 `DIR/tokiwa-backup-<UTC 时间>/` 中生成：SQLite 数据库（使用在线备份 API，运行中也保持一致；单个文件，不含 `-wal`/`-shm`）、`secret.key`、`deception.key`、（若有）`gate-policy-signing.key`、`gate-policy-signing-mldsa65.key`（#244 混合签名）、`llm.key`，以及 `manifest.json`（创建时间、版本、schema 版本、用户数、各文件的 SHA-256）。创建后会检查 `PRAGMA integrity_check` 且用户数 > 0；失败则不会留下备份。`tokiwa backup verify BACKUP_DIR` 只检查清单中的哈希、`integrity_check` 和用户数，不做任何更改。`tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` 会先验证再恢复。
+`tokiwa backup create --out DIR [--keys-only]` 会在 `DIR/tokiwa-backup-<UTC 时间>/` 中生成：SQLite 数据库（使用在线备份 API，运行中也保持一致；单个文件，不含 `-wal`/`-shm`）、`secret.key`、`deception.key`、（若有）`gate-policy-signing.key`、`gate-policy-signing-mldsa65.key`（#244 混合签名）、`llm.key`、`audit-subject.key`（#236：`tokiwa data purge|export` 审计日志中对象哈希所用的密钥，首次 purge / export 后才会存在），以及 `manifest.json`（创建时间、版本、schema 版本、用户数、各文件的 SHA-256）。创建后会检查 `PRAGMA integrity_check` 且用户数 > 0；失败则不会留下备份。`tokiwa backup verify BACKUP_DIR` 只检查清单中的哈希、`integrity_check` 和用户数，不做任何更改。`tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` 会先验证再恢复。
 
 - **其中包含明文的秘密**（DB 中有 JWT 签名密钥、欺骗（Deception）的密钥环、Gate 的策略签名密钥，以及密码和 API 令牌的哈希）。文件权限为 600、目录为 700，CLI 不会显示其内容，但 TOKIWA 不会加密。把备份移出主机之前请先加密。清单中的哈希用于发现意外（例如复制到一半被截断），不能用于发现篡改。
 - 恢复 **须先停止服务器**。如果目标 DB 中已有用户，或旁边存在 `-shm`/`-wal`（正在运行或曾崩溃），不加 `--force` 会被拒绝（退出码 2）。即使加了 `--force`，被替换的 DB 和密钥也会保留为 `*.before-restore-<时间>`。密钥文件会被改为权限 600。如果恢复出的 DB 版本较旧，请执行 `tokiwa db status` / `db upgrade`。
 - PostgreSQL 部署下不备份 DB，除非加 `--keys-only`，否则 `create` 会拒绝（避免把仅含密钥的备份误当作完整备份）。DB 请用 `pg_dump` / `pg_restore`（`docs/deploy.md` §7）。把 SQLite 备份恢复到 PostgreSQL 部署也会被拒绝（`--keys-only` 只恢复密钥）。
 - 退出码：0 成功 / 1 错误（如验证失败） / 2 拒绝（需要 `--force`、PostgreSQL、疑似服务器正在运行）。
 
-## tokiwa data purge / export
+## tokiwa data purge / export / audit-lookup
 
 ```bash
-tokiwa data purge  [--ip IP] [--session ID] [--before 2026-11-01] [--yes]   # 默认只显示数量（dry run）
-tokiwa data export [--ip IP] [--session ID] [--before ...] [--out subject.jsonl]
+tokiwa data purge  [--ip IP | --cidr 203.0.113.0/24] [--session ID] [--before 2026-11-01] [--yes]   # 默认只显示数量（dry run）
+tokiwa data export [--ip IP | --cidr CIDR] [--session ID] [--before ...] [--out subject.jsonl]
+tokiwa data audit-lookup --ip IP | --cidr CIDR | --session ID     # 该对象以前是否被 purge / export 过
 ```
 
-按来源 IP、行为者会话或时间范围，批量删除或导出已保存的数据（个人的查阅 / 删除请求、误导入的客户数据等）。条件以 AND 组合。
-范围：`events`、`actor_sessions`、`deception_trips` 删除行；`alerts` 清空 `details`（为保留与安全事件的关联，行本身保留）；
-`llm_calls` 只清空提示词和响应正文（费用记录保留）。LLM 记录按带词边界的 IP / 会话 ID 匹配（`10.0.0.1` 不会匹配 `10.0.0.15`）。
-`export` 输出 JSONL（每行一条 `{"table": ..., "row": {...}}`），`--out` 文件权限为 600。两者都会以 actor `cli` 记入审计日志。
-安全事件摘要、Copilot 会话和备份不在范围内。
+按来源 IP（或 `--cidr` 网络）、行为者会话或时间范围，批量删除或导出已保存的数据（个人的查阅 / 删除请求、误导入的客户数据等）。条件以 AND 组合（`--ip` 与 `--cidr` 二选一）。范围（#236 起扩大）：
+
+- `events`、`actor_sessions`、`deception_trips`：删除行。
+- `alerts`：保留行（安全事件与其关联）。来源 IP 即对象时，`source_ip` 置为 NULL 并清空 `details`；`entities` 中匹配的条目被删除；标题、说明、LLM 判定（triage）和标签中的对象替换为 `[purged]`。
+- `incidents`：删除 `source_ips` 中匹配的条目；标题、摘要、LLM 分析和标签中的对象替换为 `[purged]`（保留行）。
+- Copilot 会话和消息：消息正文、工具结果（`blocks`）和会话标题中的对象替换为 `[purged]`。
+- 访问日志（`access_log`）：替换 `filters`（筛选时输入的值）和 `target` 中的对象。日志不保存查看者的客户端地址（只记录用户名），因此其中没有其他内容需要删除。
+- `llm_calls`：只清空提示词和响应正文（费用记录保留）。正文也会在 `retention.llm_calls_body_days`（默认 7 天）后自动删除（#236 的“正文短期保留”已实现）。
+
+自由文本的匹配方式：用 `ipaddress` 解析形似 IP 的词元再比较。IPv4 映射的 IPv6 和展开写法的 IPv6 视为同一地址，`10.0.0.1` 不会匹配 `10.0.0.10`（也能处理 `1.2.3.4:8080` 这种带端口的写法）。会话 ID 按完整词元精确匹配。**找不到的内容**：其他写法的 IP（十六进制、整数、八进制、URL 编码）、IPv6 区域 ID（`fe80::1%eth0` 中的 `%eth0` 会保留）、base64 或压缩数据内部。只指定 `--before` 时没有可查找的对象，这些文本类表不会改动（由保留期限清理）。dry run 按表、按字段显示数量，不做任何更改。`export` 列出同样的行（文本类表只含包含对象的字段），输出 JSONL（每行一条 `{"table": ..., "row": {...}}`），`--out` 文件权限为 600。
+
+**审计日志不再以明文保存对象**（#236）。`data.purge` / `data.export`（含 dry run，actor 为 `cli`）只记录对象的种类、`HMAC-SHA256(密钥, "<种类>:<规范化的值>")` 的前 32 位十六进制数以及数量。密钥是数据目录中的 `audit-subject.key`（首次使用时以 600 自动创建；与 `secret.key` 分开，更换 JWT 密钥不受影响；包含在 `tokiwa backup` 中）。`tokiwa data audit-lookup` 计算同样的哈希，并列出匹配的执行记录（时间、操作、数量）。CIDR 按原字符串计算，因此用 `--cidr` 做过的操作无法用 `--ip` 找到。密钥丢失（未从备份恢复）后就无法再匹配。#236 之前以明文写入的条目不会被改写（审计日志是完整性记录），请用 `retention.audit_days` 让旧条目过期。`--out` 的路径也不会被记录。
+
+**不在范围内**：对象仅作为目的地（`dest_ip`）出现的事件、其他事件正文中的提及、`response_actions`（封锁等执行记录及批准人）、待发送的通知（`notify_outbox`）、审计日志和备份。显示时的 IP 假名化尚未实现（将在 P10 的策略 ADR 中决定）。
 
 ## tokiwa retention run / status / vacuum
 

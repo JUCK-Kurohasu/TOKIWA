@@ -21,6 +21,10 @@ What is in a backup (the layout the manual procedure of docs/deploy.md section 7
 ``gate-policy-signing.key`` Gate policy signing key (only exists after the first policy distribution), and its
                             ML-DSA-65 sibling ``gate-policy-signing-mldsa65.key`` once ``tokiwa gate policy-key
                             --mldsa`` created it (hybrid signature, issue #244)
+``llm.key``                 key of the LLM API keys saved from the UI (only once one was saved)
+``audit-subject.key``       HMAC key behind the subject hashes in the audit log of ``tokiwa data purge|export``
+                            (only after the first purge / export; lose it and ``tokiwa data audit-lookup`` can no
+                            longer say whether an address was purged - the audit entries themselves stay)
 ``manifest.json``           created_at, TOKIWA version, schema revision, user count, sha256 + size of each file
 ==========================  ====================================================================================
 
@@ -64,6 +68,7 @@ KEY_NAMES = (
     "gate-policy-signing.key",
     "gate-policy-signing-mldsa65.key",
     "llm.key",
+    "audit-subject.key",
 )
 # Only these names are ever read from / written to by restore, whatever a (possibly edited) manifest says.
 _ALLOWED = frozenset({DB_NAME, *KEY_NAMES})
@@ -73,7 +78,8 @@ EXIT_REFUSED = 2
 SECRETS_WARNING = (
     "!! THIS BACKUP CONTAINS SECRETS IN PLAINTEXT: the JWT signing key (secret.key), the deception key ring "
     "(deception.key), the Gate policy signing keys when present, the key of the LLM API keys stored from the UI "
-    "(llm.key) when present, and a database with password hashes, API-token hashes and those encrypted LLM API "
+    "(llm.key) when present, the key behind the subject hashes in the audit log (audit-subject.key) when present, "
+    "and a database with password hashes, API-token hashes and those encrypted LLM API "
     "keys. Anyone who can read these files can forge logins, recognise your decoys and use your LLM account. TOKIWA does not encrypt "
     "backups: encrypt the directory (age / gpg / an encrypted volume) before it leaves this host and keep it "
     "readable by administrators only."
@@ -302,6 +308,10 @@ def _missing_key_note(name: str) -> str:
         "llm.key": (
             "llm.key not found (normal until an LLM API key is saved from the UI); without it such keys have to be "
             "entered again after a restore"
+        ),
+        "audit-subject.key": (
+            "audit-subject.key not found (normal until the first `tokiwa data purge|export`); without it the "
+            "hashed subjects in the audit log can no longer be matched by `tokiwa data audit-lookup` after a restore"
         ),
     }
     return notes[name]

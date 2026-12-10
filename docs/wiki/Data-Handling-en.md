@@ -214,15 +214,18 @@ Data for a given IP address, AI session or time range can be exported and delete
 
 - **Find**: events can be filtered by source IP (`GET /api/v1/events?source_ip=...`) or by a substring of the path or User-Agent (`q=`).
   No API searches inside bodies or queries.
-- **Export**: `tokiwa data export --ip 203.0.113.7 --out subject.jsonl` (`--session` / `--before` also narrow it; the output file is 0600).
-- **Delete**: `tokiwa data purge --ip 203.0.113.7` only shows how many rows would go (dry run). Add `--yes` to delete.
+- **Export**: `tokiwa data export --ip 203.0.113.7 --out subject.jsonl` (`--cidr` / `--session` / `--before` also narrow it; the output file is 0600).
+- **Delete**: `tokiwa data purge --ip 203.0.113.7` only shows how many rows would change, per table and per field (dry run). Add `--yes` to apply.
   - Events, AI sessions and deception trip records are deleted row by row.
-  - Alerts keep their row; only `details` is cleared.
-  - `llm_calls` keep the cost record; only the prompt and response text are cleared (rows whose text contains the IP as a word, and rows of related alerts).
-  - Export and purge (including dry runs) are written to the audit log as `data.export` / `data.purge`.
-- **What this does not remove**: there is no search or deletion by identifiers other than IP (such as login IDs). Incident summaries,
-  notification history, DB backups and anything users saved elsewhere are out of scope. Check the DB directly if needed (see "Where data is
-  copied inside the server" above), and stop the server and take a backup before editing the DB by hand.
+  - Alerts and incidents keep their row. Structured fields lose the subject (matching `source_ips` / `entities` entries are removed, an alert's `source_ip` and `details` are cleared); in free text (titles, summaries, the LLM's analysis text) the subject is replaced by `[purged]`.
+  - Copilot conversations and messages (including tool results) and the filters in the access log are replaced the same way.
+  - `llm_calls` keep the cost record; only the prompt and response text is cleared (rows whose text contains the IP, and rows of related alerts; bodies also expire after 7 days by default).
+  - IPs inside free text are parsed and compared, so IPv4-mapped and expanded IPv6 spellings are found (`10.0.0.1` is not confused with `10.0.0.10`). Other notations such as hex or integers are not found.
+  - Export and purge (including dry runs) are written to the audit log as `data.export` / `data.purge`, but **the IP or session id is not written in plaintext** (a keyed hash). `tokiwa data audit-lookup --ip 203.0.113.7` answers "was this IP purged or exported before". Entries written in plaintext before #236 are not rewritten; age them out with `retention.audit_days`.
+- **What this does not remove**: there is no search or deletion by identifiers other than IP and session (such as login IDs). Events where the IP appears only
+  as the destination, the record of response actions (`response_actions`), queued notifications, the audit log, DB backups and anything users saved elsewhere are out of scope.
+  Check the DB directly if needed (see "Where data is copied inside the server" above), and stop the server and take a backup before editing the DB by hand.
+  Display-time IP pseudonymisation is not implemented (to be decided in the P10 policy ADR).
 - **What was sent outside**: content sent to the LLM provider or notification destinations cannot be recalled from TOKIWA.
 
 ## Points for operators to check

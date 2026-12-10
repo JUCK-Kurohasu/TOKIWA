@@ -114,27 +114,35 @@ La base de datos lleva una revisión del esquema y el servidor no arranca con un
 
 ## tokiwa backup create / verify / restore
 
-`tokiwa backup create --out DIR [--keys-only]` crea en `DIR/tokiwa-backup-<hora UTC>/` la BD SQLite (con la API de copia en línea, así que es consistente incluso en ejecución; un único archivo sin `-wal`/`-shm`), `secret.key`, `deception.key`, `gate-policy-signing.key`, `gate-policy-signing-mldsa65.key` (firma híbrida, #244) y `llm.key` si existen, y `manifest.json` (hora de creación, versión, revisión del esquema, número de usuarios y el SHA-256 de cada archivo). Tras crearla comprueba `PRAGMA integrity_check` y que el número de usuarios sea > 0; si falla, no deja ninguna copia. `tokiwa backup verify BACKUP_DIR` solo comprueba los hashes del manifiesto, `integrity_check` y el número de usuarios, y no cambia nada. `tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` verifica primero y luego restaura.
+`tokiwa backup create --out DIR [--keys-only]` crea en `DIR/tokiwa-backup-<hora UTC>/` la BD SQLite (con la API de copia en línea, así que es consistente incluso en ejecución; un único archivo sin `-wal`/`-shm`), `secret.key`, `deception.key`, `gate-policy-signing.key`, `gate-policy-signing-mldsa65.key` (firma híbrida, #244) y `llm.key` y `audit-subject.key` (#236: la clave de los hashes de sujeto del registro de auditoría de `tokiwa data purge|export`; existe tras la primera purga / exportación) si existen, y `manifest.json` (hora de creación, versión, revisión del esquema, número de usuarios y el SHA-256 de cada archivo). Tras crearla comprueba `PRAGMA integrity_check` y que el número de usuarios sea > 0; si falla, no deja ninguna copia. `tokiwa backup verify BACKUP_DIR` solo comprueba los hashes del manifiesto, `integrity_check` y el número de usuarios, y no cambia nada. `tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` verifica primero y luego restaura.
 
 - **Los secretos van en texto plano** (la BD contiene la clave de firma JWT, el anillo de claves de Deception, la clave de firma de políticas de Gate y los hashes de contraseñas y tokens de API). Los archivos se crean con permisos 600 y los directorios con 700, y la CLI no muestra su contenido, pero TOKIWA no los cifra. Cifre la copia antes de sacarla del host. Los hashes del manifiesto sirven para detectar accidentes (como una copia truncada), no para detectar manipulación.
 - Restaure **solo tras detener el servidor**. Sin `--force` se rechaza (código de salida 2) si la BD de destino tiene usuarios o si hay `-shm`/`-wal` a su lado (en ejecución o tras una caída). Incluso con `--force`, la BD y las claves que se reemplazan se conservan como `*.before-restore-<hora>`. Los archivos de claves se dejan con permisos 600. Si la BD restaurada es de una revisión antigua, ejecute `tokiwa db status` / `db upgrade`.
 - En una configuración con PostgreSQL no se toma la BD, y `create` se rechaza salvo que se indique `--keys-only` (para no confundir una copia solo de claves con una completa). Para la BD use `pg_dump` / `pg_restore` (`docs/deploy.md` §7). Restaurar una copia SQLite en una configuración PostgreSQL también se rechaza (`--keys-only` restaura solo las claves).
 - Códigos de salida: 0 éxito / 1 error (por ejemplo, fallo de verificación) / 2 rechazo (hace falta `--force`, PostgreSQL, o se sospecha que el servidor está en ejecución).
 
-## tokiwa data purge / export
+## tokiwa data purge / export / audit-lookup
 
 ```bash
-tokiwa data purge  [--ip IP] [--session ID] [--before 2026-11-01] [--yes]   # por defecto solo cuenta (dry run)
-tokiwa data export [--ip IP] [--session ID] [--before ...] [--out subject.jsonl]
+tokiwa data purge  [--ip IP | --cidr 203.0.113.0/24] [--session ID] [--before 2026-11-01] [--yes]   # por defecto solo cuenta (dry run)
+tokiwa data export [--ip IP | --cidr CIDR] [--session ID] [--before ...] [--out subject.jsonl]
+tokiwa data audit-lookup --ip IP | --cidr CIDR | --session ID     # ¿se purgó / exportó antes este sujeto?
 ```
 
-Borra o exporta todo lo guardado sobre una IP de origen, una sesión de actor o un intervalo de tiempo (solicitudes de acceso
-o supresión de interesados, datos de clientes ingeridos por error). Los criterios se combinan con AND. Cobertura: se borran
-las filas de `events`, `actor_sessions` y `deception_trips`; en `alerts` se vacía `details` (la fila se mantiene porque los
-incidentes la referencian); en `llm_calls` solo se vacían el prompt y la respuesta (se conserva el coste). Los registros del
-LLM se comparan con la IP / el ID de sesión respetando límites de palabra (`10.0.0.1` no coincide con `10.0.0.15`). `export`
-escribe JSONL (un `{"table": ..., "row": {...}}` por línea); el archivo de `--out` tiene permisos 600. Ambos quedan en el
-registro de auditoría con el actor `cli`. No cubre resúmenes de incidentes, conversaciones del copiloto ni copias de seguridad.
+Borra o exporta todo lo guardado sobre una IP de origen (o una red con `--cidr`), una sesión de actor o un intervalo de tiempo (solicitudes de acceso o supresión de interesados, datos de clientes ingeridos por error). Los criterios se combinan con AND (`--ip` y `--cidr` son alternativos). Cobertura (ampliada en #236):
+
+- `events`, `actor_sessions`, `deception_trips`: se borran las filas.
+- `alerts`: la fila se mantiene (los incidentes la referencian). Si la IP de origen es el sujeto, `source_ip` pasa a NULL y se vacía `details`. Las entradas de `entities` que coinciden se eliminan; el sujeto dentro del título, la descripción, el veredicto del LLM (triage) y las etiquetas se sustituye por `[purged]`.
+- `incidents`: se eliminan las entradas coincidentes de `source_ips`; el sujeto dentro del título, el resumen, el análisis del LLM y las etiquetas se sustituye por `[purged]` (la fila se mantiene).
+- Conversaciones y mensajes del copiloto: el sujeto dentro del texto del mensaje, los resultados de herramientas (`blocks`) y el título de la conversación se sustituye por `[purged]`.
+- Registro de accesos (`access_log`): se sustituye el sujeto dentro de `filters` (valores escritos en un filtro) y `target`. El registro no guarda la dirección del cliente de quien consulta (solo el nombre de usuario), así que no hay nada más del sujeto en él.
+- `llm_calls`: solo se vacían el prompt y la respuesta (se conserva el coste). Los textos también caducan solos tras `retention.llm_calls_body_days` (7 por defecto); el punto «retención corta de los textos» de #236 ya estaba implementado.
+
+El texto libre se compara analizando con `ipaddress` cada token con aspecto de IP: las grafías IPv6 mapeada desde IPv4 y expandida son la misma dirección, y `10.0.0.1` no coincide con `10.0.0.10` (también se trata un puerto como en `1.2.3.4:8080`). Un ID de sesión es una coincidencia exacta de token completo. **No se encuentra**: una IP escrita en otra notación (hexadecimal, entero, octal, codificada en URL), el ID de zona IPv6 (el `%eth0` de `fe80::1%eth0` permanece), nada dentro de base64 o datos comprimidos. Una ejecución solo con `--before` no tiene sujeto que buscar, así que estas tablas de texto no se tocan (las limpia la retención). El dry run muestra recuentos por tabla y por campo y no cambia nada. `export` lista las mismas filas (en las tablas de texto solo los campos que contienen el sujeto) como JSONL (un `{"table": ..., "row": {...}}` por línea); el archivo de `--out` tiene permisos 600.
+
+**El registro de auditoría no guarda el sujeto en claro** (#236). Las entradas `data.purge` / `data.export` (incluido el dry run; actor `cli`) solo contienen el tipo de sujeto, los primeros 32 dígitos hexadecimales de `HMAC-SHA256(clave, "<tipo>:<valor canónico>")` y los recuentos. La clave es `audit-subject.key` en el directorio de datos (se crea con permisos 600 en el primer uso; es independiente de `secret.key`, así que rotar la clave JWT no le afecta; está incluida en `tokiwa backup`). `tokiwa data audit-lookup` calcula el mismo hash y lista las ejecuciones que coinciden (hora, acción, recuentos). Un CIDR se calcula como la cadena exacta, así que una ejecución con `--cidr` no se encuentra con `--ip`. Sin la clave (perdida, no restaurada desde una copia) las entradas ya no se pueden comparar. Las entradas escritas en claro antes de #236 no se reescriben (el registro de auditoría es un registro de integridad); hágalas caducar con `retention.audit_days`. La ruta de `--out` tampoco se registra.
+
+**No cubierto**: eventos donde el sujeto aparece solo como destino (`dest_ip`) o en el cuerpo de otro evento, `response_actions` (el registro de bloqueos y de quién los aprobó), notificaciones en cola (`notify_outbox`), el registro de auditoría y las copias de seguridad. La seudonimización de IPs al mostrarlas no está implementada (se decidirá en el ADR de política P10).
 
 ## tokiwa retention run / status / vacuum
 

@@ -262,7 +262,7 @@ uv run tokiwa backup verify ~/tokiwa-backups/tokiwa-backup-20261207T010203Z
 ```
 
 - 含まれるもの: `tokiwa.db`（SQLite のオンラインバックアップ API による一貫したコピー。稼働中でよい。`-wal`/`-shm` の無い 1 ファイル）、
-  `secret.key`、`deception.key`、あれば `gate-policy-signing.key`・`gate-policy-signing-mldsa65.key`（#244）・`llm.key`、`manifest.json`（作成時刻・TOKIWA のバージョン・スキーマの版・
+  `secret.key`、`deception.key`、あれば `gate-policy-signing.key`・`gate-policy-signing-mldsa65.key`（#244）・`llm.key`・`audit-subject.key`、`manifest.json`（作成時刻・TOKIWA のバージョン・スキーマの版・
   ユーザー数・各ファイルの SHA-256 とサイズ）。作成後に `PRAGMA integrity_check` とユーザー数 > 0 を確認し、失敗したらバックアップを残さず
   終了コード 1 で終わる。
 - **⚠ このバックアップには秘密が平文で入っている**: JWT 署名鍵・デセプションの鍵リング・Gate のポリシー署名鍵、およびパスワードと
@@ -277,6 +277,9 @@ uv run tokiwa backup verify ~/tokiwa-backups/tokiwa-backup-20261207T010203Z
   別なので、`secret.key` / `server.secret_key` をローテーションしても LLM キーの再入力は要らない（起動時に `enc:v2` へ書き直された後）。
   バックアップは暗号化されるのではなく、DB と `llm.key` が同じ場所にあるので、**この暗号化は DB だけが漏れた場合の備え**である
   （上の注意のとおりバックアップ自体を暗号化すること）。
+- **`audit-subject.key`（#236）**: `tokiwa data purge|export` が監査ログに書く「対象（IP・セッション ID）の鍵付きハッシュ」の鍵。初回の purge / export で
+  データディレクトリに 600 で作られ、`secret.key`（JWT 鍵）とは別なので JWT 鍵を替えても影響しない。これが無い（バックアップから戻していない・
+  再生成された）と、`tokiwa data audit-lookup` は過去の削除・書き出しを照合できなくなる（監査ログの項目自体は残る）。無くても TOKIWA は動く。
 - `tokiwa backup verify DIR` はマニフェストのハッシュ・`integrity_check`・ユーザー数を確かめるだけで何も変えない。
 - **リストア（`tokiwa backup restore DIR`）は必ずサーバーを止めてから**。稼働中に戻すと DB が壊れる。
 
@@ -617,6 +620,39 @@ uv run tokiwa retention status            # 空き容量・最後の実行結果
 4. 古い分を取っておきたい場合はアップデート前にバックアップ（§7）。
 
 `tokiwa retention run`（`--dry-run` なし）は待ち時間なしで今すぐ実行します。実行は監査ログに `retention.purge`（actor `retention`）として残ります。
+
+### 13.4.1 特定の IP・セッションのデータの削除・書き出し（`tokiwa data`、#158 / #236）
+
+保持期間とは別に、特定の送信元 IP（`--ip`）・ネットワーク（`--cidr`）・アクターセッション（`--session`）・日時より前（`--before`）のデータを、
+サーバーのホストで CLI から削除・書き出せる（本人からの開示・削除の依頼、誤って取り込んだ顧客データの除去）。Docker では `$C exec tokiwa tokiwa data ...`。
+
+```bash
+cd backend
+uv run tokiwa data purge  --ip 203.0.113.7                  # 既定は dry run: テーブル別・フィールド別の件数だけ表示（変更なし）
+uv run tokiwa data purge  --cidr 203.0.113.0/24 --yes       # 実際に削除・置換（1 トランザクション）
+uv run tokiwa data export --ip 203.0.113.7 --out subject.jsonl   # purge が変えるのと同じ行を JSONL（権限 600）で
+uv run tokiwa data audit-lookup --ip 203.0.113.7            # この IP を過去に purge / export したか（日時・動作・件数）
+```
+
+- **対象**: `events`・`actor_sessions`・`deception_trips` は行を削除。`alerts`・`incidents` は行を残し、構造化フィールド（`source_ips`・`entities` の該当エントリ、
+  アラートの `source_ip`・`details`）から対象を取り除き、タイトル・説明・要約・LLM の分析文（triage）・タグの中の対象は `[purged]` に置換する。
+  コパイロットの会話・メッセージ（ツール結果の `blocks` を含む）と閲覧ログ（`access_log` の `filters`・`target`）も同様。`llm_calls` は本文だけを NULL にする
+  （費用の記録は残す。本文は `retention.llm_calls_body_days`＝既定 7 日で自動的にも消える。#236 の「本文の短期保持」はこれで実装済み）。
+  閲覧ログに閲覧者のクライアントアドレスの列は無い（記録するのは利用者名）ので、対象が入りうるのは `filters` と `target` だけ。
+- **自由文の照合**: 形が IP の語を `ipaddress` で解析して比べる（IPv4 射影 IPv6・展開形 IPv6 は同じアドレス。`10.0.0.1` は `10.0.0.10` に一致しない。`1.2.3.4:8080` も拾う）。
+  セッション ID は語単位の完全一致。1 フィールドが 200,000 文字を超えるときは区切って走査する（空白で切る。切れ目をまたぐ語は見落としうる）。
+  **見つからないもの**: 16 進・整数・8 進・URL エンコードなど別表記、IPv6 のゾーン ID（`%eth0` は残る）、base64・圧縮データの中。
+  `--before` だけの指定は探す対象が無いので、テキスト系（alerts・incidents・コパイロット・閲覧ログ）は変更しない。
+- **対象外（意図的）**: 宛先（`dest_ip`）にだけ出るイベントや他のイベント本文中の言及、`response_actions`（ブロック等の実施記録・承認者。書き換えると統制の記録が偽になる）、
+  `notify_outbox`（`notify.outbox_retention_days` で消える）、`audit_log`、`llm_calls.error`、バックアップ。**表示時の IP 仮名化は実装しない**（P10 のポリシー ADR で決める）。
+- **監査ログ**: 実行は（dry run・export も）`data.purge` / `data.purge.dry_run` / `data.export` として actor `cli` で残るが、**対象は平文で書かない**。
+  種別と `HMAC-SHA256(audit-subject.key, "<種別>:<正規化した値>")` の先頭 32 桁（128 bit）・件数・`out: file|stdout`（出力パスは対象名を含みうるので書かない）だけ。
+  正規化: IP は `ipaddress` の圧縮形（IPv4 射影 IPv6 は IPv4 に）、CIDR は `network/prefix`（ホスト部は落とす）、セッション ID はそのまま。
+  限界: `--cidr` の実行は文字列そのもので照合するので `--ip` では見つからない。鍵を読める人は「既知の IP の推測」を確認できる（ハッシュは監査ログを眺めた人への備えで、
+  DB と鍵の両方を持つ攻撃者への備えではない）。**#236 以前に平文で書かれた項目は書き換えない**（監査ログは改ざん検知のための記録）。`audit-lookup` はそれも拾う（平文の項目と表示する）。
+  古い項目は `retention.audit_days` で期限切れにできる（既定は 0 = 消さない）。
+- 調整できる所: `retention.audit_days`（監査ログの保持）、`retention.llm_calls_body_days`（LLM 本文の自動削除）、`--before`（走査範囲の限定。llm_calls などは全件走査なので大きい DB では絞ると速い）。
+  TODO(verify): 数百万行の DB での走査時間は未測定。
 
 ### 13.5 ディスク満杯への備え（#171）
 
