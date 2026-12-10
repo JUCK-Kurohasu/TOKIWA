@@ -3,12 +3,44 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-09（「判断なしで振れる」監査残タスク 15 件を推奨案で実装した PR JUCK-Kurohasu/TOKIWA#253 は 2026-12-09 に **main へマージ済み**（main = `4292ec9`）。対応した 13 件の Issue は閉じ、#222・#239 は残りをコメントして開けてある（下の最初の節）。後片付けの PR JUCK-Kurohasu/TOKIWA#252 は 2026-12-08 にマージ済み。P3・P4・P5 の PR JUCK-Kurohasu/TOKIWA#251 は 2026-12-07 にマージ済み。それ以前: 監査修正 第 1〜6 弾・ADR-0007/0008・Issue 整理・PR JUCK-Kurohasu/TOKIWA#241・#242・P1（Gate）・P2（Web 検知）と「判断だけで閉じられる」6 件の PR JUCK-Kurohasu/TOKIWA#243 は **すべて main にマージ済み**）
+最終更新: 2026-12-09（前回の「要判断」4 件をユーザーの指示「推奨設定で実装ヨロシク」で推奨案どおり実装。ブランチ `claude/optimistic-lovelace-v7xlvq` を main `bd15a4b` から作り直した PR（下の最初の節）。その前の HANDOFF 更新 PR JUCK-Kurohasu/TOKIWA#254、監査残タスク 15 件の PR JUCK-Kurohasu/TOKIWA#253 は 2026-12-09 に **main へマージ済み**。後片付けの PR JUCK-Kurohasu/TOKIWA#252 は 2026-12-08、P3・P4・P5 の PR JUCK-Kurohasu/TOKIWA#251 は 2026-12-07 にマージ済み。それ以前の PR もすべて main にマージ済み）
 状態: **第 1 波はすべて main にマージ済み**。GitHub Actions の CI 全ジョブ緑（#242 の head で確認）。
 **第 2 波の仕様**（`docs/tasks/wave2-*.md`）は一部が古い（Alembic は #162 で導入済み、retention は #80、web_spray は #75、scoring-tuning は
 下の P7、live-llm-eval は実 LLM 群と重なる）。第 2 波を別の山として扱わず、**監査の残りを下の作業パッケージで進める**。§0 は経緯として残す。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
+
+## 要判断 4 件の実装（2026-12-09、ブランチ `claude/optimistic-lovelace-v7xlvq` を main `bd15a4b` から作り直し）
+
+- **ユーザーの決定（2026-12-09）**: 前回の「要判断」4 件に選択肢を出し、「推奨設定で実装ヨロシク」で推奨案に決まった（1⇒D・2⇒B・3⇒B・4⇒C）。
+- **訂正（私の誤り）**: 前回の要判断 2 は「派生鍵（#233）・LLM キー暗号化（#228）の鍵を `secret.key` から分けるか」と書いたが、
+  **#233 の `deception.gate_derive_key` は運用者が入れる独立の鍵で、もともと `secret.key` を使っていない**（`deception/gate_derive.py::load_gate_keys`）。
+  `secret.key` を共用していたのは #228 の LLM キー暗号化だけ。決定 2⇒B は #228 だけに当てた。#233 を閉じたときのコメントの同じ誤りも訂正した。
+- **実装したもの**:
+  | 決定 | 内容 |
+  |---|---|
+  | 1⇒D | `TOKIWA_STRICT_CONFIG=1` のとき、deception が有効で `gate_derive_key` が使えない（短い・形式不正など）なら **サーバーも起動を拒否**（`ConfigError`）。既定の `file` モードは従来どおり起動し、全モードで自己監視アラート `system.deception_config`（medium、1 エピソードにつき 1 回。直ると解除）を出す（`selfmon/checks.py` / `jobs.py`） |
+  | 2⇒B | LLM API キーの暗号化を **専用の鍵リング `data_dir/llm.key`** に分離（`enc:v2:`、HKDF ラベル `.../v2`。無ければ起動時に作る、先頭行が現行・以降が旧鍵）。`enc:v1:`（`secret.key` 由来）と平文は起動時に v2 へ移行。`llm.key` が使えないときは v1 にフォールバック（ログ 1 回）。バックアップ（`tokiwa backup`）の対象に追加。**JWT 鍵のローテーションで LLM キーの再入力が要らなくなった** |
+  | 3⇒B | CI の評価ゲートにキャンペーン単位の medium+ 検知率の下限（全体 + 攻撃側プロファイルごと、Clopper–Pearson 下限の切り捨て）。2026-12-09 実測は全体 203/203 → 0.98、各プロファイルはセッション単位と同数。初回 medium+ の p90 上限と適合率の下限は入れない（実行ごとの安定性が未確認） |
+  | 4⇒C | UI / `PUT /llm/config` の base URL は **プライベートアドレスを既定で拒否**（RFC 1918・CGNAT 100.64/10・ULA fc00::/7・サイトローカル fec0::/10。数値表記も名前解決結果も）。`llm.runtime_allow_private_endpoints=true`（env / YAML のみ、画面から変えられない）で許可。env / YAML の URL は対象外。以前に保存したプライベート URL は捨てずに残し、呼び出しのたびに理由付きで拒否 |
+- **3⇒B の正直な評価**: キャンペーン = 攻撃セッション 1 本で、紐付けもセッション単位と同じなので、**プロファイルごとの下限は既存の `detection_min` と今は同じ件数**。
+  新しく効くのは (a) 全体の下限 = 203 本中 4 本までの見逃し枠（プロファイルごとの下限を合わせると 27 本まで通る）、
+  (b) アラートのデータセット時刻（`harness._SimTimeRecorder`）が記録されたキャンペーンだけを数えるので、検知までの時間の計測が壊れると CI が落ちる、の 2 点。
+  同じ seed 7 のデータセットを同じマシンで 2 回再生して確認: キャンペーン件数（全体・プロファイル別）と初回 medium+ の分布（中央値 0 秒・p90 73.6 秒）は
+  完全に一致。ただし `alert_before_attack_start` は 135 と 133 で違い、時刻の記録は完全には決定的でない（2 回・1 マシンだけの確認）。件数の下限は入れて安全と判断し、
+  p90 の上限を見送る判断の裏付けにもなった。
+- **既定動作が変わる点（アップデートで気づくもの）**:
+  - `TOKIWA_STRICT_CONFIG=1` で `gate_derive_key` が不正だとサーバーが起動しない。どのモードでも `system.deception_config` が出る。
+  - 初回起動で `data_dir/llm.key` ができ、保存済みの LLM キーが `enc:v2:` に書き換わる。**バックアップに `llm.key` が増える**（`secret.key` と同じく DB と組で保管）。
+  - UI で設定した LLM の base URL がプライベートアドレスなら 422 / 呼び出しエラー。社内 LAN の推論サーバーを UI で指定していた環境は
+    `TOKIWA_LLM__RUNTIME_ALLOW_PRIVATE_ENDPOINTS=true` か、URL を env / YAML へ。
+  - CI の `eval` ジョブ: `metrics.campaigns` が無い実行や、キャンペーン検知率が下限を割った実行は失敗。
+- **状態**: バックエンド全体 3534 件すべて通過（junit、失敗・エラー・スキップ 0）、フロント typecheck・lint・build・vitest（148 件）通過、ruff・format・mypy（既存の 4 件のみ）・`scripts/check_wiki.py` 通過。評価ゲート（`sim generate --profile ci --seed 7` → `eval run`（mock）→ `check-tolerances`、新しいキャンペーン下限を含む）は 2 回とも `tolerances: ok`。`tokiwa config server-env --write` で `deploy/compose.yaml` を再生成済み。
+- **残り・TODO(verify)**:
+  - DNS リバインディング（検査と接続で別々に名前解決）は未対策のまま（`llm/endpoints.py`）。接続先の固定は `llm/gateway.py` の中で。
+  - `llm.key` は `secret.key` と同じ `data_dir` にあるので、ディスクを丸ごと取られる脅威に対しては第 2 の壁にならない（ローテーションの独立だけ）。
+  - キャンペーンの p90 上限は、同じ seed での複数回の実行・別マシンでのばらつきを測ってから再検討。
+- **次の一手（ユーザーの指示待ち）**: P7・P9・P10・P12 の ADR、開いている Issue（#222 公開事例での検証、#239 実 LLM 評価ほか）。
 
 ## 判断なしで振れる監査残タスク（2026-12-08〜09、ブランチ `claude/optimistic-lovelace-v7xlvq`、PR JUCK-Kurohasu/TOKIWA#253 は 2026-12-09 に main へマージ済み）
 
@@ -50,7 +82,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   - `web.header_bloat` が INFO を出す。`secret_param` の伏字が減る方向（`xtoken=`・散文）。
   - 版の照合: パッケージ表記の資産に新しい照合が増える。排他的下限（`>2.4.49`）に `2.4.49-1` は範囲外へ。
   - ラボのネットワークが 2 つに。トークン作成ダイアログは閉じた後のスコープが ingest のみ。
-- **要判断（ユーザー）**:
+- **要判断（ユーザー）** — 2026-12-09 に 4 件とも決定・実装済み（上の節。2 の書き方は誤りで、上の節で訂正）:
   1. `TOKIWA_STRICT_CONFIG=1` のとき、サーバーも `gate_derive_key` が不正なら起動を拒否するか（今は Gate だけ拒否、サーバーはデコイ無し + health degraded）。
   2. 派生鍵（#233）・LLM キー暗号化（#228）の鍵を `secret.key`（JWT と共用）から分けるか。
   3. eval の新しい許容範囲（campaign 検知率の下限、初回 medium+ の p90 上限など。案は eval の作業ログ）を CI に入れるか。
@@ -60,7 +92,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
 - **マージ後の後片付け（2026-12-09、済み）**: PR #253 はユーザーがマージ（main = `4292ec9`）。対応した 13 件（#58 #227 #228 #237 #233 #224 #226 #184 #235 #106 #112 #120 #238）は、
   対応内容と残りの `TODO(verify)` をコメントして閉じた（#106 はラボの実起動が未確認であることを明記し、問題があれば再オープンか新しい Issue に）。
   #222（公開事例での検証）・#239（実 LLM での評価）は、済んだ部分と残りをコメントして開けてある。
-- **次の一手（ユーザーの指示待ち）**: 方針が先に要るもの = 上の「要判断」4 件、P7・P9・P10・P12 の ADR、前回から開いている 8 件。
+- **次の一手（当時）**: 方針が先に要るもの = 上の「要判断」4 件（2026-12-09 に実装）、P7・P9・P10・P12 の ADR、前回から開いている 8 件。
 - **残り・TODO(verify)**:
   - ラボの分離は実機で未確認（victim から `tokiwa` が名前解決できないこと、2 ネットワークの Gate のポート転送元、`victimnet` の `internal: true`）。
   - Debian / RPM / Maven の版規則の細部、Alpine `-r4`・FreeBSD `_1` は未対応。`web.header_bloat` のしきい値、`secret_param` の接頭辞・機能語リスト、Copilot の `TOO_BROAD_SUFFIXES` は実測なし。
