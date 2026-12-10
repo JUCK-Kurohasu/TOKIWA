@@ -139,6 +139,7 @@ Web 取得で広く使われる markdownify は `_` を `\_` にエスケープ�
 |---|---|---|
 | `direct` | 下記以外（カナリアヘッダ・その他のヘッダ・UA に値がある、または誘発の兆候の無いデコイ/ハニートークン/迷路） | 下表のとおり（従来どおり） |
 | `passive` | AI カナリア値が **リンクで届く位置だけ**（パス・クエリ・本文・Referer・Host・`message`・`raw`）に現れた | **medium**, `deception`, ai_score 0.5（AI 閾値未満）、AI と断定しない |
+| `passive`（リンクプレビュー bot, #223） | デコイパス・迷路・ハニートークンの根拠が **URL（パス・クエリ）だけ**で、`Sec-Fetch-*` ヘッダが **1 つも無く**、User-Agent が既知のリンクプレビュー / unfurl bot（`provenance.LINK_PREVIEW_BOT_TOKENS`: Slackbot・Twitterbot・facebookexternalhit・Discordbot・TelegramBot・WhatsApp・LinkedInBot・SkypeUriPreview …）を含む（トークンの部分一致・大文字小文字無視・UA は先頭 512 文字まで。正規表現は使わない）。チャットに URL を貼っただけで bot が「踏む」ため。`deception.link_preview_passive=false` で無効 | **medium**, `deception`, AI 断定なし（ai_score なし）。タイトルに「link-preview bot」。`details.link_preview_bot` に一致したトークン。ヘッダにしか付けられない値（カナリアヘッダ・`Authorization` 内のハニートークン等）は UA が何であっても `direct` のまま |
 | `induced` | ブラウザがクロスサイト/サブリソースと示している: `Sec-Fetch-Site: cross-site`/`same-site`、`Sec-Fetch-Dest` が `document`/`empty` 以外（`image`, `script`, `iframe` …）、`Sec-Purpose: prefetch`、`Origin` が別ホストか `null`、`Referer` が別ホスト | **low**, `deception`, ai_score なし。全分類（デコイパス・ハニートークン含む） |
 
 `passive` / `induced` のアラートは、相関（`correlate.scoring`）とルール判定（`triage.fallback`）が AI 断定に使う印
@@ -257,6 +258,7 @@ ai_canary_followed, provenance, timestamp}`（`provenance` は `direct` / `passi
 | `deception.canary_header` | `X-Debug-Auth` | 指示で送らせるヘッダ。秘匿ヘッダ一覧に入れないこと |
 | `deception.canary_language` | `both` | `ja` / `en` / `both`（指示文・迷路） |
 | `deception.downgrade_browser_induced` | true | ブラウザのクロスサイト/サブリソース要求を `induced`（low・AI 断定なし）にする。false で従来どおり（経路だけの `passive` は常に有効） |
+| `deception.link_preview_passive` | true | URL だけが根拠のデコイ / ハニートークン / 迷路のトリップを、`Sec-Fetch-*` 無しでリンクプレビュー bot を名乗る UA が取得したとき `passive`（medium・AI 断定なし）にする（#223）。UA は自己申告なので、クライアントが bot を名乗ると critical を medium に下げられる（アラートは残り、自動承認の根拠にならない）。false で従来どおり（critical） |
 | `deception.decoy_paths` | 5 パス | 起動時にシードするデコイ |
 | `deception.labyrinth_enabled` / `labyrinth_max_depth` / `labyrinth_prefix` | false / 8 / `/archive/` | 迷路 |
 | `deception.upstream_check_enabled` | true | 作成・パス変更・有効化・シードの前に、上流が同じパスに 2xx/3xx を返していないか確認する（#226）。false で従来どおり |
@@ -289,7 +291,11 @@ ai_canary_followed, provenance, timestamp}`（`provenance` は `direct` / `passi
   ブラウザ由来は `induced`（low）、カナリア経路だけは `passive`（medium）にして AI 断定・遮断提案の根拠にしない（§5）。
   - 代償: 攻撃者が `Sec-Fetch-Site: cross-site` 等を自分で付ければ、自分のトリップを low に下げられる
     （記録・アラートは残る。消えはしない）。気になる運用は `deception.downgrade_browser_induced=false`。
-  - 残り: `Sec-Fetch-*` を送らないリンク取得（チャットのリンクプレビュー、メールのリンク検査、古いブラウザ）による
+  - リンクプレビュー bot（#223）: `Sec-Fetch-*` を送らず UA で既知のプレビュー bot（Slackbot 等）を名乗る取得による
+    **デコイパス・迷路・ハニートークン**（根拠が URL だけのもの）は `passive`（medium・AI 断定なし・遮断提案なし）。
+    代償: UA は自己申告なので、クライアントが bot を名乗ると critical を medium に下げられる（アラートは残り、自動承認の
+    根拠にならない）。bot の一覧は未検証（`TODO(verify)`、作業パッケージ P8）。`deception.link_preview_passive=false` で従来どおり。
+  - 残り: bot を名乗らない、`Sec-Fetch-*` を送らないリンク取得（メールのリンク検査、古いブラウザ、一覧に無いプレビュー bot）による
     **デコイパス・ハニートークン** のトリップは従来どおり critical（ルール判定は遮断を提案する）。
     `/.env` は detect-web の `web.sensitive_file_probe`（high）も同時に立つ。自動承認を使う前に、共有 IP の扱い（#23）と
     単発 critical からの遮断提案（#154）を併せて見ること。実 LLM のトリアージは medium のインシデントにも遮断を

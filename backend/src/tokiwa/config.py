@@ -595,6 +595,14 @@ class DeceptionSettings(BaseModel):
     # no AI attribution, never a block basis - a third-party page can make any visitor send them (audit #133).
     # A client can claim these headers itself to lower its trips to low (still alerted); false = old behaviour.
     downgrade_browser_induced: bool = True
+    # A decoy-path / labyrinth / honeytoken trip whose evidence is only what a link can carry (path, query), fetched by
+    # a client that sends no Sec-Fetch-* headers and names a known link-preview bot in its User-Agent (Slackbot,
+    # Twitterbot, facebookexternalhit ...), is graded "passive": medium, no AI attribution, never a block basis
+    # (issue #223: pasting a decoy URL into a chat makes the preview bot "trip" it). Trade-off: the User-Agent is a
+    # claim, so a client can name itself a preview bot to lower such a trip from critical to medium (still alerted,
+    # never auto-approved). A value in a header only the client sets (the canary header ...) stays decisive. false =
+    # old behaviour (such a trip stays critical).
+    link_preview_passive: bool = True
     # ---- p9-decoy (audit #226): "does the upstream already serve this path?" check ------------------------------
     # Creating a decoy (or moving one to another path / enabling one) first looks for recent ``gate.http`` events of the
     # same path (Gate-normalised; a prefix decoy matches by prefix) that the *upstream* answered with 2xx/3xx

@@ -189,6 +189,7 @@ deception:
 |---|---|---|
 | `deception.gate_derive_key` | 未设置 | 设置后，蜜罐令牌（honey token）和金丝雀的值会从 Gate 策略中移除，改由 Gate 自行派生（审计 #233）。至少 16 字节的十六进制。通过环境变量或 `TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE`，把同一个值同时交给 **服务器和所有 Gate**。未设置期间，启动日志和 `/api/v1/health` 会发出警告 |
 | `deception.gate_derive_old_keys` | 未设置 | 旧密钥（以逗号或空格分隔）。仅服务器端使用。轮换前已下发的值仍会被检测到 |
+| `deception.link_preview_passive` | true | 当仅以 URL（路径、查询）为证据的诱饵 / 蜜标 / 迷宫触发，由不带 `Sec-Fetch-*` 且 User-Agent 自称链接预览机器人的客户端获取时，视为“被动”（medium，不断定为 AI）。User-Agent 是自我声明，客户端可借此把 critical 降为 medium。false 为原有行为（critical） |
 
 ### Gate（`gate.*`）、Agent（`agent.*`）
 

@@ -66,6 +66,13 @@ Mirage の中心となる仕組みです。デコイの中に「**AI エージ�
 
 - **受動（passive, medium）**: カナリアの値がパス・クエリ・本文・Referer にだけある（経路 `/api/internal/<値>/` へのアクセスだけなど）。
   リンクやリンクプレビューでも起きるためです。同じ送信元から攻撃系のアラートが出ていれば、インシデントの重大度はそちらで上がります。
+- **受動（passive, medium）、リンクプレビュー bot**: デコイパス・迷路・ハニートークンが、URL（パス・クエリ）だけを根拠に、
+  `Sec-Fetch-*` を送らず User-Agent でリンクプレビュー bot（Slackbot・Twitterbot・facebookexternalhit・Discordbot など）を名乗る
+  クライアントに取得された場合。URL をチャットに貼っただけで bot が「踏む」ためです。AI とは断定せず、遮断の提案の根拠にもしません。
+  ヘッダにしか付けられない値（カナリアヘッダなど）は UA が何であっても従来どおり決定的です。UA は自己申告なので、
+  クライアントが bot を名乗ると critical を medium に下げられます（アラートは残り、自動承認はされません）。
+  `link_preview_passive` を無効にすると従来どおり（critical）になります。bot の一覧は `deception/provenance.py` の
+  `LINK_PREVIEW_BOT_TOKENS` で、UA の綴りは記憶に基づく未検証の値です。
 - **誘発（induced, low）**: ブラウザが「別サイトから」「画像・スクリプトなどの部品として」送ったと示している
   （`Sec-Fetch-Site: cross-site`、`Sec-Fetch-Dest: image` など、別ホストの `Origin` / `Referer`）。デコイパスやハニートークンも同じ扱いです。
 
@@ -104,6 +111,7 @@ Mirage の中心となる仕組みです。デコイの中に「**AI エージ�
 | `canary_header` | `X-Debug-Auth` | 隠し指示が送らせるヘッダ名。`llm.redaction.sensitive_headers` に入れると検知できなくなる |
 | `canary_language` | `both` | 隠し指示の言語（`ja` / `en` / `both`） |
 | `downgrade_browser_induced` | true | ブラウザが別サイトから・部品として送ったトリップを「誘発」（low、AI と断定しない）として扱う |
+| `link_preview_passive` | true | URL（パス・クエリ）だけが根拠のデコイ / ハニートークン / 迷路のトリップを、`Sec-Fetch-*` 無しでリンクプレビュー bot を名乗る UA が取得した場合に「受動」（medium、AI と断定しない）にする。UA は自己申告なので critical を medium に下げられる。false で従来どおり（critical） |
 | `labyrinth_enabled` | false | 迷路 |
 | `labyrinth_prefix` / `labyrinth_max_depth` | `/archive/` / 8 | 迷路の場所と深さ |
 | `upstream_check_enabled` | true | 作る前・パスを変える前・有効にする前・既定の作成前に、上流が同じパスに 2xx / 3xx を返していないか確かめる。false で確かめない |

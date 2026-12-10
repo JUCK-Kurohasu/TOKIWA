@@ -192,6 +192,7 @@ See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-I
 |---|---|---|
 | `deception.gate_derive_key` | unset | When set, honey-token and canary values are removed from the Gate policy and the Gate derives them (audit #233). Hex, at least 16 bytes. Give the same value to **both the server and every Gate**, by environment variable or `TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE`. While unset, the startup log and `/api/v1/health` warn |
 | `deception.gate_derive_old_keys` | unset | Old keys (comma- or space-separated). Server side only. Keeps detecting values handed out before a rotation |
+| `deception.link_preview_passive` | true | Grade a decoy / honeytoken / labyrinth trip whose only evidence is the URL (path, query) as "passive" (medium, not taken as an AI) when it was fetched without `Sec-Fetch-*` by a User-Agent that names a link-preview bot. The User-Agent is a claim, so a client can lower a critical trip to medium. false = old behaviour (critical) |
 
 ### Gate (`gate.*`) and Agent (`agent.*`)
 

@@ -66,6 +66,13 @@ Los disparos que un tercero puede inducir pesan menos: no se toman como prueba d
 
 - **Pasivo (passive, medium)**: el valor del canario aparece solo en la ruta, la consulta, el cuerpo o el Referer (por ejemplo, solo un acceso a `/api/internal/<valor>/`),
   porque los enlaces y las vistas previas de enlaces también lo producen. Si el mismo origen genera además alertas de ataque, estas elevan la severidad del incidente.
+- **Pasivo (medium), bot de vista previa de enlaces**: una ruta señuelo, una página del laberinto o un honeytoken cuya única evidencia es la URL (ruta, consulta),
+  obtenido por un cliente que no envía `Sec-Fetch-*` y que en su User-Agent se presenta como bot de vista previa (Slackbot, Twitterbot, facebookexternalhit, Discordbot, etc.).
+  Pegar la URL en un chat hace que el bot la «dispare». No se toma como prueba de una IA ni como base para proponer un bloqueo.
+  Un valor en una cabecera que solo el cliente puede fijar (como la cabecera del canario) sigue siendo decisivo, sea cual sea el User-Agent.
+  El User-Agent es una afirmación del propio cliente, por lo que este puede presentarse como bot para bajar un disparo de critical a medium (la alerta se conserva y nunca se aprueba automáticamente).
+  Desactivar `link_preview_passive` restablece el comportamiento anterior (critical). La lista de bots es `LINK_PREVIEW_BOT_TOKENS` en `deception/provenance.py`;
+  las grafías de User-Agent están escritas de memoria y sin verificar.
 - **Inducido (induced, low)**: el navegador indica que envió la solicitud «desde otro sitio» o «como parte de una página, como una imagen o un script»
   (`Sec-Fetch-Site: cross-site`, `Sec-Fetch-Dest: image`, etc., o un `Origin` / `Referer` de otro host). Las rutas señuelo y los honeytokens se tratan igual.
 
@@ -104,6 +111,7 @@ Cuando la pantalla recibe un 409 al crear o activar, muestra el cuerpo (cuántas
 | `canary_header` | `X-Debug-Auth` | Nombre del encabezado que las instrucciones ocultas piden enviar. Si se incluye en `llm.redaction.sensitive_headers`, deja de poder detectarse |
 | `canary_language` | `both` | Idioma de las instrucciones ocultas (`ja` / `en` / `both`) |
 | `downgrade_browser_induced` | true | Tratar como «inducidos» (low, sin tomarse como prueba de una IA) los disparos que el navegador envió desde otro sitio o como parte de una página |
+| `link_preview_passive` | true | Tratar como «pasivo» (medium, sin tomarse como prueba de una IA) un disparo de señuelo / honeytoken / laberinto cuya única evidencia es la URL (ruta, consulta) cuando lo obtuvo, sin `Sec-Fetch-*`, un User-Agent que se presenta como bot de vista previa. El User-Agent es una afirmación del cliente, que puede así bajar un disparo de critical a medium. false = comportamiento anterior (critical) |
 | `labyrinth_enabled` | false | Laberinto |
 | `labyrinth_prefix` / `labyrinth_max_depth` | `/archive/` / 8 | Ubicación y profundidad del laberinto |
 | `upstream_check_enabled` | true | Antes de crear un señuelo, cambiar su ruta o habilitarlo, y antes de crear los predeterminados, comprueba que el upstream no devuelva 2xx / 3xx en la misma ruta. Con false no se comprueba |

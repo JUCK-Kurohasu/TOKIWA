@@ -37,7 +37,7 @@ from urllib.parse import unquote, unquote_plus
 from tokiwa.config import DeceptionSettings
 from tokiwa.deception import labyrinth
 from tokiwa.deception.gate_derive import derive_value, usable_id
-from tokiwa.deception.provenance import Provenance, field_is_link_reachable, induced_by
+from tokiwa.deception.provenance import Provenance, field_is_link_reachable, induced_by, link_preview_bot
 from tokiwa.deception.templates import CANARY_PATH_PREFIX
 from tokiwa.deception.tokens import MIN_TOKEN_LEN, Slot, honey_values
 from tokiwa.schemas.events import Event
@@ -102,6 +102,7 @@ class Trip:
     depth: int | None = None
     provenance: Provenance = Provenance.DIRECT
     induced_by: list[str] = field(default_factory=list)
+    link_preview_bot: str | None = None  # the UA token that made a non-canary trip passive (#223)
 
     @property
     def ai_followed(self) -> bool:
@@ -162,6 +163,7 @@ class DeceptionIndex:
         *,
         downgrade_induced: bool = True,
         canaries_served: bool = True,
+        link_preview_passive: bool = True,
     ) -> None:
         self.tokens = tokens
         self.exact_paths = exact_paths
@@ -169,6 +171,7 @@ class DeceptionIndex:
         self.assets = assets
         self.canary_header = canary_header.lower()
         self.downgrade_induced = downgrade_induced
+        self.link_preview_passive = link_preview_passive
         # canary-header attempts only mean something while the canary text (naming the header) is served
         self.canary_attempts = canaries_served and any(r.slot == Slot.CANARY for r in tokens.values())
         values = sorted((v for v in tokens if len(v) >= MIN_TOKEN_LEN), key=len, reverse=True)
@@ -245,6 +248,7 @@ class DeceptionIndex:
             settings.canary_header,
             downgrade_induced=settings.downgrade_browser_induced,
             canaries_served=settings.ai_canaries,
+            link_preview_passive=settings.link_preview_passive,
         )
 
     def find_tokens(self, text: str) -> list[str]:
@@ -379,12 +383,26 @@ def canary_header_attempt(event: Event, index: DeceptionIndex) -> str | None:
     return value
 
 
-def _provenance(trip_type: TripType, matches: list[TokenMatch], induced: list[str]) -> Provenance:
+def _provenance(
+    trip_type: TripType,
+    matches: list[TokenMatch],
+    induced: list[str],
+    event: Event,
+    index: DeceptionIndex,
+) -> tuple[Provenance, str | None]:
+    """``(provenance, preview bot token)``; the token is set only when the link-preview rule (#223) decided."""
     if induced:
-        return Provenance.INDUCED
-    if trip_type in CANARY_TRIP_TYPES and all(field_is_link_reachable(m.field) for m in matches):
-        return Provenance.PASSIVE  # a link / <img> / form / link-preview bot can produce this (#133)
-    return Provenance.DIRECT
+        return Provenance.INDUCED, None
+    link_only = all(field_is_link_reachable(m.field) for m in matches)
+    if trip_type in CANARY_TRIP_TYPES and link_only:
+        return Provenance.PASSIVE, None  # a link / <img> / form / link-preview bot can produce this (#133)
+    if link_only and index.link_preview_passive and (bot := link_preview_bot(event)) is not None:
+        # Decoy path / labyrinth / honeytoken evidence that only a link can carry (no match in a request header the
+        # client alone sets), fetched by a link-preview bot: somebody pasted the URL, the bot did not choose it (#223).
+        # A value in a header only the client can set (the canary header, a honeytoken in Authorization ...) is not
+        # ``link_only``, so those trips stay direct whatever the User-Agent says.
+        return Provenance.PASSIVE, bot
+    return Provenance.DIRECT, None
 
 
 def _classify(acc: _Acc, event: Event, index: DeceptionIndex, induced: list[str]) -> Trip | None:
@@ -398,8 +416,8 @@ def _classify(acc: _Acc, event: Event, index: DeceptionIndex, induced: list[str]
         kinds.add(TripType.LABYRINTH if acc.asset.kind == DeceptionKind.LABYRINTH else TripType.DECOY_PATH)
     for t in _PRIORITY:
         if t in kinds:
-            prov = _provenance(t, acc.matches, induced)
-            return Trip(acc.asset, t, acc.matches, acc.path_hit, acc.depth, prov, list(induced))
+            prov, bot = _provenance(t, acc.matches, induced, event, index)
+            return Trip(acc.asset, t, acc.matches, acc.path_hit, acc.depth, prov, list(induced), bot)
     return None
 
 

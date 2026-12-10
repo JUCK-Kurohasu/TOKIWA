@@ -66,6 +66,13 @@ Trips that a third party can induce are weighted down: they are not taken as pro
 
 - **Passive (medium)**: the canary value appears only in the path, query, body or Referer (for example only an access to `/api/internal/<value>/`),
   because links and link previews cause these too. If the same source also raises attack alerts, those raise the incident's severity.
+- **Passive (medium), link-preview bot**: a decoy path, labyrinth page or honeytoken whose only evidence is the URL (path, query),
+  fetched by a client that sends no `Sec-Fetch-*` and names a link-preview bot in its User-Agent (Slackbot, Twitterbot, facebookexternalhit, Discordbot and so on).
+  Pasting the URL into a chat makes the bot "trip" it. It is not taken as proof of an AI and is no basis for a block proposal.
+  A value in a header only the client can set (such as the canary header) stays decisive whatever the User-Agent says.
+  The User-Agent is a claim, so a client can name itself a bot to lower a critical trip to medium (the alert remains; it is never auto-approved).
+  Disabling `link_preview_passive` restores the old behaviour (critical). The bot list is `LINK_PREVIEW_BOT_TOKENS` in `deception/provenance.py`;
+  its User-Agent spellings are from memory and unverified.
 - **Induced (low)**: the browser indicates that it sent the request "from another site" or "as a part of a page such as an image or a script"
   (`Sec-Fetch-Site: cross-site`, `Sec-Fetch-Dest: image` and so on, or an `Origin` / `Referer` of another host). Decoy paths and honeytokens are treated the same way.
 
@@ -104,6 +111,7 @@ When the page's create or enable request is refused with a 409, it shows the bod
 | `canary_header` | `X-Debug-Auth` | Header name the hidden instructions ask the client to send. If you add it to `llm.redaction.sensitive_headers`, it can no longer be detected |
 | `canary_language` | `both` | Language of the hidden instructions (`ja` / `en` / `both`) |
 | `downgrade_browser_induced` | true | Treat trips that the browser sent from another site or as a page part as "induced" (low, not taken as proof of an AI) |
+| `link_preview_passive` | true | Grade a decoy / honeytoken / labyrinth trip whose only evidence is the URL (path, query) as "passive" (medium, not taken as an AI) when it was fetched without `Sec-Fetch-*` by a User-Agent that names a link-preview bot. The User-Agent is a claim, so a client can lower a critical trip to medium. false = old behaviour (critical) |
 | `labyrinth_enabled` | false | Labyrinth |
 | `labyrinth_prefix` / `labyrinth_max_depth` | `/archive/` / 8 | Location and depth of the labyrinth |
 | `upstream_check_enabled` | true | Before creating, changing the path of, or enabling a decoy, and before creating the defaults, check that the upstream is not returning 2xx / 3xx at the same path. false skips the check |

@@ -65,6 +65,13 @@
 
 - **被动（passive，medium）**：金丝雀的值只出现在路径、查询、正文、Referer 中（例如仅访问了 `/api/internal/<值>/`），
   因为链接和链接预览也会造成这种情况。如果同一来源还产生了攻击类告警，事件的严重级别会因那些告警而提高。
+- **被动（passive，medium），链接预览机器人**：诱饵路径、迷宫页面或蜜标，仅以 URL（路径、查询）为证据，
+  由不发送 `Sec-Fetch-*`、且在 User-Agent 中自称链接预览机器人（Slackbot、Twitterbot、facebookexternalhit、Discordbot 等）的客户端获取。
+  只要把 URL 贴进聊天，机器人就会“触发”它。不会断定为 AI，也不作为封禁建议的依据。
+  只有客户端自己才能设置的请求头中的值（如金丝雀请求头）无论 User-Agent 是什么，仍然是决定性的。
+  User-Agent 是自我声明，客户端可以自称机器人把 critical 降为 medium（告警仍会保留，但绝不会被自动批准）。
+  禁用 `link_preview_passive` 即恢复原有行为（critical）。机器人列表是 `deception/provenance.py` 中的 `LINK_PREVIEW_BOT_TOKENS`，
+  其中 User-Agent 的写法凭记忆写成，尚未核实。
 - **诱发（induced，low）**：浏览器表明该请求是“来自其他网站”或“作为图片、脚本等页面部件”发送的
   （`Sec-Fetch-Site: cross-site`、`Sec-Fetch-Dest: image` 等，或其他主机的 `Origin` / `Referer`）。诱饵路径和蜜标也同样处理。
 
@@ -103,6 +110,7 @@
 | `canary_header` | `X-Debug-Auth` | 隐藏指令要求发送的请求头名称。如果将其加入 `llm.redaction.sensitive_headers`，将无法检测 |
 | `canary_language` | `both` | 隐藏指令的语言（`ja` / `en` / `both`） |
 | `downgrade_browser_induced` | true | 将浏览器从其他网站或作为页面部件发送的触发视为“诱发”（low，不断定为 AI） |
+| `link_preview_passive` | true | 当仅以 URL（路径、查询）为证据的诱饵 / 蜜标 / 迷宫触发，由不带 `Sec-Fetch-*` 且 User-Agent 自称链接预览机器人的客户端获取时，视为“被动”（medium，不断定为 AI）。User-Agent 是自我声明，客户端可借此把 critical 降为 medium。false 为原有行为（critical） |
 | `labyrinth_enabled` | false | 迷宫 |
 | `labyrinth_prefix` / `labyrinth_max_depth` | `/archive/` / 8 | 迷宫的位置和深度 |
 | `upstream_check_enabled` | true | 在创建诱饵、更改路径、启用之前以及创建默认项之前，确认上游没有在同一路径上返回 2xx / 3xx。设为 false 则不确认 |

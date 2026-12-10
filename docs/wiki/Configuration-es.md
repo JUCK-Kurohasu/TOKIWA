@@ -193,6 +193,7 @@ Consulte [Engaño (Mirage)](Deception-es) e [Inteligencia de vulnerabilidades](T
 |---|---|---|
 | `deception.gate_derive_key` | sin definir | Si se define, los valores de honey tokens y canarios se quitan de la política del Gate y es el Gate quien los deriva (auditoría #233). Hexadecimal, de al menos 16 bytes. Pase el mismo valor **al servidor y a todos los Gate**, por variable de entorno o con `TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE`. Mientras no esté definida, el registro de arranque y `/api/v1/health` avisan |
 | `deception.gate_derive_old_keys` | sin definir | Claves antiguas (separadas por comas o espacios). Solo en el servidor. Sigue detectando los valores entregados antes de una rotación |
+| `deception.link_preview_passive` | true | Tratar como «pasivo» (medium, sin tomarse como prueba de una IA) un disparo de señuelo / honeytoken / laberinto cuya única evidencia es la URL (ruta, consulta) cuando lo obtuvo, sin `Sec-Fetch-*`, un User-Agent que se presenta como bot de vista previa. El User-Agent es una afirmación del cliente, que puede así bajar un disparo de critical a medium. false = comportamiento anterior (critical) |
 
 ### Gate (`gate.*`) y Agent (`agent.*`)
 
