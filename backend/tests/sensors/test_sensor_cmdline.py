@@ -14,7 +14,7 @@ import pytest
 from tokiwa.config import AgentSettings
 from tokiwa.copilot.tools import event_brief
 from tokiwa.db.models.telemetry import EventRow
-from tokiwa.sensors.cmdline import MASK, mask_argv, tokiwa_command
+from tokiwa.sensors.cmdline import _BY_NAME, _RULES, MASK, mask_argv, tokiwa_command
 from tokiwa.sensors.host import HostSensor
 from tokiwa.util import utcnow
 
@@ -44,6 +44,38 @@ LEAKS = [
     "curl https://b.s3.amazonaws.com/f?AWSAccessKeyId=AKIDEXAMPLE&Expires=1&Signature=S3cr3tPass",
     "wget https://acct.blob.core.windows.net/c/f?sv=2022-11-02&sig=S3cr3tPass&se=2026-12-31",
     'curl "https://storage.googleapis.com/b/o?X-Goog-Signature=S3cr3tPass#frag"',
+    # issue #247 (option A): positional / program-specific forms. Dummy values only.
+    "ldapsearch -x -D cn=admin,dc=ex -w S3cr3tPass -b dc=ex",
+    "ldapwhoami -x -wS3cr3tPass",
+    "ldappasswd -x -D cn=admin,dc=ex -w S3cr3tPass -s S3cr3tPass uid=u,dc=ex",
+    "rdesktop -u admin -p S3cr3tPass 10.0.0.9",
+    "psexec \\\\10.0.0.9 -u admin -p S3cr3tPass cmd",
+    "docker login -u bot -p S3cr3tPass registry.example",
+    "docker -H tcp://10.0.0.9:2375 login -u bot -p S3cr3tPass registry.example",
+    "sudo docker --context prod login registry.example -u bot -p S3cr3tPass",
+    "lftp -u bot,S3cr3tPass ftp.example",
+    "keytool -list -keystore ks.jks -storepass S3cr3tPass",
+    "keytool -importkeystore -srcstorepass S3cr3tPass -deststorepass S3cr3tPass -destkeypass S3cr3tPass",
+    "jarsigner -keystore k.jks -storepass S3cr3tPass -keypass S3cr3tPass app.jar alias",
+    "xfreerdp /u:admin /p:S3cr3tPass /v:10.0.0.9",
+    "xfreerdp /u:admin /pth:S3cr3tPass /v:10.0.0.9",
+    "htpasswd -b /etc/nginx/.htpasswd admin S3cr3tPass",
+    "htpasswd -nb admin S3cr3tPass",
+    "htpasswd -bBC 10 /etc/nginx/.htpasswd admin S3cr3tPass",
+    "bash -c htpasswd -b /etc/pw admin S3cr3tPass && echo ok",
+    "sqlplus scott/S3cr3tPass@orcl",
+    "sqlplus -S scott/S3cr3tPass@//db.example:1521/svc @report.sql",
+    'sqlplus "sys/S3cr3tPass as sysdba"',
+    "net use \\\\fs\\share S3cr3tPass /user:admin",
+    "net use Z: \\\\fs\\share S3cr3tPass /user:CORP\\admin",
+    "C:\\Windows\\System32\\NET.EXE USE \\\\fs\\share S3cr3tPass",
+    "secretsdump.py CORP/admin:S3cr3tPass@10.0.0.9",
+    "python3 /opt/impacket/examples/psexec.py admin:S3cr3tPass@10.0.0.9 whoami",
+    "impacket-wmiexec -hashes :aad3b435 CORP/admin:S3cr3tPass@10.0.0.9",
+    # program names are normalised: path, case, .exe
+    "C:\\Tools\\PsExec64.exe \\\\10.0.0.9 -u admin -p S3cr3tPass cmd",
+    "PsExec.exe \\\\10.0.0.9 -u admin -p S3cr3tPass cmd",
+    "/usr/bin/ldapsearch -x -w S3cr3tPass",
 ]
 
 
@@ -74,10 +106,119 @@ def test_secret_values_are_masked(line: str) -> None:
         "env PATH=/usr/bin HOME=/root bash -i",
         # only signature-type query names are masked: key= (honeytokens) and code= stay, so do look-alike names
         "curl https://maps.example/api?key=k1&code=JP&design=sig&signed=1&sig_alg=hs256",
+        # issue #247: the same short options of programs that are not in the rules, and ports of the listed ones
+        "docker run -p 8080:80 nginx:1.25",
+        "docker -H tcp://10.0.0.9:2375 run -p 8080:80 nginx",
+        "docker --context prod run -d -p 8080:80 --name web img",
+        "docker run img login -p 5",  # ``login`` is not the subcommand here
+        "docker login -u bot --password-stdin registry.example",
+        "ssh -p 2222 user@host",
+        "nc -w 3 203.0.113.9 80",
+        "ping -w 5 203.0.113.9",
+        "scp -P 2222 f user@host:/tmp",
+        "ldapsearch -x -H ldap://10.0.0.9 -p 389 -W -D cn=admin,dc=ex",  # -p is a port, -W prompts
+        "rsync -e 'ssh -p 2222' a b",
+        "lftp -u bot ftp.example",  # no password given
+        "keytool -list -keystore /etc/ssl/ks.jks -storepass:env STOREPW",
+        "keytool -list -keystore ks.jks -storepass:file /run/secrets/sp",
+        "keytool -list -keystore ks.jks -storepass /run/secrets/sp",  # a path is kept
+        "xfreerdp /u:admin /v:10.0.0.9:3390 /sec:nla +clipboard",
+        "htpasswd -c /etc/nginx/.htpasswd admin",  # prompts for the password
+        "htpasswd -D /etc/nginx/.htpasswd admin",
+        "htpasswd -i /etc/nginx/.htpasswd admin",
+        "htpasswd -b",
+        "sqlplus / as sysdba",
+        "sqlplus /nolog",
+        "sqlplus -s @/opt/sql/run.sql a/b",
+        "sqlplus scott@orcl",
+        "sqlplus -S /@orcl @/opt/sql/run.sql",
+        "net use Z: /delete",
+        "net use \\\\fs\\share * /user:admin",
+        "net use \\\\fs\\share /delete",
+        "net user admin /domain",
+        "net rpc share list -S 10.0.0.9",
+        "secretsdump.py -hashes aad3b435:31d6cfe0 CORP/admin@10.0.0.9",
+        "secretsdump.py -k -no-pass CORP/admin@dc.corp.example",
+        # image refs with a digest are not impacket targets, for any program that is not listed
+        "docker pull repo/img:tag@sha256:0123456789abcdef0123456789abcdef",
+        "skopeo copy docker://repo/img:1.2@sha256:0123456789abcdef x",
+        "crane digest registry.example/team/img:v1@sha256:0123456789abcdef",
+        "psexec.sh admin:notmasked@host",
     ],
 )
 def test_ports_paths_and_programs_survive(line: str) -> None:
     assert mask_argv(line) == line
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("lftp -u bot,S3cr3tPass ftp.example", f"lftp -u bot,{MASK} ftp.example"),
+        ("lftp -ubot,S3cr3tPass ftp.example", f"lftp -ubot,{MASK} ftp.example"),
+        ("ldapsearch -x -D cn=admin -w S3cr3tPass", f"ldapsearch -x -D cn=admin -w {MASK}"),
+        ("ldapsearch -x -wS3cr3tPass -b dc=ex", f"ldapsearch -x -w{MASK} -b dc=ex"),
+        ("xfreerdp /u:admin /p:S3cr3tPass /v:h", f"xfreerdp /u:admin /p:{MASK} /v:h"),
+        ("xfreerdp /u:a /p:'S3cr3tPass' /v:h", f"xfreerdp /u:a /p:{MASK} /v:h"),
+        ("sqlplus scott/S3cr3tPass@orcl", f"sqlplus scott/{MASK}@orcl"),
+        ("sqlplus scott/S3cr3tPass@//h:1521/svc", f"sqlplus scott/{MASK}@//h:1521/svc"),
+        ('sqlplus scott/"p@ss"@orcl', f"sqlplus scott/{MASK}@orcl"),
+        ("sqlplus scott/S3cr3tPass", f"sqlplus scott/{MASK}"),
+        ("htpasswd -nb admin S3cr3tPass", f"htpasswd -nb admin {MASK}"),
+        ("htpasswd -vb /etc/pw admin S3cr3tPass", f"htpasswd -vb /etc/pw admin {MASK}"),
+        ("htpasswd -b -c /etc/pw admin S3cr3tPass", f"htpasswd -b -c /etc/pw admin {MASK}"),
+        ("htpasswd -bD /etc/pw admin", "htpasswd -bD /etc/pw admin"),  # delete: the last argument is the user
+        (
+            "bash -c htpasswd -b /etc/pw u S3cr3tPass; echo ok",
+            f"bash -c htpasswd -b /etc/pw u {MASK}; echo ok",
+        ),
+        ("net use \\\\fs\\share S3cr3tPass /user:a", f"net use \\\\fs\\share {MASK} /user:a"),
+        ("net use \\\\fs\\share /user:a S3cr3tPass", f"net use \\\\fs\\share /user:a {MASK}"),
+        ("net use \\\\fs\\mysql S3cr3tPass", f"net use \\\\fs\\mysql {MASK}"),  # share named like a program
+        ("secretsdump.py CORP/admin:S3cr3tPass@10.0.0.9", f"secretsdump.py CORP/admin:{MASK}@10.0.0.9"),
+        ("impacket-smbclient admin:p@ss@10.0.0.9", f"impacket-smbclient admin:{MASK}@10.0.0.9"),  # last @
+        ("docker login -pS3cr3tPass registry.example", f"docker login -p{MASK} registry.example"),
+        (
+            "docker -H ssh://u@h --config /tmp/c login -u bot -p S3cr3tPass r.example",
+            f"docker -H ssh://u@h --config /tmp/c login -u bot -p {MASK} r.example",
+        ),
+        ("keytool -list -storepass S3cr3tPass -v", f"keytool -list -storepass {MASK} -v"),
+        ("keytool -list -storepass=S3cr3tPass", f"keytool -list -storepass={MASK}"),
+    ],
+)
+def test_only_the_secret_part_is_masked(line: str, expected: str) -> None:
+    out = mask_argv(line)
+    assert out == expected
+    assert mask_argv(out) == out
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        "psexec",
+        "psexec.exe",
+        "PsExec.exe",
+        "PSEXEC64.EXE",
+        "C:\\Tools\\PsExec64.exe",
+        '"C:\\Tools\\PsExec64.exe"',
+        "/opt/sysinternals/psexec",
+    ],
+)
+def test_program_names_are_normalised(program: str) -> None:
+    assert mask_argv(f"{program} \\\\h -u admin -p {SECRET} cmd") == f"{program} \\\\h -u admin -p {MASK} cmd"
+
+
+def test_each_program_name_belongs_to_one_rule() -> None:
+    """``_BY_NAME`` silently lets a later rule win; two rules for one name would drop the first one's options."""
+    assert len(_BY_NAME) == sum(len(r.names) for r in _RULES)
+    assert all(name == name.lower() for name in _BY_NAME)  # ``_program`` lower-cases the token it looks up
+
+
+def test_a_shell_separator_ends_the_rules_of_the_previous_command() -> None:
+    out = mask_argv(f"bash -c htpasswd -b /etc/pw u {SECRET} | tee log && ssh -p 22 h")
+    assert out == f"bash -c htpasswd -b /etc/pw u {MASK} | tee log && ssh -p 22 h"
+    assert (
+        mask_argv("redis-cli -a && echo -a x") == "redis-cli -a && echo -a x"
+    )  # nothing to take as the value
 
 
 def test_wrapped_command_gets_its_own_rules() -> None:

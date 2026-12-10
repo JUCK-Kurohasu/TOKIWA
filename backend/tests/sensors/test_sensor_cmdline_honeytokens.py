@@ -8,7 +8,7 @@ tests pin, per command-line form, whether the value survives and which credentia
 masking rules or to the matcher shows up here as a diff instead of a silent loss of detection.
 
 The outcomes are examples under the default redaction settings, not a complete list: the masking is heuristic.
-Two rows document current behaviour that is *not* desired (marked "known gap"); flip them when it is fixed.
+Rows marked "known gap" document current behaviour that is *not* desired; flip them when it is fixed.
 """
 
 from __future__ import annotations
@@ -115,9 +115,10 @@ SURVIVES: dict[str, tuple[list[str], Slot]] = {
         ["curl", "-u", f"{DBUSER}:{DBPASS}", "https://shop.example/"],
         Slot.DB_USER,
     ),
-    # known gap (#247): a positional password is not recognised as a secret by mask_argv, so it leaks into telemetry.
-    # It trips today; flip this row to MASKED when mask_argv learns htpasswd-style positional passwords.
-    "known_gap_positional_password": (["htpasswd", "-b", "/etc/pw", "admin", DBPASS], Slot.DB_PASSWORD),
+    # #247: positional passwords of the listed programs are masked now (see MASKED); as with ``mysql -u``, the decoy
+    # DB user name next to the masked password still trips.
+    "htpasswd_user_and_password": (["htpasswd", "-b", "/etc/pw", DBUSER, DBPASS], Slot.DB_USER),
+    "sqlplus_user_and_password": (["sqlplus", f"{DBUSER}/{DBPASS}@orcl"], Slot.DB_USER),
 }
 
 
@@ -156,6 +157,16 @@ MASKED: dict[str, tuple[list[str], str]] = {
     "curl_basic_password_only": (["curl", "-u", f"root:{DBPASS}", "https://shop.example/"], DBPASS),
     "sshpass": (["sshpass", "-p", DBPASS, "ssh", "admin@db"], DBPASS),
     "redis_cli_auth": (["redis-cli", "-a", DBPASS, "-h", "cache"], DBPASS),
+    # #247: positional / program-specific passwords (was "known_gap_positional_password")
+    "positional_password": (["htpasswd", "-b", "/etc/pw", "admin", DBPASS], DBPASS),
+    "htpasswd_nb": (["htpasswd", "-nb", "admin", DBPASS], DBPASS),
+    "sqlplus_logon": (["sqlplus", f"scott/{DBPASS}@orcl"], DBPASS),
+    "ldapsearch_w": (["ldapsearch", "-x", "-D", "cn=admin", "-w", DBPASS], DBPASS),
+    "docker_login_p": (["docker", "login", "-u", "bot", "-p", DBPASS, "registry.example"], DBPASS),
+    "lftp_user_comma_pass": (["lftp", "-u", f"bot,{DBPASS}", "ftp.example"], DBPASS),
+    "keytool_storepass": (["keytool", "-list", "-keystore", "ks.jks", "-storepass", DBPASS], DBPASS),
+    "xfreerdp_p": (["xfreerdp", "/u:admin", f"/p:{DBPASS}", "/v:10.0.0.9"], DBPASS),
+    "impacket_target": (["secretsdump.py", f"admin:{DBPASS}@10.0.0.9"], DBPASS),
 }
 
 

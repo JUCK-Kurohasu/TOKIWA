@@ -200,11 +200,20 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   コマンドライン中のハニートークンの照合、調査画面で使うなら `TOKIWA_AGENT__SEND_CMDLINE=true` にします。送る場合、待ち受け・接続の
   プロセスのコマンドラインは送信前にエージェント側で秘密を伏字にします
   （`--password X`・`--api-key X` など名前で分かる引数、`mysql -pX`・`redis-cli -a X`・`sshpass -p X`・`curl -u user:X`・
-  `smbclient -U user%X` など代表的なツールのオプション、`*_KEY=X` などの環境変数代入、URL 中の資格情報、署名付き URL の署名（`sig=`・`Signature=`・`X-Amz-Signature=`・`X-Goog-Signature=` の値））。プログラム名・
-  オプション名・パスは残します。位置引数で渡したパスワードや `?key=` の値など、伏字にならないものがあります。
+  `smbclient -U user%X` など代表的なツールのオプション、`*_KEY=X` などの環境変数代入、URL 中の資格情報、署名付き URL の署名（`sig=`・`Signature=`・`X-Amz-Signature=`・`X-Goog-Signature=` の値））。
+  位置引数や独自形式でパスワードを渡す次の形も、**そのプログラム名のときだけ**伏字にします（`-p` / `-w` がポートや秒数の
+  プログラムには影響しません）: `ldapsearch -w X`（`ldap*` 系）・`rdesktop -p X`・`psexec -p X`・`docker login -p X`
+  （`login` サブコマンドのときだけ。`docker run -p 8080:80` は伏字にしません）・`lftp -u user,X`・
+  `keytool -storepass X`（`-keypass` なども。`jarsigner` も）・`xfreerdp /p:X`（`/gp:`・`/pth:` も）・`htpasswd -b` / `-nb`
+  （最後の位置引数）・`sqlplus user/X@db`・Windows の `net use \\host\share X`・impacket 系スクリプト
+  （`secretsdump.py`・`psexec.py`・`wmiexec.py`・`impacket-secretsdump` など決まった名前）の `user:X@host`。
+  Windows のエージェントがこの形のコマンドラインを実際に送るかは未確認です。プログラム名・
+  オプション名・パスは残します。上記以外のプログラムの位置引数のパスワード、`podman login`・`helm registry login`、Java の `-Dxxx.password=X`、
+  引用符の中に空白を含む引数、`?key=` の値など、伏字にならないものがあります。
   コマンドライン中のハニートークンは、`send_cmdline=false`（既定）の間は一切照合されません。送る場合も、照合はこの伏字のあとに
   残った値にだけ掛かります（既定の伏字設定での例で、網羅ではありません）。位置引数・独自ヘッダ（`-H "X-Custom: 値"`）・URL の
-  パス・`ref=` のような中立な名前のクエリ（`key=`・`code=` も伏字にしないので照合されます）・DB ユーザー名・AWS アクセスキー ID は照合されます。秘密を表す名前のオプション・ヘッダ・
+  パス・`ref=` のような中立な名前のクエリ（`key=`・`code=` も伏字にしないので照合されます）・DB ユーザー名（`htpasswd -b` や `sqlplus user/X@db` のように、
+  パスワードだけが伏字になる形でもユーザー名は残ります）・AWS アクセスキー ID は照合されます。秘密を表す名前のオプション・ヘッダ・
   環境変数・クエリ（`--token`・`Authorization`・`AWS_SECRET_ACCESS_KEY=`・`?token=`・`?api_key=` など）の値、URL 中の資格情報
   （`user:pass@` はユーザー名ごと伏字）、署名付き URL の署名は照合されません。
   照合は新しい接続・新しい待ち受けを記録したとき（ホストの初回スナップショットを含む）に掛かります。ただし
