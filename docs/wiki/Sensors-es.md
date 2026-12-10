@@ -210,7 +210,7 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   entre comillas, los valores de `?key=` y similares pueden no enmascararse.
   Mientras `send_cmdline=false` (el valor por defecto), los honeytokens de la línea de comandos no se comparan nunca. Cuando se
   envía, solo se compara lo que sobrevive a este enmascaramiento (ejemplos con la configuración de enmascaramiento por defecto, no
-  una lista completa). Se comparan los argumentos posicionales, los encabezados propios (`-H "X-Custom: valor"`), la ruta de las
+  una lista completa). Se comparan los argumentos posicionales (salvo las formas específicas de programa indicadas arriba, que se enmascaran), los encabezados propios (`-H "X-Custom: valor"`), la ruta de las
   URL, las consultas con un nombre neutro como `ref=` (`key=` y `code=` tampoco se enmascaran, así que se comparan), los nombres de usuario de BD (se conservan aunque solo se enmascare la contraseña, como en `htpasswd -b` o `sqlplus user/X@db`) y los ID de clave de acceso de AWS. No se
   comparan los valores de opciones, encabezados, variables de entorno y consultas cuyo nombre indica un secreto (`--token`,
   `Authorization`, `AWS_SECRET_ACCESS_KEY=`, `?token=`, `?api_key=`, etc.)

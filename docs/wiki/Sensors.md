@@ -211,7 +211,7 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   オプション名・パスは残します。上記以外のプログラムの位置引数のパスワード、`podman login`・`helm registry login`、Java の `-Dxxx.password=X`、
   引用符の中に空白を含む引数、`?key=` の値など、伏字にならないものがあります。
   コマンドライン中のハニートークンは、`send_cmdline=false`（既定）の間は一切照合されません。送る場合も、照合はこの伏字のあとに
-  残った値にだけ掛かります（既定の伏字設定での例で、網羅ではありません）。位置引数・独自ヘッダ（`-H "X-Custom: 値"`）・URL の
+  残った値にだけ掛かります（既定の伏字設定での例で、網羅ではありません）。位置引数（上に挙げたプログラム固有の形は伏字なので除く）・独自ヘッダ（`-H "X-Custom: 値"`）・URL の
   パス・`ref=` のような中立な名前のクエリ（`key=`・`code=` も伏字にしないので照合されます）・DB ユーザー名（`htpasswd -b` や `sqlplus user/X@db` のように、
   パスワードだけが伏字になる形でもユーザー名は残ります）・AWS アクセスキー ID は照合されます。秘密を表す名前のオプション・ヘッダ・
   環境変数・クエリ（`--token`・`Authorization`・`AWS_SECRET_ACCESS_KEY=`・`?token=`・`?api_key=` など）の値、URL 中の資格情報

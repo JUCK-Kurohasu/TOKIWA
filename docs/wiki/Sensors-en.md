@@ -212,7 +212,7 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   quotes, values of `?key=` and the like may not be masked.
   Honeytokens in command lines are never matched while `send_cmdline=false` (the default). When command lines are sent, only
   what survives this masking is matched (examples under the default masking settings, not a complete list). Positional
-  arguments, custom headers (`-H "X-Custom: value"`), URL paths, queries with a neutral name such as `ref=` (`key=` and `code=` are not masked either, so they are matched), DB user names (they stay even where only the password is masked,
+  arguments (except the program-specific forms listed above, which are masked), custom headers (`-H "X-Custom: value"`), URL paths, queries with a neutral name such as `ref=` (`key=` and `code=` are not masked either, so they are matched), DB user names (they stay even where only the password is masked,
   as in `htpasswd -b` or `sqlplus user/X@db`) and
   AWS access key IDs are matched. Values of options, headers, environment variables and queries named like a secret (`--token`,
   `Authorization`, `AWS_SECRET_ACCESS_KEY=`, `?token=`, `?api_key=` and so on) credentials in URLs (`user:pass@` is masked

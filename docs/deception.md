@@ -84,7 +84,7 @@ event.ingested ──▶ service.record_trips ──▶ deception_trips 行 + tr
 
 | 位置（例） | 照合? | 備考 |
 |---|---|---|
-| 位置引数、`-H "X-Custom: 値"`、URL のパス、秘密名でないクエリ（`?ref=` `?key=` `?id=` `?code=`）、`AWS_ACCESS_KEY_ID=`、`mysql -u <DB ユーザー>` | ✅ | DB は `-p` のパスワードが伏字でもユーザー名で照合 |
+| 位置引数（下の行のプログラム固有の形を除く）、`-H "X-Custom: 値"`、URL のパス、秘密名でないクエリ（`?ref=` `?key=` `?id=` `?code=`）、`AWS_ACCESS_KEY_ID=`、`mysql -u <DB ユーザー>` | ✅ | DB は `-p` のパスワードが伏字でもユーザー名で照合 |
 | `?token=` `?api_key=` `?session=` など秘密名のクエリ | ❌ | redact の `secret_param`（HTTP と同じ） |
 | `--token X` `--api-key=X`、`X-Api-Key` / `Authorization` / `x-debug-auth` ヘッダ、`AWS_SECRET_ACCESS_KEY=`、`mysql -pX` `sshpass -p X` `redis-cli -a X` `curl -u user:X`、`htpasswd -b … X` `sqlplus user/X@db` `ldapsearch -w X` `docker login -p X` `lftp -u user,X` `keytool -storepass X` `xfreerdp /p:X` `net use \\host\share X`、impacket 系の `user:X@host`（#247） | ❌ | 伏字。位置引数・独自形式のパスワードは、プログラム名で決めた形だけ伏字（下記） |
 | 署名付き URL の署名（`?sig=` `?Signature=` `?X-Amz-Signature=` `?X-Goog-Signature=`） | ❌ | `mask_argv` が伏字（2026-12-08 の決定。`key=` はハニートークンの置き場所なので残し、`code=` は汎用の名前なので残す） |

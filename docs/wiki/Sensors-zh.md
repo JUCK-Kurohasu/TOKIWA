@@ -199,7 +199,7 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   `user:X@host`。Windows 代理是否真的以这种形式上报命令行尚未确认。程序名、选项名和路径会保留。其他程序的位置参数密码、`podman login`・`helm registry login`、
   Java 的 `-Dxxx.password=X`、引号内含空格的参数、`?key=` 的值等可能不会被遮盖。
   在 `send_cmdline=false`（默认）期间，命令行中的蜜罐令牌完全不会被匹配。发送命令行时，也只有经过上述遮盖后仍保留的值才会被匹配
-  （以下是默认遮盖设置下的示例，并非完整列表）。位置参数、自定义头（`-H "X-Custom: 值"`）、URL 的路径、`ref=` 这类中性名称的查询（`key=`、`code=` 也不会被遮盖，因此会被匹配）、DB 用户名（即使像 `htpasswd -b` 或 `sqlplus user/X@db` 那样只遮盖密码，用户名也会保留）、
+  （以下是默认遮盖设置下的示例，并非完整列表）。位置参数（上文列出的特定程序格式已被遮盖，除外）、自定义头（`-H "X-Custom: 值"`）、URL 的路径、`ref=` 这类中性名称的查询（`key=`、`code=` 也不会被遮盖，因此会被匹配）、DB 用户名（即使像 `htpasswd -b` 或 `sqlplus user/X@db` 那样只遮盖密码，用户名也会保留）、
   AWS 访问密钥 ID 会被匹配。名称表明是机密的选项、头、环境变量和查询（`--token`、`Authorization`、`AWS_SECRET_ACCESS_KEY=`、`?token=`、
   `?api_key=` 等）的值、URL 中的凭据
   （`user:pass@` 连同用户名一起遮盖）以及签名 URL 的签名不会被匹配。匹配发生在记录新连接或新监听时（包括主机的首次快照）。但在 `agent.ports_first_snapshot: learn` 时，代理启动时已在监听的进程不会被匹配。命令行中出现 AI 金丝雀的值时，
