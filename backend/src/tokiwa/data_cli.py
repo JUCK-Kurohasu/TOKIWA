@@ -2,7 +2,14 @@
 
 Why a CLI and not an API: it runs on the server host with direct DB access (admin-equivalent), works without a
 logged-in admin, and is the tool for "delete / disclose everything about IP x" requests or for removing customer
-data ingested by mistake. Every run (including dry runs) is written to the audit log as actor ``cli``.
+data ingested by mistake. Every run (including dry runs and exports) is written to the audit log as actor ``cli``.
+
+The audit entry does **not** contain the subject (#236): ``selector.subject`` holds the kind (``ip`` / ``session``)
+and ``HMAC-SHA256(audit-subject.key, "<kind>:<canonical value>")`` truncated to 32 hex digits
+(:mod:`tokiwa.data_subject`), plus the counts. ``tokiwa data audit-lookup --ip X`` hashes X and lists the entries, so
+"was X purged, and when" can be answered without the log storing X. Entries written before #236 keep their plaintext
+(the audit log is an integrity record and is never rewritten; ``retention.audit_days`` ages them out). The ``--out``
+path is not recorded either (it often names the subject); only ``out: file|stdout`` is.
 
 Selectors (combined with AND): ``--ip`` (source IP), ``--session`` (actor session id), ``--before`` (older than).
 What is covered, per table:
@@ -26,7 +33,6 @@ text, copilot messages, the access log and audit log, backups.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import os
 import re
@@ -40,6 +46,16 @@ import typer
 from sqlalchemy import Select, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from tokiwa.data_subject import (
+    HASH_LABEL,
+    KEY_FILE_NAME,
+    SubjectKeyError,
+    SubjectKind,
+    canonical_ip,
+    canonical_subject,
+    load_key,
+    subject_hmac,
+)
 from tokiwa.db.models.deception import DeceptionTripRow
 from tokiwa.db.models.detection import AlertRow
 from tokiwa.db.models.llm import LLMCallRow
@@ -60,12 +76,17 @@ class Selector:
     session_id: str | None = None
     before: datetime | None = None
 
-    def describe(self) -> dict[str, str]:
-        out: dict[str, str] = {}
+    def audit_details(self, key: bytes) -> dict[str, Any]:
+        """What the audit log records about the selector: kinds + keyed hashes, never the subject itself (#236).
+
+        ``before`` is a time bound, not a subject, so it stays readable.
+        """
+        subject: list[dict[str, str]] = []
         if self.ip:
-            out["ip"] = self.ip
+            subject.append({"kind": "ip", "hmac": subject_hmac(key, "ip", self.ip)})
         if self.session_id:
-            out["session"] = self.session_id
+            subject.append({"kind": "session", "hmac": subject_hmac(key, "session", self.session_id)})
+        out: dict[str, Any] = {"subject": subject, "hash": HASH_LABEL}
         if self.before:
             out["before"] = self.before.isoformat()
         return out
@@ -86,7 +107,7 @@ def parse_selector(ip: str | None, session_id: str | None, before: str | None) -
     norm_ip = None
     if ip:
         try:
-            norm_ip = str(ipaddress.ip_address(ip.strip()))
+            norm_ip = canonical_ip(ip)
         except ValueError:
             raise typer.BadParameter(f"--ip: not an IP address: {ip!r}") from None
     when = None
@@ -251,6 +272,10 @@ async def _run(sel: Selector, *, action: str, apply: bool, out: Path | None) -> 
     from tokiwa.audit import record_audit
     from tokiwa.db.session import create_all, dispose_engine, init_engine, session_scope
 
+    key = load_key(
+        create=True
+    )  # before touching any data: no key (unwritable data_dir) = no purge without a record
+    assert key is not None
     init_engine()
     try:
         await create_all()
@@ -266,12 +291,26 @@ async def _run(sel: Selector, *, action: str, apply: bool, out: Path | None) -> 
                 CLI_ACTOR,
                 f"data.{action}" + ("" if action == "export" or apply else ".dry_run"),
                 None,
-                {"selector": sel.describe(), "counts": m.counts(), "out": str(out) if out else None},
+                {
+                    "selector": sel.audit_details(key),
+                    "counts": m.counts(),
+                    # The path is operator-chosen and often names the subject (``203.0.113.7.jsonl``): only say
+                    # whether a file was written.
+                    "out": "file" if out else "stdout",
+                },
                 session=session,
             )
         return result
     finally:
         await dispose_engine()
+
+
+def _run_or_exit(sel: Selector, *, action: str, apply: bool, out: Path | None) -> dict[str, Any]:
+    try:
+        return asyncio.run(_run(sel, action=action, apply=apply, out=out))
+    except SubjectKeyError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from None
 
 
 def _counts_line(counts: dict[str, int]) -> str:
@@ -287,7 +326,7 @@ def purge_cmd(
 ) -> None:
     """Delete / scrub everything stored about a source IP, an actor session or a time range."""
     sel = parse_selector(ip, session_id, before)
-    result = asyncio.run(_run(sel, action="purge", apply=yes, out=None))
+    result = _run_or_exit(sel, action="purge", apply=yes, out=None)
     verb = "purged" if yes else "would purge (dry run; add --yes)"
     typer.echo(f"{verb}: {_counts_line(result['counts'])}")
 
@@ -303,7 +342,7 @@ def export_cmd(
 ) -> None:
     """Export everything stored about a source IP / session as JSONL ({"table": ..., "row": {...}} per line)."""
     sel = parse_selector(ip, session_id, before)
-    result = asyncio.run(_run(sel, action="export", apply=False, out=out))
+    result = _run_or_exit(sel, action="export", apply=False, out=out)
     lines = [json.dumps(r, ensure_ascii=False, default=str) for r in result["records"]]
     if out is None:
         for line in lines:
@@ -313,3 +352,90 @@ def export_cmd(
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write("".join(line + "\n" for line in lines))
     typer.echo(f"exported {len(lines)} records to {out}: {_counts_line(result['counts'])}", err=True)
+
+
+def _legacy_matches(details: dict[str, Any], kind: str, canonical: str) -> bool:
+    """Entries written before #236 hold the subject in plaintext under ``selector.ip`` / ``selector.session``."""
+    selector = details.get("selector")
+    if not isinstance(selector, dict):
+        return False
+    stored = selector.get("ip" if kind == "ip" else "session") if kind != "cidr" else None
+    if not isinstance(stored, str):
+        return False
+    try:
+        return canonical_subject(kind, stored) == canonical  # type: ignore[arg-type]
+    except ValueError:
+        return False
+
+
+async def lookup_audit(kind: SubjectKind, canonical: str, key: bytes | None) -> list[dict[str, Any]]:
+    """Audit entries of ``tokiwa data ...`` runs whose selector was this subject (newest last)."""
+    from tokiwa.db.models.core import AuditRow
+    from tokiwa.db.session import create_all, dispose_engine, init_engine, session_scope
+
+    wanted = subject_hmac(key, kind, canonical) if key is not None else None
+    found: list[dict[str, Any]] = []
+    init_engine()
+    try:
+        await create_all()
+        async with session_scope() as session:
+            # Filtered in Python: JSON querying differs between SQLite and PostgreSQL, and the action prefix keeps the
+            # candidate set to the (few) data purge / export runs.
+            stmt = select(AuditRow).where(AuditRow.action.like("data.%")).order_by(AuditRow.created_at)
+            for row in (await session.execute(stmt)).scalars():
+                details = row.details or {}
+                selector = details.get("selector") if isinstance(details.get("selector"), dict) else {}
+                hashed = wanted is not None and any(
+                    isinstance(s, dict) and s.get("kind") == kind and s.get("hmac") == wanted
+                    for s in (selector or {}).get("subject", [])
+                )
+                legacy = _legacy_matches(details, kind, canonical)
+                if hashed or legacy:
+                    found.append(
+                        {
+                            "time": ensure_utc(row.created_at).isoformat(),
+                            "action": row.action,
+                            "counts": details.get("counts", {}),
+                            "legacy_plaintext": legacy and not hashed,
+                        }
+                    )
+    finally:
+        await dispose_engine()
+    return found
+
+
+@app.command("audit-lookup")
+def audit_lookup_cmd(
+    ip: str | None = typer.Option(None, "--ip", help="Source IP address"),
+    cidr: str | None = typer.Option(
+        None, "--cidr", help="Network, exactly as it was given to purge / export"
+    ),
+    session_id: str | None = typer.Option(None, "--session", help="Actor session id"),
+) -> None:
+    """Was this subject purged / exported before, and when? (the audit log keeps only keyed hashes, #236)"""
+    given = [(k, v) for k, v in (("ip", ip), ("cidr", cidr), ("session", session_id)) if v]
+    if len(given) != 1:
+        raise typer.BadParameter("give exactly one of --ip, --cidr, --session")
+    kind, value = given[0]
+    try:
+        canonical = canonical_subject(kind, value)  # type: ignore[arg-type]
+    except ValueError:
+        raise typer.BadParameter(f"--{kind}: not a valid value: {value!r}") from None
+    try:
+        key = load_key(create=False)
+    except SubjectKeyError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    if key is None:
+        typer.echo(
+            f"note: {KEY_FILE_NAME} does not exist in the data directory, so no hashed audit entry can exist or be "
+            "matched here (restore it from a backup if it was lost); entries from before #236 are still checked.",
+            err=True,
+        )
+    entries = asyncio.run(lookup_audit(kind, canonical, key))  # type: ignore[arg-type]
+    if not entries:
+        typer.echo("no matching data purge / export entry in the audit log")
+        return
+    for e in entries:
+        note = "  (plaintext entry from before #236)" if e["legacy_plaintext"] else ""
+        typer.echo(f"{e['time']}  {e['action']}  {_counts_line(e['counts'])}{note}")
