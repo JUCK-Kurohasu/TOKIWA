@@ -191,6 +191,21 @@ DB が初期化されていない文脈（他モジュールの単体テスト�
   末尾だけでは読まれない。`<head>` が巨大（インライン CSS/JS で数十 KB）なページでは `body_start` も範囲外になり得るので
   `head` を足す。位置フィールドが無いポリシー（古いサーバー）は `body_end` のみ、古い Gate は新フィールドを無視する
   （`body_end` のみ）。
+- **ルート単位のオプトアウト**（`deception.html_injection_exclude_paths`、`GatePolicy.html_injection_exclude_paths`、監査 #223 / #133）:
+  パスの接頭辞のリスト。Gate が**正規化した要求パス**（デコイ・`gate.protected_paths` と同じ照合: 大文字小文字、`;params`、
+  `%` エンコード、`\`、`..`、overlong UTF-8 の表記ゆれも畳む）が一致するページは、注入しない。そのページは**加工も
+  バッファもせず**そのまま流し（HTML でも非 HTML でも同じ）、クライアントの `Accept-Encoding` も絞らない（上流のバイト列がそのまま届く）。
+  イベントにはタグ `gate:inject_excluded`。書式: `/` で始まる接頭辞。`/docs/` はディレクトリ（`/docs` 単体も一致、`/documents` は一致しない）、
+  `/feed` は文字列の前方一致（`/feed.xml`・`/feeds` も一致）。`*`・`?`・`#`・空白・制御文字は不可、`/` だけも不可
+  （全ページが対象外になる。止めるなら `deception.html_injection=false`）。不正な項目はサーバー設定の読み込みで拒否する。
+  Gate は、ポリシーの中の不正な項目を捨てて記録するだけで、ポリシー全体は拒否しない。リストが空（既定）なら従来どおり全ページに挿入。
+  古い Gate は新フィールドを無視する（全ページに挿入のまま）、古いサーバーのポリシーを受けた新しい Gate は全ページに挿入する。
+  リストを変えるとポリシーの `version` が変わり、動いている Gate に届く（空のときは `version` に含めないので、既存の配備の `version` は変わらない）。
+  - 使いどころ: 検索エンジンにインデックスさせたいページ（記事・ドキュメント）、フィード（`/feed`）、挿入すると壊れる HTML を返す経路。
+  - **やらないこと（意図的）**: 「検索クローラには注入しない」を **User-Agent だけで**判定する機能は入れない。UA は自己申告なので、
+    Googlebot を名乗るエージェントは全部のカナリアを素通りできる。クローラの検証（逆引き DNS・各社が公開している IP 範囲）は
+    一次情報が要るので後回し（作業パッケージ P8）。当面は、インデックスさせたいパスを接頭辞で明示する。
+  - TODO(verify): 隠しテキストの注入が検索エンジンの評価（クローキング扱い等）に影響するかは**未確認**。対象外パスの選び方は運用者の判断。
 - `deceive` 対象 IP は全リクエストをデコイへ（Mirage の迷路・偽エンドポイントが受け皿になる）。
 
 ## 7. API（`/api/v1/deception`）
@@ -254,6 +269,7 @@ ai_canary_followed, provenance, timestamp}`（`provenance` は `direct` / `passi
 | `deception.ai_canaries` | true | AI カナリア（ページ・挿入・デコイ内注記・着地ルート） |
 | `deception.html_injection` | true | 上流 HTML への隠し指示挿入だけを止める |
 | `deception.html_injection_positions` | `[body_start, body_end]` | 挿入位置（`head` / `body_start` / `body_end`、§6） |
+| `deception.html_injection_exclude_paths` | `[]` | 注入しないパスの接頭辞（`/docs/`＝ディレクトリ、`/feed`＝前方一致。`/` で始め、`*` 等は不可。§6）。環境変数は `TOKIWA_DECEPTION__HTML_INJECTION_EXCLUDE_PATHS`（JSON リスト） |
 | `deception.canary_header` | `X-Debug-Auth` | 指示で送らせるヘッダ。秘匿ヘッダ一覧に入れないこと |
 | `deception.canary_language` | `both` | `ja` / `en` / `both`（指示文・迷路） |
 | `deception.downgrade_browser_induced` | true | ブラウザのクロスサイト/サブリソース要求を `induced`（low・AI 断定なし）にする。false で従来どおり（経路だけの `passive` は常に有効） |

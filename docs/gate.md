@@ -99,7 +99,7 @@ Gate を再起動させると悪化するため）。インターネットから
 8. `deceive` に一致する IP → 全リクエストをデコイで応答。ルール不一致なら汎用 404 デコイ（`gate:decoy_generic`。
    DECEPTION イベントは出さない＝ノイズ回避）
 9. ヘッダ行が `max_request_headers` を超える → **431**（イベントに残せるのは 64 名までなので、見えない分を上流へ渡さない）
-10. それ以外 → アップストリームへストリーミング転送。`html_injection` があれば HTML 応答の `html_injection_positions` の位置（既定 `<body>` 直後と最後の `</body>` 直前。位置の無い古いポリシーは `</body>` 直前のみ。docs/deception.md §6）に挿入
+10. それ以外 → アップストリームへストリーミング転送。`html_injection` があれば HTML 応答の `html_injection_positions` の位置（既定 `<body>` 直後と最後の `</body>` 直前。位置の無い古いポリシーは `</body>` 直前のみ。docs/deception.md §6）に挿入。パスが `html_injection_exclude_paths`（Gate の正規化後に接頭辞一致）に当たるときは**注入せず**、バッファもせずに流し、`Accept-Encoding` も絞らない（タグ `gate:inject_excluded`）
 
 ゲート生成の応答（403/429/デコイ）には直近のアップストリームの `Server` ヘッダを付け、デコイが浮かないようにする。
 ゲート生成の応答には **すべて `Cache-Control: no-store`** を付ける（403/429/431/501 に加え、deceive の汎用 404・デコイ・上流障害の
@@ -165,7 +165,7 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   `gate:req_encoded`（要求ボディを展開した。label `gate.request_encoding`, `gate.request_body_decoded_bytes`）、
   `gate:req_encoding_unknown`（br・zstd・3 段以上など展開できない符号化。本文は記録しない）、`gate:req_decode_failed`（gzip/deflate と
   宣言したが壊れている）、`gate:client_ip_header`（§6 で除去したヘッダがあった。label `gate.stripped_headers`）、
-  `gate:route_override`（`X-Original-URL` 等があった）、`gate:path_anomaly`（§5。label `gate.path_anomaly`）、
+  `gate:inject_excluded`（`html_injection_exclude_paths` に当たり、注入しなかった）、`gate:route_override`（`X-Original-URL` 等があった）、`gate:path_anomaly`（§5。label `gate.path_anomaly`）、
   `gate:tarpit_overflow`（tarpit の枠が埋まっていて 429）、
   `gate:protected_path`（`gate.protected_paths` に一致して Gate が 404 を返した。ラベルは下）
 - labels: `gate.action`（proxy/blocked/rate_limited/decoy/deceive/protected_path/upstream_error/websocket/too_many_headers/tarpit_overflow/client_disconnect）, `gate.rule`, `gate.protected_path`（一致した `gate.protected_paths` の項目）, `gate.policy`,

@@ -192,6 +192,7 @@ See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-I
 |---|---|---|
 | `deception.gate_derive_key` | unset | When set, honey-token and canary values are removed from the Gate policy and the Gate derives them (audit #233). Hex, at least 16 bytes. Give the same value to **both the server and every Gate**, by environment variable or `TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE`. While unset, the startup log and `/api/v1/health` warn |
 | `deception.gate_derive_old_keys` | unset | Old keys (comma- or space-separated). Server side only. Keeps detecting values handed out before a rotation |
+| `deception.html_injection_exclude_paths` | `[]` | Path prefixes that never get the hidden instructions (`/docs/` = a directory, `/feed` = a string prefix; start with `/`; no `*`, `?`, `#` or whitespace; `/` alone is refused). Matched against the request path as the Gate normalises it; a matching page is neither rewritten nor buffered. "Exclude search crawlers only" does not exist on purpose (a User-Agent is only a claim). Environment variable `TOKIWA_DECEPTION__HTML_INJECTION_EXCLUDE_PATHS` (JSON list) |
 
 ### Gate (`gate.*`) and Agent (`agent.*`)
 

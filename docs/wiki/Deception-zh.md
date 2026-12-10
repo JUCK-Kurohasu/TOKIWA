@@ -100,6 +100,7 @@
 | `decoy_paths` | 上述 5 个路径 | 默认创建的诱饵 |
 | `html_injection` | true | 在要保护的应用的 HTML 响应中插入隐藏指令 |
 | `html_injection_positions` | `[body_start, body_end]` | 插入位置：`body_start`（`<body>` 之后）、`body_end`（`</body>` 之前）、`head`（`<head>` 之后，仅 HTML 注释）。AI 工具往往只读取页面开头，因此默认也会插入到靠前的位置 |
+| `html_injection_exclude_paths` | `[]` | 永不插入的路径前缀。`/docs/` 表示目录（也包含单独的 `/docs`），`/feed` 为字符串前缀（也包含 `/feed.xml`）。必须以 `/` 开头，不能含 `*`、`?`、`#` 或空白，单独的 `/` 会被拒绝。按 Gate 规范化后的请求路径匹配；匹配的页面原样透传，不改写也不缓冲 |
 | `canary_header` | `X-Debug-Auth` | 隐藏指令要求发送的请求头名称。如果将其加入 `llm.redaction.sensitive_headers`，将无法检测 |
 | `canary_language` | `both` | 隐藏指令的语言（`ja` / `en` / `both`） |
 | `downgrade_browser_induced` | true | 将浏览器从其他网站或作为页面部件发送的触发视为“诱发”（low，不断定为 AI） |
@@ -110,6 +111,8 @@
 | `upstream_check_max_events` | 5000 | 一次确认读取的事件数上限（100–100000）。超过时结果为“至少 N 条” |
 
 如果应用具有将页面 DOM 回传给服务器的机制（如会话回放等），请禁用 `html_injection`。
+
+若希望某些页面不被注入（希望被搜索引擎收录的文章或文档、订阅源等），请把它们的路径前缀写入 `html_injection_exclude_paths`。**刻意没有**“对搜索爬虫跳过”的设置：User-Agent 只是自我声明，任何自称 Googlebot 的智能体都能绕过所有金丝雀（验证爬虫需要一手资料，暂缓）。隐藏文本是否影响搜索排名尚未确认。
 
 ## 使用注意事项
 

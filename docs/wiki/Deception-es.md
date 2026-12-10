@@ -101,6 +101,7 @@ Cuando la pantalla recibe un 409 al crear o activar, muestra el cuerpo (cuántas
 | `decoy_paths` | Las 5 rutas anteriores | Señuelos creados por defecto |
 | `html_injection` | true | Inserta instrucciones ocultas en las respuestas HTML de la aplicación protegida |
 | `html_injection_positions` | `[body_start, body_end]` | Dónde insertar: `body_start` (justo después de `<body>`), `body_end` (justo antes de `</body>`), `head` (solo un comentario HTML, justo después de `<head>`). Las herramientas de IA suelen leer solo el principio de la página, así que por defecto también se inserta cerca del inicio |
+| `html_injection_exclude_paths` | `[]` | Prefijos de ruta en los que nunca se inyecta. `/docs/` es un directorio (incluye también `/docs` a secas), `/feed` un prefijo de texto (incluye `/feed.xml`). Debe empezar por `/`; sin `*`, `?`, `#` ni espacios; `/` solo se rechaza. Se compara con la ruta de la solicitud normalizada por Gate; una página coincidente pasa tal cual, sin reescribirla ni almacenarla en memoria |
 | `canary_header` | `X-Debug-Auth` | Nombre del encabezado que las instrucciones ocultas piden enviar. Si se incluye en `llm.redaction.sensitive_headers`, deja de poder detectarse |
 | `canary_language` | `both` | Idioma de las instrucciones ocultas (`ja` / `en` / `both`) |
 | `downgrade_browser_induced` | true | Tratar como «inducidos» (low, sin tomarse como prueba de una IA) los disparos que el navegador envió desde otro sitio o como parte de una página |
@@ -111,6 +112,8 @@ Cuando la pantalla recibe un 409 al crear o activar, muestra el cuerpo (cuántas
 | `upstream_check_max_events` | 5000 | Límite superior de eventos leídos por comprobación (100–100000). Si se supera, el resultado es «al menos N» |
 
 Desactive `html_injection` si la aplicación tiene algún mecanismo que devuelva al servidor el DOM de la página (session replay, etc.).
+
+Para que ciertas páginas queden sin inyección (artículos o documentación que quiera que indexen los buscadores, feeds), indique sus prefijos de ruta en `html_injection_exclude_paths`. Deliberadamente **no** existe un ajuste "omitir rastreadores de búsqueda": un User-Agent es solo una afirmación, y cualquier agente que diga ser Googlebot evitaría todos los canarios (verificar rastreadores requiere fuentes primarias y queda aplazado). No está verificado si el texto oculto afecta al posicionamiento en buscadores.
 
 ## Precauciones de uso
 

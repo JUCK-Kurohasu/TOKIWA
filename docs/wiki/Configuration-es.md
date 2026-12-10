@@ -193,6 +193,7 @@ Consulte [Engaño (Mirage)](Deception-es) e [Inteligencia de vulnerabilidades](T
 |---|---|---|
 | `deception.gate_derive_key` | sin definir | Si se define, los valores de honey tokens y canarios se quitan de la política del Gate y es el Gate quien los deriva (auditoría #233). Hexadecimal, de al menos 16 bytes. Pase el mismo valor **al servidor y a todos los Gate**, por variable de entorno o con `TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE`. Mientras no esté definida, el registro de arranque y `/api/v1/health` avisan |
 | `deception.gate_derive_old_keys` | sin definir | Claves antiguas (separadas por comas o espacios). Solo en el servidor. Sigue detectando los valores entregados antes de una rotación |
+| `deception.html_injection_exclude_paths` | `[]` | Prefijos de ruta que nunca reciben las instrucciones ocultas (`/docs/` = un directorio, `/feed` = un prefijo de texto; empiece por `/`; sin `*`, `?`, `#` ni espacios; `/` solo se rechaza). Se compara con la ruta normalizada por Gate; una página coincidente no se reescribe ni se almacena en memoria. "Excluir solo a los rastreadores" no existe a propósito (un User-Agent es solo una afirmación). Variable de entorno `TOKIWA_DECEPTION__HTML_INJECTION_EXCLUDE_PATHS` (lista JSON) |
 
 ### Gate (`gate.*`) y Agent (`agent.*`)
 

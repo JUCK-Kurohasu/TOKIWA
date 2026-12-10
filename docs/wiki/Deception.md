@@ -101,6 +101,7 @@ Mirage の中心となる仕組みです。デコイの中に「**AI エージ�
 | `decoy_paths` | 上記 5 パス | 既定で作るデコイ |
 | `html_injection` | true | 守りたいアプリの HTML 応答に隠し指示を挿入する |
 | `html_injection_positions` | `[body_start, body_end]` | 挿入する位置。`body_start`（`<body>` の直後）、`body_end`（`</body>` の直前）、`head`（`<head>` の直後に HTML コメントだけ）。AI のツールはページの先頭だけを読むことが多いため、既定で先頭付近にも入れる |
+| `html_injection_exclude_paths` | `[]` | 注入しないパスの接頭辞。`/docs/` はディレクトリ（`/docs` 単体も含む）、`/feed` は前方一致（`/feed.xml` も含む）。`/` で始め、`*`・`?`・`#`・空白は不可、`/` だけも不可。Gate が正規化した要求パスで照合し、一致したページは加工も保持もせずそのまま流します |
 | `canary_header` | `X-Debug-Auth` | 隠し指示が送らせるヘッダ名。`llm.redaction.sensitive_headers` に入れると検知できなくなる |
 | `canary_language` | `both` | 隠し指示の言語（`ja` / `en` / `both`） |
 | `downgrade_browser_induced` | true | ブラウザが別サイトから・部品として送ったトリップを「誘発」（low、AI と断定しない）として扱う |
@@ -111,6 +112,8 @@ Mirage の中心となる仕組みです。デコイの中に「**AI エージ�
 | `upstream_check_max_events` | 5000 | 1 回の確認で読むイベントの上限（100〜100000）。超えると「少なくとも N 件」 |
 
 `html_injection` は、アプリがページの DOM をサーバーに送り返す仕組み（セッションリプレイなど）を持っている場合は無効にしてください。
+
+特定のページだけ注入したくないとき（検索エンジンにインデックスさせたい記事・ドキュメント、フィードなど）は、`html_injection_exclude_paths` にパスの接頭辞を書きます。「検索クローラだけ注入しない」という設定は**ありません**: User-Agent は自己申告なので、Googlebot を名乗るエージェントが全部のカナリアを避けられてしまうためです（クローラの検証は一次情報が要るので後回し）。隠しテキストが検索エンジンの評価に与える影響は未確認です。
 
 ## 利用上の注意
 
