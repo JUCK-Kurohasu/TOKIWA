@@ -361,6 +361,18 @@ class DetectionSettings(BaseModel):
     campaigns_enabled: bool = True
     campaign_prefix_v4: int = Field(default=24, ge=8, le=32)
     campaign_prefix_v6: int = Field(default=64, ge=32, le=128)
+    # Issue #250: ASN data for display. TOKIWA bundles no ASN data and downloads none: the operator places the file(s)
+    # and lists them here. First supported format: the IP2Location LITE ASN CSV (IPv4 and IPv6 files; quoted columns
+    # start int, end int, CIDR, ASN, AS name; "-" = unassigned). The enricher fills source.asn / source.asn_org (a
+    # sender-supplied value is discarded) and GET /api/v1/incidents/{id}/asn-groups groups an incident's source addresses
+    # by ASN. Display only: the ASN is never a correlation key, never merges incidents and never a basis for a response
+    # (an ASN can hold millions of unrelated users). Empty (default) = off, fields stay empty. A missing / unreadable
+    # file is an ERROR in the log and "load_failed" in that endpoint, never a refusal to start. The file is re-read when its
+    # modification time or size changes (checked about once a minute).
+    # The operator is responsible for the data's licence terms; asn_attribution is the credit line the UI shows next to
+    # ASN data when set (for example the credit the data's licence asks for).
+    asn_csv_files: list[Path] = Field(default_factory=list)
+    asn_attribution: str = Field(default="", max_length=300)
     # Audit #201 (detector net.prefix_rotation): an IPv6 /64 (campaign_prefix_v6) from which this many *different* addresses
     # reach the protected hosts within the window is rotating addresses, a sign of automation (one device normally uses one
     # or a few). Counts addresses seen in the last window; a shared /64 (a campus or office LAN with many hosts, a hosting
