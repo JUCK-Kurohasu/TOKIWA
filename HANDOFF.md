@@ -3,14 +3,14 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-09（前回の「要判断」4 件をユーザーの指示「推奨設定で実装ヨロシク」で推奨案どおり実装。ブランチ `claude/optimistic-lovelace-v7xlvq` を main `bd15a4b` から作り直した PR（下の最初の節）。その前の HANDOFF 更新 PR JUCK-Kurohasu/TOKIWA#254、監査残タスク 15 件の PR JUCK-Kurohasu/TOKIWA#253 は 2026-12-09 に **main へマージ済み**。後片付けの PR JUCK-Kurohasu/TOKIWA#252 は 2026-12-08、P3・P4・P5 の PR JUCK-Kurohasu/TOKIWA#251 は 2026-12-07 にマージ済み。それ以前の PR もすべて main にマージ済み）
+最終更新: 2026-12-09（前回の「要判断」4 件をユーザーの指示「推奨設定で実装ヨロシク」で推奨案どおり実装。ブランチ `claude/optimistic-lovelace-v7xlvq` を main `bd15a4b` から作り直した draft PR JUCK-Kurohasu/TOKIWA#255（下の最初の節、未マージ）。その前の HANDOFF 更新 PR JUCK-Kurohasu/TOKIWA#254、監査残タスク 15 件の PR JUCK-Kurohasu/TOKIWA#253 は 2026-12-09 に **main へマージ済み**。後片付けの PR JUCK-Kurohasu/TOKIWA#252 は 2026-12-08、P3・P4・P5 の PR JUCK-Kurohasu/TOKIWA#251 は 2026-12-07 にマージ済み。それ以前の PR もすべて main にマージ済み）
 状態: **第 1 波はすべて main にマージ済み**。GitHub Actions の CI 全ジョブ緑（#242 の head で確認）。
 **第 2 波の仕様**（`docs/tasks/wave2-*.md`）は一部が古い（Alembic は #162 で導入済み、retention は #80、web_spray は #75、scoring-tuning は
 下の P7、live-llm-eval は実 LLM 群と重なる）。第 2 波を別の山として扱わず、**監査の残りを下の作業パッケージで進める**。§0 は経緯として残す。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
 
-## 要判断 4 件の実装（2026-12-09、ブランチ `claude/optimistic-lovelace-v7xlvq` を main `bd15a4b` から作り直し）
+## 要判断 4 件の実装（2026-12-09、ブランチ `claude/optimistic-lovelace-v7xlvq` を main `bd15a4b` から作り直し、draft PR JUCK-Kurohasu/TOKIWA#255）
 
 - **ユーザーの決定（2026-12-09）**: 前回の「要判断」4 件に選択肢を出し、「推奨設定で実装ヨロシク」で推奨案に決まった（1⇒D・2⇒B・3⇒B・4⇒C）。
 - **訂正（私の誤り）**: 前回の要判断 2 は「派生鍵（#233）・LLM キー暗号化（#228）の鍵を `secret.key` から分けるか」と書いたが、
