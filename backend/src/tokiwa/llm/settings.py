@@ -8,16 +8,18 @@ on the static settings to build the process-wide :class:`~tokiwa.llm.gateway.LLM
   ignored (logged) so a bad row can never brick startup.
 - ``null`` in an update means "remove the override" (revert to the static value).
 - API keys are write-only: they may be stored in the overlay but are never returned by :func:`config_view` or written
-  to the audit log. **They are encrypted in the database (#228)**: ``enc:v1:...`` (AES-GCM, key derived from
-  ``secret.key``; :mod:`tokiwa.llm.key_crypto`). A row stored in plaintext by an older version is read as is and
-  rewritten encrypted at startup / on the next change. When the secret key changed the ciphertext cannot be opened:
+  to the audit log. **They are encrypted in the database (#228)**: ``enc:v2:...`` (AES-GCM, key from
+  ``data_dir/llm.key``; :mod:`tokiwa.llm.key_crypto`). A row stored in plaintext by an older version, an ``enc:v1``
+  value (key derived from ``secret.key``, before 2026-12-09) and a value under a retired ring key are read as is and
+  rewritten under the active key at startup / on the next change. When the key changed the ciphertext cannot be opened:
   the key is treated as *not usable* (never as "no key, so mock"): the provider is pinned, calls fail with a message
   that says to enter the key again, ``GET /llm/config`` lists the provider in ``api_key_unreadable`` and the UI shows
-  it; the ciphertext stays in the row (it opens again if the old ``secret.key`` is restored).
+  it; the ciphertext stays in the row (it opens again if the old ``llm.key`` is restored).
 - Other modules that need runtime LLM values (e.g. ``output_language``) should read ``get_gateway().llm``
   (or :func:`effective_llm_settings`), not ``get_settings().llm``.
 - **API keys are bound to their endpoint (#98).** A runtime ``*_base_url`` must pass
-  :func:`tokiwa.llm.endpoints.validate_runtime_base_url` (https, http only for loopback, no link-local / metadata).
+  :func:`tokiwa.llm.endpoints.validate_runtime_base_url` (https, http only for loopback, no link-local / metadata,
+  no private address unless ``llm.runtime_allow_private_endpoints``).
   Changing it drops the stored key for that provider unless a new key comes in the same update, and while a runtime
   URL is set only a key entered *for that URL* is used - the static / ``ANTHROPIC_API_KEY`` key is blanked, so a
   hijacked admin session cannot make TOKIWA send an existing key to a host of its choosing. The binding is kept in
@@ -158,8 +160,8 @@ class LLMConfigOut(BaseModel):
     # Providers whose endpoint was changed at runtime but have no key entered for that endpoint (#98): the key must be
     # entered again (static / env keys are never sent to a runtime-set endpoint).
     api_key_rebind_required: list[str] = Field(default_factory=list)
-    # Providers whose stored API key cannot be decrypted with the current secret.key (#228): enter the key again (or
-    # restore the original secret.key). Calls of that provider fail with an explicit error until then; they do not
+    # Providers whose stored API key cannot be decrypted with the current llm.key (#228): enter the key again (or
+    # restore the original llm.key). Calls of that provider fail with an explicit error until then; they do not
     # fall back to mock.
     api_key_unreadable: list[str] = Field(default_factory=list)
     # Configured models without a price: their calls are charged at the highest known rates (#35). Fix: llm.pricing.
@@ -191,7 +193,9 @@ def clean_overlay(base: LLMSettings, overlay: dict[str, Any]) -> dict[str, Any]:
             continue
         try:
             if key in _URL_FIELDS:
-                value = validate_runtime_base_url(str(value))
+                # allow_private=True: a URL saved before the private-address rule is kept (and refused per call,
+                # with a reason the LLM page shows) rather than silently replaced by the static endpoint.
+                value = validate_runtime_base_url(str(value), allow_private=True)
             _validate_with(base, {key: value})
         except (ValidationError, ValueError) as exc:
             reason = str(exc).splitlines()[0] if key in _URL_FIELDS else "invalid value"
@@ -289,14 +293,17 @@ class StoredOverlay:
     """The ``llm.config`` row with its API keys decrypted (#228).
 
     ``overlay``: plaintext view used everywhere else. ``unreadable``: key fields whose ciphertext does not open with the
-    current secret key - absent from ``overlay``, ciphertext kept in ``kept_ciphertext`` so a change of another field
-    does not destroy it. ``legacy_plaintext``: key fields found unencrypted (to be rewritten encrypted).
+    current keys - absent from ``overlay``, ciphertext kept in ``kept_ciphertext`` so a change of another field
+    does not destroy it. ``legacy_plaintext``: key fields found unencrypted (to be rewritten encrypted). ``stale``:
+    key fields encrypted under a key other than the active ``llm.key`` one (``enc:v1`` from ``secret.key``, or a
+    retired ring key) - readable, to be rewritten under the active key.
     """
 
     overlay: dict[str, Any] = field(default_factory=dict)
     unreadable: frozenset[str] = frozenset()
     kept_ciphertext: dict[str, str] = field(default_factory=dict)
     legacy_plaintext: frozenset[str] = frozenset()
+    stale: frozenset[str] = frozenset()
 
 
 async def read_overlay() -> StoredOverlay:
@@ -305,6 +312,7 @@ async def read_overlay() -> StoredOverlay:
     out = StoredOverlay(overlay=dict(raw))
     unreadable: set[str] = set()
     legacy: set[str] = set()
+    stale: set[str] = set()
     for key_field in SECRET_FIELDS:
         value = raw.get(key_field)
         if not isinstance(value, str) or not value:
@@ -313,13 +321,17 @@ async def read_overlay() -> StoredOverlay:
             legacy.add(key_field)
             continue
         try:
-            out.overlay[key_field] = key_crypto.decrypt_secret(key_field, value)
+            out.overlay[key_field], is_stale = key_crypto.open_secret(key_field, value)
         except key_crypto.KeyUnreadableError:
             out.overlay.pop(key_field, None)
             out.kept_ciphertext[key_field] = value
             unreadable.add(key_field)
+            continue
+        if is_stale:
+            stale.add(key_field)
     out.unreadable = frozenset(unreadable)
     out.legacy_plaintext = frozenset(legacy)
+    out.stale = frozenset(stale)
     return out
 
 
@@ -344,18 +356,24 @@ async def load_overlay() -> dict[str, Any]:
 
 
 async def _migrate_legacy(state: StoredOverlay) -> None:
-    """Rewrite a row that holds plaintext keys (stored by a version before #228) in encrypted form."""
-    if not state.legacy_plaintext:
+    """Rewrite plaintext keys (before #228) and keys under an older key (``enc:v1`` from ``secret.key``, a retired
+    ``llm.key`` line) under the active ``llm.key`` key. Unreadable values are kept as they are."""
+    rewrite = state.legacy_plaintext | state.stale
+    if not rewrite:
         return
     try:
         await persist_overlay(state.overlay, state.kept_ciphertext)
     except key_crypto.KeyUnreadableError:
-        log.warning("could not encrypt the stored LLM API key(s) now (no usable secret.key); will retry")
+        log.warning(
+            "could not encrypt the stored LLM API key(s) now (no usable llm.key or secret.key); will retry"
+        )
     except Exception:
         log.exception("could not rewrite the stored LLM API key(s) in encrypted form")
     else:
         log.info(
-            "stored LLM API key(s) %s were rewritten encrypted", ", ".join(sorted(state.legacy_plaintext))
+            "stored LLM API key(s) %s were rewritten under the active key of %s",
+            ", ".join(sorted(rewrite)),
+            key_crypto.KEY_FILE_NAME,
         )
 
 
@@ -405,7 +423,7 @@ async def update_config(update: LLMConfigUpdate) -> tuple[LLMGateway, dict[str, 
     Raises :class:`UIOverrideLockedError` when ``llm.allow_ui_override`` is false, ``ValueError``
     (:class:`~tokiwa.llm.endpoints.EndpointResolutionError`) when a new base URL's host name resolves to an internal /
     link-local / metadata address (#228; the lookup runs off the event loop), and
-    :class:`~tokiwa.llm.key_crypto.KeyUnreadableError` when no usable secret.key exists to encrypt a key with.
+    :class:`~tokiwa.llm.key_crypto.KeyUnreadableError` when neither llm.key nor secret.key can encrypt a key.
     """
     if not get_settings().llm.allow_ui_override:
         raise UIOverrideLockedError(

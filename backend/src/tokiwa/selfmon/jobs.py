@@ -32,6 +32,8 @@ from tokiwa.selfmon.checks import (
     backlog_exceeded,
     budget_claim_key,
     budget_draft,
+    deception_config_draft,
+    deception_key_error,
     plan_budget,
     silent_claim_key,
     silent_draft,
@@ -43,6 +45,7 @@ from tokiwa.util import utcnow
 log = logging.getLogger(__name__)
 
 BACKLOG_CLAIM = claims.key("backlog")
+DECEPTION_CLAIM = claims.key("deception_config")
 BUDGET_PREFIX = claims.key("budget") + "."
 SILENT_PREFIX = claims.key("silent") + "."
 SILENT_CLAIM_KEEP_DAYS = 14.0
@@ -116,6 +119,20 @@ async def check_audit(status: BudgetStatus) -> int:
     return 1
 
 
+async def check_deception_config(now: datetime) -> int:
+    """One alert while ``deception.gate_derive_key`` is unusable; re-armed once it works again (or is unset)."""
+    error = deception_key_error(get_settings().deception)
+    reported = DECEPTION_CLAIM in await claims.claimed_keys(DECEPTION_CLAIM)
+    if error is None:
+        if reported:
+            await claims.release([DECEPTION_CLAIM])
+        return 0
+    if reported:
+        return 0
+    value = {"error": error[:300], "at": now.isoformat()}
+    return int(await claims.claim_and_raise({DECEPTION_CLAIM: value}, [deception_config_draft(error)]))
+
+
 async def run_checks(now: datetime | None = None) -> dict[str, int]:
     """One pass of every check; a failing check is logged and does not stop the others. Returns alerts raised."""
     from tokiwa.llm.gateway import budget_status
@@ -140,6 +157,10 @@ async def run_checks(now: datetime | None = None) -> dict[str, int]:
         out["backlog"] = await check_backlog(now)
     except Exception:
         log.exception("selfmon: backlog check failed")
+    try:
+        out["deception_config"] = await check_deception_config(now)
+    except Exception:
+        log.exception("selfmon: deception key check failed")
     if any(out.values()):
         log.info("selfmon: raised %s", out)
     return out

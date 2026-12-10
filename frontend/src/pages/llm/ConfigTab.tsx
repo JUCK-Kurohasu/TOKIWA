@@ -85,7 +85,7 @@ const strings = {
     keyUnknown: "未変更（入力すると上書き）",
     urlUnchanged: "未変更（例: http://localhost:11434/v1）",
     urlHint:
-      "https:// が必須です（http:// は localhost のみ）。URL を変えると保存済みの API キーは無効になるので、新しい宛先用のキーを同時に入力してください。リンクローカル・メタデータのアドレスは指定できません。",
+      "https:// が必須です（http:// は localhost のみ）。URL を変えると保存済みの API キーは無効になるので、新しい宛先用のキーを同時に入力してください。リンクローカル・メタデータのアドレスは指定できません。社内 LAN のアドレス（10/8・172.16/12・192.168/16・100.64/10・fc00::/7 など）も、サーバーの設定 llm.runtime_allow_private_endpoints で許可しない限り指定できません。",
     rebind:
       "{providers} の接続先が UI で変更されています。この接続先用の API キーが未入力のため、キーは送信されません（環境変数のキーも使いません）。キーを入力してください。",
     save: "保存",
@@ -158,7 +158,7 @@ const strings = {
     keyUnknown: "Unchanged (typing overwrites it)",
     urlUnchanged: "Unchanged (e.g. http://localhost:11434/v1)",
     urlHint:
-      "https:// is required (http:// only for localhost). Changing the URL invalidates the stored API key, so enter the key for the new endpoint in the same save. Link-local and metadata addresses are refused.",
+      "https:// is required (http:// only for localhost). Changing the URL invalidates the stored API key, so enter the key for the new endpoint in the same save. Link-local and metadata addresses are refused. Internal LAN addresses (10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7, …) are refused too unless the server setting llm.runtime_allow_private_endpoints allows them.",
     rebind:
       "The endpoint of {providers} was changed from the UI and no API key has been entered for it, so no key is sent (the environment key is not used either). Enter the key.",
     save: "Save",

@@ -33,13 +33,13 @@ export ANTHROPIC_API_KEY=sk-ant-...          # O bien TOKIWA_LLM__ANTHROPIC_API_
 ```
 
 También puede introducirse en **LLM → Settings** (LLM → Configuración) de la interfaz web (es de solo escritura y no vuelve a mostrarse en pantalla). La clave introducida desde la interfaz
-**se guarda cifrada en la base de datos** (AES-GCM con una clave derivada de `secret.key`. Quien obtenga solo la base de datos no puede leerla, pero quien tenga la base de datos y `secret.key` sí.
-Una copia de `tokiwa backup` contiene ambas, así que guarde las copias cifradas). Una clave que una versión anterior guardó en texto plano se vuelve a cifrar automáticamente al arrancar.
+**se guarda cifrada en la base de datos** (AES-GCM con la clave de su propio archivo, `data_dir/llm.key`. Quien obtenga solo la base de datos no puede leerla, pero quien tenga la base de datos y `llm.key` sí.
+Una copia de `tokiwa backup` contiene ambas, así que guarde las copias cifradas). Una clave que una versión anterior guardó en texto plano, o cifrada con la clave de inicio de sesión (`secret.key`, la versión del 2026-12-08), se vuelve a cifrar automáticamente con la clave de `llm.key` al arrancar.
 Si es posible, use una variable de entorno.
 
-**Cuando `secret.key` cambia** (se borró y se regeneró, rotó la clave de inicio de sesión o restauró sin `secret.key`), las claves guardadas no se pueden descifrar.
+**Cuando `llm.key` cambia** (se borró y se regeneró, o restauró sin `llm.key`), las claves guardadas no se pueden descifrar. Rotar la clave de inicio de sesión (`secret.key`) no les afecta.
 Aun así no se cambia a mock: LLM → Settings muestra «no se puede leer la clave de API guardada» y las llamadas al LLM de ese proveedor fallan
-(con un WARNING también en el log). **Introduzca la clave de nuevo y guarde**, o devuelva el `secret.key` original. Las claves pasadas por variable de entorno no se ven afectadas.
+(con un WARNING también en el log). **Introduzca la clave de nuevo y guarde**, o devuelva el `llm.key` original. Las claves pasadas por variable de entorno no se ven afectadas.
 
 **Los cambios de configuración se notifican**: cuando la configuración del LLM se cambia o se restablece desde la interfaz (API), un canal de notificación recibe «Configuración del LLM modificada» (el autor y los nombres de los elementos cambiados; sin claves ni valores)
 con severidad high. Si no lo reconoce, revoque las sesiones de esa cuenta y vuelva a emitir las claves de API.
@@ -50,8 +50,14 @@ La clave no se escribe en los logs, en el log de auditoría, en las entradas al 
 (`169.254.0.0/16`, `fe80::/10`) y los endpoints de metadatos de la nube (`169.254.169.254`, `metadata.google.internal`, …,
 incluidas las formas decimales y hexadecimales).
 Los nombres de host se resuelven al guardar y de nuevo justo antes de conectar, y también se rechazan los nombres que resuelven a direcciones link-local, de metadatos o de loopback (cuando el nombre no es `localhost`)
-(se permiten las direcciones de una LAN interna). Un nombre que no se puede resolver no se puede guardar. **Como la comprobación y la conexión real resuelven el nombre por separado, el DNS rebinding no se previene por completo**
+(las direcciones de una LAN interna requieren el ajuste de abajo). Un nombre que no se puede resolver no se puede guardar. **Como la comprobación y la conexión real resuelven el nombre por separado, el DNS rebinding no se previene por completo**
 (no está implementada la fijación del destino; detalles en `docs/security/llm-safety.md`).
+**Las direcciones de una LAN interna se rechazan por defecto**: las direcciones RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`),
+CGNAT (`100.64.0.0/10`), ULA (`fc00::/7`) y site-local (`fec0::/10`), escritas como números o devueltas por la resolución de nombres, dan 422 al
+guardarlas desde la UI o la API, y una URL guardada antes da un error con el motivo en cada llamada (no se envía nada). Así, quien se apodere
+de la UI de administración no puede enviar los prompts (es decir, sus registros) ni la clave a un receptor en la LAN. Para indicar desde la UI
+un servidor de inferencia interno, establezca `TOKIWA_LLM__RUNTIME_ALLOW_PRIVATE_ENDPOINTS=true` (`llm.runtime_allow_private_endpoints`, por
+defecto false; no se puede cambiar desde la UI), o ponga la URL en una variable de entorno o en `tokiwa.yaml`.
 **La clave de API queda vinculada al endpoint para el que se introdujo**: al
 cambiar la URL en la UI, la clave guardada deja de ser válida y no se envía ninguna clave (ni siquiera la de la variable de entorno)
 hasta que introduzca la clave para el nuevo endpoint. Puede introducir la URL y la clave en el mismo guardado. Para usar HTTP sin

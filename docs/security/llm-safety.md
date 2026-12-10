@@ -162,20 +162,28 @@ OpenAI 互換（ローカル LLM）は Web 検索不可 → エラーとして�
 ## 8. 秘密情報・API キー（T5, T8）
 - 推奨は環境変数（`ANTHROPIC_API_KEY` / `TOKIWA_LLM__OPENAI_API_KEY`）。
 - **UI から設定したキーは DB に暗号化して保存する（#228）**: `settings_kv["llm.config"]` の `anthropic_api_key` /
-  `openai_api_key` は `enc:v1:<base64>`（`llm/key_crypto.py`。AES-256-GCM、鍵は `secret.key`（または `server.secret_key`）から
-  HKDF-SHA256 で導出し、用途ラベル `tokiwa/llm.config/api-key/v1` を付ける。AAD にフィールド名を入れるので、片方のキーの暗号文を
-  もう片方に移しても開かない）。**守れるもの**は「DB だけのコピー（DB ダンプ・SQL 経由の読み出し）」で、**守れないもの**は
-  「DB と `secret.key` の両方」（`tokiwa backup` のバックアップは両方を含む）と稼働中のプロセスのメモリ。
-  - 旧版で平文のまま保存された行はそのまま読め、起動時（または次の設定変更時）に暗号化して書き戻す（手順は不要）。
+  `openai_api_key` は `enc:v2:<base64>`（`llm/key_crypto.py`。AES-256-GCM、鍵は **専用の鍵ファイル `data_dir/llm.key`**
+  （2026-12-09 の決定。`deception.key`（#68）と同じ鍵リング: 1 行 1 鍵の 16 進、先頭が暗号化に使う鍵、全行で復号を試す。
+  初回に乱数で作成、権限 0600）から HKDF-SHA256 で導出し、用途ラベル `tokiwa/llm.config/api-key/v2` を付ける。AAD にフィールド名を
+  入れるので、片方のキーの暗号文をもう片方に移しても開かない）。JWT の署名鍵（`secret.key`）とは独立しているので、
+  **漏えいを疑って `secret.key` をローテーションしても、保存済みの LLM キーはそのまま読める**。
+  **守れるもの**は「DB だけのコピー（DB ダンプ・SQL 経由の読み出し）」で、**守れないもの**は「DB と `llm.key` の両方」
+  （`tokiwa backup` のバックアップは両方を含む）と稼働中のプロセスのメモリ。`secret.key` を読める者はたいてい同じ `data_dir` の
+  `llm.key` も読めるので、分けた目的はローテーションと用途の分離であって、2 枚目の壁ではない。
+  - 旧版で平文のまま保存された行と、`enc:v1:`（2026-12-08 版。鍵は `secret.key` から導出）の行はそのまま読め、起動時（または次の設定変更時）に
+    `llm.key` の先頭の鍵で `enc:v2` に書き直す（手順は不要。`enc:v1` は `secret.key` がそのときまで変わっていないことが条件）。
     `tokiwa config show --db` は読み取り専用なので書き戻さない。
-  - **`secret.key` が変わった**（削除して再生成された・JWT 鍵をローテーションした・`secret.key` 無しでリストアした・
-    `server.secret_key` を変えた）ときは復号できない。クラッシュも mock への黙った切り替えもしない: そのキーは「使えない」扱いで
+  - **`llm.key` のローテーション**: 新しい鍵（`python -c "import secrets; print(secrets.token_hex(32))"`）を先頭行に足し、古い行は残したまま
+    再起動する。起動ログ「rewritten under the active key of llm.key」が出たら古い行を消してよい。
+  - `llm.key` を作れない・読めない・書式が壊れているときも保存は止めない: `secret.key` 由来の鍵（`enc:v1`）で暗号化し、ERROR ログを 1 回出す。
+    ファイルが直ると起動時に `enc:v2` へ移る。
+  - **`llm.key` が変わった**（削除して再生成された・`llm.key` 無しでリストアした。`enc:v1` のまま残っている値なら `secret.key` /
+    `server.secret_key` が変わった）ときは復号できない。クラッシュも mock への黙った切り替えもしない: そのキーは「使えない」扱いで
     `GET /llm/config` の `api_key_unreadable` に載り、UI に「入れ直してください」と出て、起動時とキーを読み込むたびにログに
     WARNING（フィールド名だけ）、そのプロバイダの LLM 呼び出しは `the stored LLM API key (...) cannot be read ... Enter the API key
     again` というエラーで失敗する（`provider: auto` は鍵を持つプロバイダに固定される。環境変数のキーで黙って代用もしない）。
-    暗号文は行に残る（元の `secret.key` を戻せば再び開く）。他の設定の変更は暗号文を壊さない。キーを入れ直せば直る。
-  - **JWT 鍵（`secret.key`）をローテーションすると、保存済みの LLM キーも読めなくなる**（再入力が必要）。環境変数で渡したキーは影響を受けない。
-  - 暗号化できる `secret.key` が無いとき `PUT /llm/config` は 409（キーを保存しない）。
+    暗号文は行に残る（元の `llm.key` を戻せば再び開く）。他の設定の変更は暗号文を壊さない。キーを入れ直せば直る。
+  - `llm.key` も `secret.key` も使えないとき `PUT /llm/config` は 409（キーを保存しない）。
   - 推奨は引き続き環境変数（またはシークレットファイル）。DB を共有しない運用では env を使う。
 - **API レスポンスで決して返さない**: `GET/PUT /llm/config` は `anthropic_api_key_set` / `openai_api_key_set`
   の真偽のみ。base URL は `user:pass@` をマスクして返す。テスト: `tests/llm/test_llm_settings_routes.py`。
@@ -195,8 +203,14 @@ OpenAI 互換（ローカル LLM）は Web 検索不可 → エラーとして�
   その接続先を使う直前（60 秒キャッシュ。env / YAML 由来の URL は対象外）に解決し、返った **どれか 1 つでも** リンクローカル・メタデータ・
   0.0.0.0/8・マルチキャスト・ブロードキャスト（数値表記と同じ判定 `_forbidden_ip`）、または（`localhost` 系以外の名前なら）ループバックなら拒否する
   （保存は 422、呼び出しは `error` で何も送らない。応答にアドレスは載せない）。保存時に解決できない名前も 422（綴りの誤りの検出）、
-  呼び出し時は DNS 障害を拒否と区別するため通す。**RFC 1918 / ULA は許可**（数値の `https://10.0.0.5` が許可されているのと同じ扱い。社内の
-  LAN 推論サーバー向け）。締めるなら `llm/endpoints.py::forbidden_resolved_reason`。
+  呼び出し時は DNS 障害を拒否と区別するため通す。締めるなら `llm/endpoints.py::forbidden_resolved_reason`。
+- **プライベートアドレスの既定拒否（2026-12-09 決定）**: 実行時 URL は RFC 1918（10/8・172.16/12・192.168/16）・CGNAT（100.64.0.0/10、
+  RFC 6598）・ULA（fc00::/7）・サイトローカル（fec0::/10）を、数値表記でも名前解決の結果でも既定で拒否する（保存は 422、呼び出しは `error`）。
+  UI の管理者権限を取った者が社内の推論サーバーに見せかけた LAN 上の受け口へプロンプト（＝テレメトリ）と束縛済みキーを流すのを防ぐため。
+  社内 LAN の推論サーバーを使う運用は `llm.runtime_allow_private_endpoints=true`（`TOKIWA_LLM__RUNTIME_ALLOW_PRIVATE_ENDPOINTS`、
+  **env / YAML のみ**。画面から変えられない）で許可するか、env / YAML の `*_base_url` に書く（静的 URL はこの検査の対象外）。
+  以前に保存したプライベート URL は読み込み時に捨てずに残し、呼び出しのたびに理由付きで拒否する（黙って別の接続先へ切り替えない。
+  画面で直すか設定で許可する）。
   **残るリスク（`TODO(verify)`）: DNS リバインディング**。検査と接続で別々に名前解決するため、TTL の短い名前は 2 回目に別のアドレスを返せる。
   接続先の固定（anthropic クライアントの `http_client` / httpx のトランスポートを差し替え、SNI / Host は名前のまま検査済みアドレスへ接続）は
   `llm/gateway.py` の中だけで行う（AGENTS.md §2-4）。それまではキーの束縛と https 必須で被害を抑える。

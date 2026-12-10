@@ -17,7 +17,7 @@ from sqlalchemy import select
 
 from tokiwa.api.routes.health import system_checks
 from tokiwa.cli import _create_token
-from tokiwa.config import Settings
+from tokiwa.config import ConfigError, Settings
 from tokiwa.db.models.detection import AlertRow
 from tokiwa.db.session import session_scope
 from tokiwa.deception import service
@@ -272,3 +272,36 @@ def test_health_check_states(settings: Settings) -> None:
 def test_system_checks_carry_it(settings: Settings) -> None:
     checks = system_checks(admin=False)
     assert checks["deception_policy"]["mode"] == "values_in_policy"
+
+
+# ------------------------------------------------------------------------------------------------ unusable key at startup
+
+
+def test_strict_config_refuses_to_start_with_an_unusable_key(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Decision 2026-12-09 (要判断 1 -> D): TOKIWA_STRICT_CONFIG=1 refuses, like the Gate; otherwise it only reports."""
+    _enable(settings, key="nope-not-hex")
+    with caplog.at_level("ERROR"):
+        service._warn_gate_values(settings)  # default: runs, says so
+    assert "gate_derive_key is unusable" in caplog.text and "nope-not-hex" not in caplog.text
+
+    monkeypatch.setenv("TOKIWA_STRICT_CONFIG", "1")
+    with pytest.raises(ConfigError) as exc:
+        service._warn_gate_values(settings)
+    assert "TOKIWA_STRICT_CONFIG" in str(exc.value) and "nope-not-hex" not in str(exc.value)
+
+    _enable(settings)  # a usable key: strict mode starts normally
+    service._warn_gate_values(settings)
+
+
+def test_strict_config_ignores_the_key_while_deception_is_off(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable(settings, key="nope-not-hex")
+    settings.deception.enabled = False
+    monkeypatch.setenv("TOKIWA_STRICT_CONFIG", "1")
+    # _deception_startup returns before the key check when deception is off; the check itself agrees
+    from tokiwa.selfmon.checks import deception_key_error
+
+    assert deception_key_error(settings.deception) is None

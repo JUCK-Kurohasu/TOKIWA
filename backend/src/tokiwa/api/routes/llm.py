@@ -98,7 +98,7 @@ async def put_config(body: LLMConfigUpdate, user: AdminUser) -> LLMConfigOut:
         gateway, changes = await update_config(body)
     except UIOverrideLockedError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
-    except KeyUnreadableError as exc:  # no usable secret.key to encrypt the API key with (#228)
+    except KeyUnreadableError as exc:  # neither llm.key nor secret.key can encrypt the API key (#228)
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from None
     except ValueError as exc:  # the base URL's host name resolves to an internal / link-local address (#228)
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None

@@ -73,6 +73,9 @@ curl -s http://localhost:8788/api/v1/auth/status
 **出现告警 “LLM budget at …”（`system.llm_budget`）或 “Triage backlog …”（`system.triage_backlog`）**
 最近 24 小时的费用已超过 `llm.daily_budget_usd` 的 50 / 80 / 100 %（达到 100 % 时 LLM 调用会被拒绝，分诊（研判）改为基于规则的判断；检测不会停止），或者等待判定的告警正在积压。请查看 LLM 页面的费用、`triage.min_severity_for_llm` 以及告警是否激增。`system.llm_audit_gap` 表示调用的审计行没能写入 DB（预算数字比实际偏低），请查看 `/api/v1/health/ready` 和 DB 的剩余空间。这些告警不受通知渠道最低严重级别的限制，都会被通知（`notify.system_alerts_ignore_min_severity`，默认 true）。阈值等见 `selfmon.*`（[配置参考](Configuration-zh)）。
 
+**出现告警 “Deception is off: …”（`system.deception_config`）**
+服务器的 `deception.gate_derive_key`（或 `deception.gate_derive_old_keys`）已设置但无法使用（不是十六进制、短于 16 字节）。在修复之前，Gate 不会收到诱饵和 AI 金丝雀。请换成用 `tokiwa gate derive-key` 生成的密钥，或取消该设置（[欺骗防御](Deception-zh)）。修复后，下一次检查（每 60 秒）会重新启用该告警。设置 `TOKIWA_STRICT_CONFIG=1` 时，处于这种状态的服务器不会启动。
+
 **Prometheus 访问 `/api/v1/metrics` 返回 401 / 403**
 需要管理员创建的 **`metrics` 范围（scope）的令牌**（`tokiwa token create prometheus --scope metrics`，或 UI 的 **设置 → API 令牌**）。登录用的 JWT 以及 `ingest` / `read` 范围的令牌都无法读取（401 / 403）。`metrics_path` 为 `/api/v1/metrics`，令牌通过 `Authorization: Bearer` 传递。
 

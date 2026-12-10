@@ -73,6 +73,9 @@ Un token `ingest` / `gate` que se había usado antes lleva más de `selfmon.sile
 **Alerta «LLM budget at …» (`system.llm_budget`) o «Triage backlog …» (`system.triage_backlog`)**
 El costo de las últimas 24 horas ha superado el 50 / 80 / 100 % de `llm.daily_budget_usd` (al 100 % se rechazan las llamadas al LLM y el triaje pasa a decisiones basadas en reglas; la detección no se detiene), o se acumulan alertas pendientes de evaluar. Compruebe el costo en la pantalla de LLM, `triage.min_severity_for_llm` y cualquier aumento brusco de alertas. `system.llm_audit_gap` indica que las filas de auditoría de las llamadas no se pudieron escribir en la BD (así que la cifra del presupuesto es menor que la real); revise `/api/v1/health/ready` y el espacio libre de la BD. Estas alertas se notifican sea cual sea la severidad mínima del canal de notificación (`notify.system_alerts_ignore_min_severity`, por defecto true). Los umbrales y demás están en `selfmon.*` ([Referencia de configuración](Configuration-es)).
 
+**Alerta «Deception is off: …» (`system.deception_config`)**
+El `deception.gate_derive_key` (o `deception.gate_derive_old_keys`) del servidor está definido pero no se puede usar (no es hexadecimal, tiene menos de 16 bytes). Hasta que se corrija, el Gate no recibe señuelos ni el canario de IA. Sustitúyalo por una clave creada con `tokiwa gate derive-key` o quite el ajuste ([Engaño](Deception-es)). Cuando funcione, la alerta se rearma en la siguiente comprobación (cada 60 segundos). Con `TOKIWA_STRICT_CONFIG=1` el servidor no arranca en este estado.
+
 **Prometheus recibe 401 / 403 en `/api/v1/metrics`**
 Hace falta un **token con el scope `metrics`** creado por un administrador (`tokiwa token create prometheus --scope metrics`, o **Ajustes → Tokens de API** en la UI). Un JWT de inicio de sesión o un token con scope `ingest` / `read` no puede leerlo (401 / 403). `metrics_path` es `/api/v1/metrics`, y el token se pasa como `Authorization: Bearer`.
 

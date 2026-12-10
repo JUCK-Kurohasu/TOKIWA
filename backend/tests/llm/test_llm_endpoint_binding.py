@@ -25,7 +25,6 @@ UI_KEY = "sk-ant-api03-UIKEY-entered-for-this-host-0000"
     [
         "https://api.anthropic.com",
         "https://llm.internal.example:8443/v1",
-        "https://10.0.0.5/v1",  # private address over https: allowed (LAN inference server)
         "http://localhost:11434/v1",
         "http://127.0.0.1:8000",
         "http://[::1]:8000/v1",
@@ -33,6 +32,27 @@ UI_KEY = "sk-ant-api03-UIKEY-entered-for-this-host-0000"
 )
 def test_allowed_runtime_endpoints(url: str) -> None:
     assert validate_runtime_base_url(url + "/") == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://10.0.0.5/v1",
+        "https://172.20.1.2/v1",
+        "https://192.168.1.10:8443/v1",
+        "https://100.101.102.103/v1",  # CGNAT / Tailscale-style VPN
+        "https://[fd12:3456::1]/v1",
+        "https://[::ffff:10.0.0.5]/v1",
+    ],
+)
+def test_private_runtime_endpoints_need_the_setting(url: str, settings: Settings) -> None:
+    """Decision 2026-12-09 (open question 4 -> C): refused by default, allowed by llm.runtime_allow_private_endpoints."""
+    with pytest.raises(ValueError, match="runtime_allow_private_endpoints"):
+        validate_runtime_base_url(url)
+    settings.llm.runtime_allow_private_endpoints = True
+    assert validate_runtime_base_url(url) == url
+    with pytest.raises(ValueError):
+        validate_runtime_base_url(url, allow_private=False)
 
 
 @pytest.mark.parametrize(

@@ -33,13 +33,13 @@ export ANTHROPIC_API_KEY=sk-ant-...          # Or TOKIWA_LLM__ANTHROPIC_API_KEY
 ```
 
 You can also enter it under **LLM → Settings** in the Web UI (write-only; it is never shown on screen again). A key entered in the UI is
-**stored encrypted in the DB** (AES-GCM with a key derived from `secret.key`. Someone who gets only the DB cannot read it, but someone who has both the DB and `secret.key` can.
-A `tokiwa backup` contains both, so keep backups encrypted). A key that an older version stored in plain text is re-encrypted automatically at startup.
+**stored encrypted in the DB** (AES-GCM with the key in its own key file, `data_dir/llm.key`. Someone who gets only the DB cannot read it, but someone who has both the DB and `llm.key` can.
+A `tokiwa backup` contains both, so keep backups encrypted). A key that an older version stored in plain text, or encrypted with the login key (`secret.key`, the 2026-12-08 version), is re-encrypted with the `llm.key` key automatically at startup.
 Use the environment variable if you can.
 
-**When `secret.key` changes** (it was deleted and regenerated, you rotated the login key, or you restored without `secret.key`), the stored keys cannot be decrypted.
+**When `llm.key` changes** (it was deleted and regenerated, or you restored without `llm.key`), the stored keys cannot be decrypted. Rotating the login key (`secret.key`) does not affect them.
 Even then it does not switch to mock: LLM → Settings shows "the stored API key cannot be read", and LLM calls to that provider fail
-(with a WARNING in the log too). **Enter the key again and save**, or put the original `secret.key` back. Keys passed by environment variable are not affected.
+(with a WARNING in the log too). **Enter the key again and save**, or put the original `llm.key` back. Keys passed by environment variable are not affected.
 
 **Settings changes are notified**: when LLM settings are changed or reset from the UI (API), a notification channel gets "LLM settings changed" (the actor and the names of the changed items; no keys or values)
 at severity high. If you do not recognize it, revoke that account's sessions and reissue the API keys.
@@ -49,8 +49,14 @@ The key is never written to logs, the audit log, LLM input, or notifications.
 required; `http://` is allowed only for `localhost` / `127.0.0.1` / `::1`. Link-local addresses (`169.254.0.0/16`, `fe80::/10`) and
 cloud metadata endpoints (`169.254.169.254`, `metadata.google.internal`, … including decimal and hex spellings) are refused.
 Host names are resolved when saved and again just before connecting, and names that resolve to link-local, metadata or loopback addresses (when the name is something other than `localhost`) are also refused
-(addresses on an internal LAN are allowed). A name that cannot be resolved cannot be saved. **Because the check and the actual connection resolve the name separately, DNS rebinding is not fully prevented**
+(addresses on an internal LAN need the setting below). A name that cannot be resolved cannot be saved. **Because the check and the actual connection resolve the name separately, DNS rebinding is not fully prevented**
 (pinning the destination is not implemented; details in `docs/security/llm-safety.md`).
+**Internal LAN addresses are refused by default**: RFC 1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), CGNAT (`100.64.0.0/10`),
+ULA (`fc00::/7`) and site-local (`fec0::/10`) addresses, whether written as numbers or returned by name resolution, give 422 when saved from
+the UI or API, and a URL saved earlier gives an error with the reason on every call (nothing is sent). This stops someone who takes over the
+admin UI from sending the prompts (that is, your logs) and the key to a listener on the LAN. To set an internal inference server from the UI,
+set `TOKIWA_LLM__RUNTIME_ALLOW_PRIVATE_ENDPOINTS=true` (`llm.runtime_allow_private_endpoints`, default false; it cannot be changed from the UI),
+or put the URL in an environment variable or `tokiwa.yaml`.
 **An API key is bound to the endpoint it was entered for**: changing the URL in the UI invalidates the stored key, and no key
 (not even the one from the environment) is sent until you enter the key for the new endpoint. You can enter the URL and the key
 in the same save. To use plain HTTP to a host other than localhost (e.g. `http://ollama:11434/v1`), set it through an environment

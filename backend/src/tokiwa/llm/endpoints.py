@@ -17,8 +17,17 @@ Names (audit #228): a hostname is also resolved - when the URL is saved (:func:`
 ``tokiwa.llm.settings.update_config``) and again before the gateway uses a runtime-set endpoint (a cached check in
 ``LLMGateway``) - and refused if any returned address is link-local / metadata / unspecified / multicast / broadcast (the
 numeric rules above, same :func:`_forbidden_ip`) or, for a name that is not itself a loopback spelling, loopback.
-Private RFC 1918 / ULA addresses are *allowed* for names exactly as they are for numeric URLs (a LAN inference server
-behind ``https://llm.corp.example``); tighten :func:`forbidden_resolved_reason` if you want them refused too.
+
+Private addresses (decision 2026-12-09, open question 4 -> C): RFC 1918, CGNAT 100.64.0.0/10 (also Tailscale-style
+VPNs), IPv6 ULA fc00::/7 and site-local fec0::/10 are **refused** for runtime-set URLs unless
+``llm.runtime_allow_private_endpoints`` is true (env / YAML only), as numbers and as names alike. The UI is the
+easier path for a hijacked admin session than env / YAML, and the API key is already discarded when the URL changes,
+so what is left to protect is the inside of the network: ``/api/v1/llm/test`` turns any reachable host into an
+error message. A LAN inference server is usually plain http anyway (so it already had to come from env / YAML);
+the setting is the way out for one behind TLS. Where it is enforced: saving (:func:`validate_runtime_base_url`,
+:func:`check_resolved`) and before every call (``LLMGateway.ensure_endpoint_safe``). A URL saved before the change is
+*kept* in the row (not silently dropped at load): its calls fail with a message that names the setting, so the
+cause is visible on the LLM page and switching the setting on brings it back.
 
 TODO(verify): DNS rebinding is not closed. The check resolves, the HTTP client resolves again at connect time, and a
 name with a short TTL can answer differently the second time. Closing it means connecting to the checked address
@@ -48,6 +57,20 @@ METADATA_IPS: frozenset[ipaddress.IPv4Address | ipaddress.IPv6Address] = frozens
 )
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
+
+PRIVATE_NETWORKS: tuple[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, str], ...] = (
+    (ipaddress.ip_network("10.0.0.0/8"), "private (RFC 1918) address"),
+    (ipaddress.ip_network("172.16.0.0/12"), "private (RFC 1918) address"),
+    (ipaddress.ip_network("192.168.0.0/16"), "private (RFC 1918) address"),
+    (ipaddress.ip_network("100.64.0.0/10"), "shared (CGNAT, RFC 6598) address"),
+    (ipaddress.ip_network("fc00::/7"), "unique local (ULA) address"),
+    (ipaddress.ip_network("fec0::/10"), "site-local address"),
+)
+PRIVATE_HINT = (
+    "endpoints set from the UI may not point into the private network (llm.runtime_allow_private_endpoints=false); "
+    "set this endpoint in the environment / tokiwa.yaml, or allow it there with "
+    "llm.runtime_allow_private_endpoints=true"
+)
 
 
 def _parse_ip(host: str) -> IPAddress | None:
@@ -83,6 +106,26 @@ def _forbidden_ip(ip: IPAddress) -> str | None:
     return None
 
 
+def private_reason(ip: IPAddress) -> str | None:
+    """Which private range ``ip`` is in (None = not private). Loopback is not "private" here (see above)."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return private_reason(ip.ipv4_mapped)
+    for net, label in PRIVATE_NETWORKS:
+        if ip.version == net.version and ip in net:
+            return label
+    return None
+
+
+def allow_private_default() -> bool:
+    from tokiwa.config import get_settings
+
+    return bool(get_settings().llm.runtime_allow_private_endpoints)
+
+
+def _allow(allow_private: bool | None) -> bool:
+    return allow_private_default() if allow_private is None else allow_private
+
+
 def is_loopback_host(host: str) -> bool:
     if host in LOOPBACK_NAMES:
         return True
@@ -92,8 +135,13 @@ def is_loopback_host(host: str) -> bool:
     return ip is not None and ip.is_loopback
 
 
-def validate_runtime_base_url(url: str) -> str:
-    """Return the normalized URL (no trailing slash) or raise ``ValueError`` with the reason."""
+def validate_runtime_base_url(url: str, *, allow_private: bool | None = None) -> str:
+    """Return the normalized URL (no trailing slash) or raise ``ValueError`` with the reason.
+
+    ``allow_private``: None (default) follows ``llm.runtime_allow_private_endpoints``; False refuses a numeric host
+    in a private range. Reading a row saved earlier passes True: such a URL is kept and refused at call time instead,
+    with a visible reason.
+    """
     value = url.strip()
     parts = urlsplit(value)
     scheme = parts.scheme.lower()
@@ -113,6 +161,9 @@ def validate_runtime_base_url(url: str) -> str:
         reason = _forbidden_ip(ip)
         if reason:
             raise ValueError(f"{reason} is not allowed as an LLM endpoint")
+        private = None if _allow(allow_private) else private_reason(ip)
+        if private:
+            raise ValueError(f"{private}: {PRIVATE_HINT}")
     if scheme == "http" and not is_loopback_host(host):
         raise ValueError(
             "plain http:// is only allowed for localhost; use https://, or set this endpoint in the environment / "
@@ -140,7 +191,9 @@ def _resolve(host: str) -> list[IPAddress]:
     return out
 
 
-def forbidden_resolved_reason(host: str, ips: list[IPAddress]) -> str | None:
+def forbidden_resolved_reason(
+    host: str, ips: list[IPAddress], *, allow_private: bool | None = None
+) -> str | None:
     """Why a name that resolved to ``ips`` must not be used as an LLM endpoint (None = fine)."""
     loopback_name = is_loopback_host(host)
     for ip in ips:
@@ -150,18 +203,30 @@ def forbidden_resolved_reason(host: str, ips: list[IPAddress]) -> str | None:
         mapped = ip.ipv4_mapped if isinstance(ip, ipaddress.IPv6Address) else None
         if (mapped or ip).is_loopback and not loopback_name:
             return "loopback address"
+        private = None if _allow(allow_private) else private_reason(ip)
+        if private:
+            return private
     return None
 
 
-def check_resolved_blocking(url: str, *, require_resolvable: bool = True) -> None:
+def check_resolved_blocking(
+    url: str, *, require_resolvable: bool = True, allow_private: bool | None = None
+) -> None:
     """Resolve the URL's host name and raise :class:`EndpointResolutionError` for a forbidden answer.
 
-    Numeric hosts were fully judged by :func:`validate_runtime_base_url`, so they are skipped. ``require_resolvable``
-    False (the pre-call check) lets an unresolvable name through: the HTTP client fails by itself, and a DNS outage
-    must not be reported as a security refusal.
+    Numeric hosts are not resolved: :func:`validate_runtime_base_url` judged the forbidden ranges, and only the
+    private-range rule (``allow_private``; None follows the setting) is applied to them here (a row saved before that rule). Names are
+    resolved. ``require_resolvable`` False (the pre-call check) lets an unresolvable name through: the HTTP client
+    fails by itself, and a DNS outage must not be reported as a security refusal.
     """
     host = (urlsplit(url.strip()).hostname or "").rstrip(".").lower()
-    if not host or _parse_ip(host) is not None:
+    if not host:
+        return
+    numeric = _parse_ip(host)
+    if numeric is not None:
+        private = None if _allow(allow_private) else private_reason(numeric)
+        if private:
+            raise EndpointResolutionError(f"{private}: {PRIVATE_HINT}")
         return
     try:
         ips = _resolve(host)
@@ -171,13 +236,24 @@ def check_resolved_blocking(url: str, *, require_resolvable: bool = True) -> Non
                 f"the host name {host!r} does not resolve ({type(exc).__name__}); check the spelling and DNS"
             ) from None
         return
-    reason = forbidden_resolved_reason(host, ips)
+    reason = forbidden_resolved_reason(host, ips, allow_private=allow_private)
     if reason:
         # The address is not echoed: this text reaches the API response, and an internal address is what a probing
         # admin session wants to learn.
-        raise EndpointResolutionError(f"the host name {host!r} resolves to a {reason}, which is not allowed")
+        hint = f"; {PRIVATE_HINT}" if private_reason_label(reason) else ""
+        raise EndpointResolutionError(
+            f"the host name {host!r} resolves to a {reason}, which is not allowed{hint}"
+        )
 
 
-async def check_resolved(url: str, *, require_resolvable: bool = True) -> None:
+def private_reason_label(reason: str) -> bool:
+    return any(reason == label for _, label in PRIVATE_NETWORKS)
+
+
+async def check_resolved(
+    url: str, *, require_resolvable: bool = True, allow_private: bool | None = None
+) -> None:
     """:func:`check_resolved_blocking` off the event loop (``getaddrinfo`` blocks)."""
-    await asyncio.to_thread(check_resolved_blocking, url, require_resolvable=require_resolvable)
+    await asyncio.to_thread(
+        check_resolved_blocking, url, require_resolvable=require_resolvable, allow_private=allow_private
+    )

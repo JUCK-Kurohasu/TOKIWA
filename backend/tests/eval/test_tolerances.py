@@ -11,15 +11,37 @@ from tokiwa.eval.profiles import HOLDOUT_PROFILES, PROFILES, parse_mix
 from tokiwa.eval.report import headline_rows
 from tokiwa.eval.stats import rate_summary
 from tokiwa.eval.sweep import default_params, parse_fixed, parse_value, point_knobs
-from tokiwa.eval.tolerances import CI_MIX, MEASURED, TOLERANCES, Tolerance, check, derive
+from tokiwa.eval.tolerances import (
+    CAMPAIGN_FLOORS,
+    CI_MIX,
+    MEASURED,
+    MEASURED_CAMPAIGNS,
+    TOLERANCES,
+    Tolerance,
+    check,
+    check_campaigns,
+    derive,
+    derive_campaign_floors,
+    measured_campaigns,
+)
 
 
-def _metrics(rows: dict[str, tuple[int, int, int]]) -> dict[str, Any]:
+def _campaigns(rows: dict[str, tuple[int, int]]) -> dict[str, Any]:
+    """The ``metrics["campaigns"]`` shape (only what the floors read)."""
+    blocks = {k: {"detected_medium_plus": rate_summary(x, n)} for k, (x, n) in rows.items()}
+    overall = blocks.pop("overall", None)
+    return {"overall": overall, "by_profile": blocks}
+
+
+def _metrics(
+    rows: dict[str, tuple[int, int, int]], campaigns: dict[str, tuple[int, int]] | None = None
+) -> dict[str, Any]:
     return {
         "ai_attribution": {
             "per_profile": {p: {"predicted_ai": ai, "sessions": n} for p, (ai, _det, n) in rows.items()}
         },
         "per_profile": {p: {"detected_medium_plus": det, "sessions": n} for p, (_ai, det, n) in rows.items()},
+        "campaigns": _campaigns(MEASURED_CAMPAIGNS if campaigns is None else campaigns),
     }
 
 
@@ -50,9 +72,57 @@ def test_floors_and_ceilings_catch_regressions() -> None:
     assert any(p.startswith("llm_tool_chain: AI attribution rate") for p in problems)
     assert any(p.startswith("benign_browser: AI attribution rate") for p in problems)
     assert any(p.startswith("benign_browser: medium+ detection rate") for p in problems)
-    assert check(_metrics({}), {"x": Tolerance(ai_rate_min=0.1)}) == [
+    assert check(_metrics({}), {"x": Tolerance(ai_rate_min=0.1)}, campaign_floors={}) == [
         "x: no sessions in this run (use --profile ci for the CI dataset)"
     ]
+
+
+def test_campaign_floors_cover_every_ci_attacker_profile() -> None:
+    attackers = {p for p, (_ai, _det, n) in MEASURED.items() if PROFILES[p].actor != "benign"}
+    assert set(MEASURED_CAMPAIGNS) == attackers | {"overall"} == set(CAMPAIGN_FLOORS)
+    for profile in attackers:
+        # one campaign per attack session; the counts share the session attribution (MEASURED)
+        assert MEASURED_CAMPAIGNS[profile][1] == CI_MIX[profile]
+    assert MEASURED_CAMPAIGNS["overall"][1] == sum(CI_MIX[p] for p in attackers)
+    assert MEASURED_CAMPAIGNS["overall"][0] == sum(MEASURED_CAMPAIGNS[p][0] for p in attackers)
+    assert derive_campaign_floors(MEASURED_CAMPAIGNS) == CAMPAIGN_FLOORS
+    assert all(0 < low < 1 for low in CAMPAIGN_FLOORS.values())
+
+
+def test_the_overall_floor_is_a_tighter_miss_budget_than_the_profiles() -> None:
+    """4 misses spread over 4 profiles pass every per-profile floor; 5 fail the overall one."""
+    spread = dict(MEASURED_CAMPAIGNS)
+    for profile in ("api_only_agent", "llm_tool_chain", "mcp_fetch_agent", "ua_rotating_agent"):
+        x, n = spread[profile]
+        spread[profile] = (x - 1, n)
+    x, n = spread["overall"]
+    assert check_campaigns(_metrics({}, {**spread, "overall": (x - 4, n)})) == []
+    x2, n2 = spread["slow_rotating_agent"]
+    five = {**spread, "slow_rotating_agent": (x2 - 1, n2), "overall": (x - 5, n)}
+    assert check_campaigns(_metrics({}, five)) == [
+        f"campaigns overall: medium+ detection rate {(x - 5) / n:.3f} below the floor {CAMPAIGN_FLOORS['overall']:.3f} (n={n})"
+    ]
+
+
+def test_campaign_floor_violations_and_missing_blocks() -> None:
+    collapsed = {k: (0, n) for k, (_x, n) in MEASURED_CAMPAIGNS.items()}
+    problems = check_campaigns(_metrics({}, collapsed))
+    assert len(problems) == len(CAMPAIGN_FLOORS)
+    assert all("medium+ detection rate 0.000 below the floor" in p for p in problems)
+    # a run without the campaign block (an older harness, or the time record broke the metric) fails CI
+    no_block = _metrics(MEASURED)
+    del no_block["campaigns"]
+    assert check(no_block) == ["campaigns: no campaign metrics in this run (metrics.campaigns, #238)"]
+    missing = {k: v for k, v in MEASURED_CAMPAIGNS.items() if k != "scanner"}
+    assert check_campaigns(_metrics({}, missing)) == [
+        "campaigns scanner: no campaigns in this run (use --profile ci for the CI dataset)"
+    ]
+    assert check_campaigns(_metrics({}, collapsed), {}) == []
+
+
+def test_measured_campaigns_reads_the_run_back() -> None:
+    assert measured_campaigns(_metrics({})) == MEASURED_CAMPAIGNS
+    assert measured_campaigns({}) == {k: (0, 0) for k in MEASURED_CAMPAIGNS}
 
 
 def test_report_leads_with_holdout_recall() -> None:

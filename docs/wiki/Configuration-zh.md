@@ -85,7 +85,7 @@ deception:
 | `server.cors_origins` | `["http://localhost:5173"]` | 仅在从其他源提供 UI 时需要。不使用 Cookie，因此 credentials 模式关闭（JWT 放在 Authorization 头中。#232） |
 | `server.static_dir` | 无 | 已构建的 UI（`frontend/dist`）。指定后在 `/` 下提供 |
 | `server.data_dir` | `./data` | 数据的保存位置（签名密钥等） |
-| `server.secret_key` | 自动生成 | 登录（JWT）的签名密钥（至少 32 个字符）。未设置或为空时生成并保存到 `data_dir/secret.key`（权限 0600）。它也用于加密在界面中填入的 LLM API 密钥，因此更改或删除后需要重新填入这些密钥（LLM 页面会显示提示） |
+| `server.secret_key` | 自动生成 | 登录（JWT）的签名密钥（至少 32 个字符）。未设置或为空时生成并保存到 `data_dir/secret.key`（权限 0600）。它不用于加密在界面中填入的 LLM API 密钥（自 2026-12-09 起使用专用的 `data_dir/llm.key`），因此轮换它不需要重新填入这些密钥 |
 | `server.token_ttl_minutes` | 720 | 登录的有效时间 |
 | `auth.setup_code_required` | `true` | 初始设置（创建第一个管理员）时要求输入启动日志和 `data_dir/setup-code` 中的一次性设置码 |
 | `server.max_body_bytes` | 1048576（1 MiB） | 请求体上限，超过返回 413。适用于除摄取（ingest）以外的所有 API |

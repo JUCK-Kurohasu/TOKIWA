@@ -56,7 +56,7 @@ app = typer.Typer(
 MANIFEST_NAME = "manifest.json"
 MANIFEST_FORMAT = 1
 DB_NAME = "tokiwa.db"
-KEY_NAMES = ("secret.key", "deception.key", "gate-policy-signing.key")
+KEY_NAMES = ("secret.key", "deception.key", "gate-policy-signing.key", "llm.key")
 # Only these names are ever read from / written to by restore, whatever a (possibly edited) manifest says.
 _ALLOWED = frozenset({DB_NAME, *KEY_NAMES})
 EXIT_ERROR = 1
@@ -64,8 +64,9 @@ EXIT_REFUSED = 2
 
 SECRETS_WARNING = (
     "!! THIS BACKUP CONTAINS SECRETS IN PLAINTEXT: the JWT signing key (secret.key), the deception key ring "
-    "(deception.key), the Gate policy signing key when present, and a database with password hashes and API-token "
-    "hashes. Anyone who can read these files can forge logins and recognise your decoys. TOKIWA does not encrypt "
+    "(deception.key), the Gate policy signing key when present, the key of the LLM API keys stored from the UI "
+    "(llm.key) when present, and a database with password hashes, API-token hashes and those encrypted LLM API "
+    "keys. Anyone who can read these files can forge logins, recognise your decoys and use your LLM account. TOKIWA does not encrypt "
     "backups: encrypt the directory (age / gpg / an encrypted volume) before it leaves this host and keep it "
     "readable by administrators only."
 )
@@ -285,6 +286,10 @@ def _missing_key_note(name: str) -> str:
         ),
         "gate-policy-signing.key": (
             "gate-policy-signing.key not found (normal until the first Gate policy distribution)"
+        ),
+        "llm.key": (
+            "llm.key not found (normal until an LLM API key is saved from the UI); without it such keys have to be "
+            "entered again after a restore"
         ),
     }
     return notes[name]

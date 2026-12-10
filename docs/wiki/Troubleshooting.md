@@ -85,6 +85,11 @@ Docker で `tokiwa.yaml` をマウントしているのに `config: ...: is a di
 `system.llm_audit_gap` は呼び出しの監査行が DB に書けていない（予算の数字が実際より低い）ことを表すので、`/api/v1/health/ready` と DB の空きを見ます。
 これらのアラートは通知チャネルの最小重大度に関係なく通知されます（`notify.system_alerts_ignore_min_severity`、既定 true）。しきい値などは `selfmon.*`（[設定リファレンス](Configuration)）。
 
+**アラート「Deception is off: …」（`system.deception_config`）が出た**
+サーバーの `deception.gate_derive_key`（または `deception.gate_derive_old_keys`）が設定されているのに使えません（16 進でない・16 バイト未満）。
+そのあいだ Gate にはデコイも AI カナリアも配られません。`tokiwa gate derive-key` で作った鍵に直すか、設定を外してください（[デセプション](Deception)）。
+直ると次の確認（60 秒ごと）で再武装します。`TOKIWA_STRICT_CONFIG=1` ではこの状態のサーバーは起動しません。
+
 **Prometheus から `/api/v1/metrics` が 401 / 403 になる**
 管理者が作った **`metrics` スコープのトークン**が必要です（`tokiwa token create prometheus --scope metrics`、または UI の **設定 → API トークン**）。
 ログイン用の JWT・`ingest` / `read` スコープのトークンでは読めません（401 / 403）。`metrics_path` は `/api/v1/metrics`、トークンは `Authorization: Bearer` で渡します。

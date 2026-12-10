@@ -92,7 +92,7 @@ export interface LLMConfig {
   unpriced_models?: string[];
   /** Providers whose endpoint was changed from the UI without a key entered for it: the key must be entered again. */
   api_key_rebind_required?: string[];
-  /** Providers whose stored API key cannot be decrypted with the current secret.key (#228): enter the key again. */
+  /** Providers whose stored API key cannot be decrypted with the current llm.key (#228): enter the key again. */
   api_key_unreadable?: string[];
 }
 

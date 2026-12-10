@@ -140,6 +140,13 @@ for an intended comparison). The total alert count and the count per detector ar
 
 The CI job `eval` replays the CI evaluation dataset (`--profile ci`, seed 7) with the mock LLM and compares it with per-profile tolerances (`tokiwa eval check-tolerances`). The tolerances are **measured values, not targets** (the lower end of the 95% interval of the 2026-12-03 measurement; the upper end for benign profiles), and the detectors were not tuned to these profiles. Below a floor is a regression; far above it, re-measure and raise the floor.
 
+**Campaign floors (added 2026-12-09)**: counting each attack session as one campaign, the share that reached a medium+ alert also has
+floors, overall and per attacker profile (`metrics.campaigns`; measured 2026-12-09: overall 203/203 → floor 0.98, each profile with the
+same counts as the table below). They use the same attribution as the session counts, so per profile they currently overlap the table.
+Two things are new: the overall floor is a miss budget of 4 out of 203, tighter than the per-profile floors together (27), and only
+campaigns whose alert dataset time was recorded count, so CI fails if the time-to-detect measurement breaks. There is no ceiling on
+time-to-detect (median / p90) and no precision floor, because their run-to-run stability has not been checked.
+
 Measurement of 2026-12-03 (**a single run with seed 7**. n=30 sessions per profile, mock LLM; not verified with a real LLM or real tools.
 The spread across seeds is measured under "Spread across seeds" below):
 

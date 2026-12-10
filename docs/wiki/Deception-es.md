@@ -124,6 +124,8 @@ Desactive `html_injection` si la aplicación tiene algún mecanismo que devuelva
   y después ponga la clave en el servidor. Si la clave difiere entre el servidor y un Gate, una trampa que se toque no se detectará, así que el Gate compara las huellas y,
   si no coinciden o falta la clave, no sirve señuelos ni inyecta HTML, y lo notifica con un evento `gate.health` (una alerta medium) y en `/__tokiwa/health`.
   Si conserva la clave antigua en `deception.gate_derive_old_keys` del servidor, se siguen detectando los valores entregados antes de una rotación.
+  Si la clave definida en el servidor no se puede usar (no es hexadecimal, es demasiado corta), el servidor no sirve señuelos y genera una alerta
+  de autosupervisión, `system.deception_config` (media); `/api/v1/health` muestra `degraded`. Con `TOKIWA_STRICT_CONFIG=1` no arrancan ni el servidor ni el Gate.
   Las rutas y la redacción de los señuelos se pueden leer incluso con la derivación, así que el manejo del ámbito `gate` no cambia.
 - Las credenciales falsas y los valores de canario de los señuelos se derivan de `data_dir/deception.key` (un anillo de claves). Cambiar la clave de firma de inicio de sesión `secret.key` no los modifica. Incluya el archivo en las copias de seguridad; para rotar, añada una clave nueva como primera línea y conserve las antiguas (los valores antiguos se siguen detectando; véase la sección de copias de seguridad de [Instalación](Installation-es)).
 - Las trampas se colocan **solo en activos de la propia organización**. No se contraataca al origen del ataque ni se devuelven cargas útiles de tipo malware.

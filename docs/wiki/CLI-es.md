@@ -254,4 +254,4 @@ tokiwa eval ablate --dataset FILE.jsonl [--variant NAME ...] [--list] [--jobs N]
 | `import-artex --split-gap-minutes` | Por host, inicia una nueva sesión (con su propia IP de origen) donde el registro se interrumpe N minutos o más. Por defecto no se divide |
 | `--drain-timeout` | Segundos de espera para el triaje en cola tras la reproducción (por defecto 600 mock / 900 live) |
 | `sweep` | Sensibilidad de la atribución a IA a un comportamiento de `ai_agent` cada vez (`parallelism`, `think_median`, `browser_ua`, `spec_rate`, `nl_rate`, `nl_vocab`, `canary_rate`, `mutate`, `discovery`, `idor`; `--set` añade parámetros fijos a cada punto). Ver [Laboratorio y evaluación](Lab-and-Evaluation-es) |
-| `check-tolerances` | Compara una ejecución del conjunto de la CI (`--profile ci`) con las tolerancias por perfil (código 1 si se incumple alguna) |
+| `check-tolerances` | Compara una ejecución del conjunto de la CI (`--profile ci`) con las tolerancias por perfil y los mínimos de detección medium+ por campaña (código 1 si se incumple alguna) |
