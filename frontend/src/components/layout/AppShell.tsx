@@ -7,7 +7,7 @@ import { BrandMark } from "@/components/common/BrandMark";
 import { useLabel, useLang, useLocal, useT } from "@/lib/i18n";
 import { zoneName } from "@/lib/timezone";
 import { cn } from "@/lib/utils";
-import { appRoutes, SECTION_ORDER } from "@/routes";
+import { type AppRoute, appRoutes, SECTION_ORDER } from "@/routes";
 import { authStore, useAuth } from "@/stores/auth";
 import { LlmModeBanner } from "./LlmModeBanner";
 
@@ -30,8 +30,35 @@ function useTheme(): [boolean, () => void] {
   return [dark, () => setDark((d) => !d)];
 }
 
-function Sidebar() {
+/** One sidebar link. A route with `navAccess` asks the server first (see AppRoute.navAccess). */
+export function NavEntry({ route: r }: { route: AppRoute }) {
   const label = useLabel();
+  const access = useQuery({
+    queryKey: ["nav-access", r.navAccess],
+    queryFn: () => api.get<{ allowed: boolean }>(r.navAccess ?? ""),
+    enabled: Boolean(r.navAccess),
+    staleTime: 60_000,
+  });
+  if (r.navAccess && (access.isPending || access.data?.allowed === false)) return null;
+  const Icon = r.nav?.icon;
+  return (
+    <NavLink
+      to={r.path}
+      end={r.path === "/"}
+      className={({ isActive }) =>
+        cn(
+          "flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors",
+          isActive ? "bg-accent-soft text-accent" : "text-muted hover:bg-surface-2 hover:text-fg",
+        )
+      }
+    >
+      {Icon && <Icon className="h-4 w-4" />}
+      {r.nav && label(r.nav.label)}
+    </NavLink>
+  );
+}
+
+function Sidebar() {
   const t = useT();
   const { user } = useAuth();
   const navRoutes = appRoutes.filter(
@@ -52,27 +79,9 @@ function Sidebar() {
               <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
                 {t(`nav.section.${section}`)}
               </div>
-              {items.map((r) => {
-                const Icon = r.nav?.icon;
-                return (
-                  <NavLink
-                    key={r.path}
-                    to={r.path}
-                    end={r.path === "/"}
-                    className={({ isActive }) =>
-                      cn(
-                        "flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors",
-                        isActive
-                          ? "bg-accent-soft text-accent"
-                          : "text-muted hover:bg-surface-2 hover:text-fg",
-                      )
-                    }
-                  >
-                    {Icon && <Icon className="h-4 w-4" />}
-                    {r.nav && label(r.nav.label)}
-                  </NavLink>
-                );
-              })}
+              {items.map((r) => (
+                <NavEntry key={r.path} route={r} />
+              ))}
             </div>
           );
         })}

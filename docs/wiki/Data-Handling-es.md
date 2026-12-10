@@ -194,7 +194,7 @@ lo deciden los permisos de la API indicados abajo (lo que la UI no muestra tambi
   de query del Referrer, `raw`, las líneas de log de sensores distintos de Gate, las líneas de comando y los prompts de aplicaciones LLM se
   sustituyen por `[redacted: analyst role required]`. Las rutas siguen visibles (cuidado si la aplicación pone datos personales en las rutas).
 - ² En un chat rechazado, el campo `error` de la lista contiene los primeros 500 caracteres de la salida del modelo.
-- ³ Por defecto `copilot.min_role: analyst`; con `viewer` también pueden usarlo los viewers. Cada usuario puede enviar hasta `copilot.messages_per_minute` mensajes por minuto (6 por defecto).
+- ³ Por defecto `copilot.min_role: analyst`; con `viewer` también pueden usarlo los viewers. Cada usuario puede enviar hasta `copilot.messages_per_minute` mensajes por minuto (6 por defecto); `copilot.messages_per_day` añade un límite diario (0 por defecto = sin límite). Los usuarios que no pueden usarlo no ven Copilot en la barra lateral.
 - El flujo en directo (`GET /api/v1/stream`) envía a todos los usuarios con sesión iniciada el contenido de alertas (incluido `details`),
   incidentes y acciones de respuesta, y las activaciones de engaño (IP de origen). De los eventos solo se envía el número; no se envían entradas ni respuestas del LLM.
 - **Registro de lecturas**: las listas y detalles de eventos, sesiones de IA, alertas e incidentes, las listas de activaciones de engaño, los detalles de llamadas al LLM y las ejecuciones de herramientas

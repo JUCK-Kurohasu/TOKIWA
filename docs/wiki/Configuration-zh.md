@@ -304,6 +304,7 @@ TOKIWA 自身的异常（传感器沉默、LLM 预算、分诊（研判）积压
 | `copilot.max_tool_iterations` | 8 | 单次提问中使用工具的最大次数 |
 | `copilot.min_role` | `analyst` | 创建会话和发送消息所需的最低角色（`viewer` / `analyst` / `admin`）。一次提问最多调用 8 次 deep 层级，且日预算全局共用，因此默认不允许 viewer |
 | `copilot.messages_per_minute` | 6 | 每个用户每分钟可发送的消息上限（0 表示不限）。超出时返回 429 |
+| `copilot.messages_per_day` | 0 | 每个用户每天（从 UTC 0 点起）可发送的消息上限（0 表示不限）。按已保存的消息计数，因此在多个 worker 和重启之间共享。超出时返回 429 |
 | `copilot.link_allowed_domains` | `.nvd.nist.gov` `.cve.org` `.cve.mitre.org` `.attack.mitre.org` `.cwe.mitre.org` `.capec.mitre.org` `.cisa.gov` `.jvn.jp` `.osv.dev` `.first.org` | 回答中的 https 链接可以点击的域名。`example.com` 只表示该主机，`.example.com` 表示该域名及其所有子域名（格式与 `notify.allowed_hosts` 相同）。管理员可在 Copilot 界面于运行时覆盖（以覆盖值为准；“恢复默认”会回到此值） |
 | `copilot.block_tool_result_urls` | true | 同一会话的工具结果（遥测）中出现过的 URL，即使在允许的域名上，指向它的链接也不可点击 |
 
