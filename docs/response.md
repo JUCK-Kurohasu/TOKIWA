@@ -22,8 +22,8 @@ proposed ──approve──▶ approved ──executor 成功──▶ active �
 | 期限切れ | `@periodic("response.expiry", 30s)` | `expire_due_actions()`（`active` のみ。何も実行しない） |
 
 - すべての遷移を `record_audit` に記録（`response.propose / propose_duplicate / propose_rejected / propose_suppressed /
-  auto_approve_suppressed / approve / execute / execute_failed / reject / revert / revert_failed / expire / suppress /
-  suppression_lift`）。
+  auto_approve_suppressed / propose_dropped_unsupported_target / approve / execute / execute_failed / reject / revert /
+  revert_failed / expire / suppress / suppression_lift`）。
 - バス: 新規提案で `action.proposed`、以降の変化（重複マージ含む）は `action.updated`。
 - 重複: 同一 `(action_type, 正規化 target)` が `proposed / approved / active` なら新規作成せず既存を返す。`proposed` なら理由を追記
   （incident_id / alert_id が空なら補完）。**`approved` / `active` の行の `reason` は書き換えない**（監査 #130）: 後続の提案は
@@ -68,6 +68,19 @@ proposed ──approve──▶ approved ──executor 成功──▶ active �
   （`response.auto_approve_withheld`、`reason: low_trust_evidence`）。証拠の無いアラート・消えた証拠は低信頼とみなさない。
   トークンを接続元で縛る `allowed_cidrs` と、トークンごとの振る舞いの監視（`sensor.token_anomaly`、
   `tokiwa/respond/token_monitor.py`）も #40 の一部。
+- Issue #194 (2): 送信元 IP が複数あるインシデント（アラートの `source_ip` が 2 種類以上）で、**LLM が提案したネットワーク対処**
+  （block_ip / rate_limit / tarpit / deceive / nftables_block）は、対象がそのインシデント自身の証拠で裏付けられるときだけ作る。
+  裏付け = 対象の IP と等しい、または対象の CIDR（キャンペーンの /24・/64）に **含まれる** `source_ip` を持つアラートがあり、その
+  アラートの証拠イベント（`evidence_event_ids`）に、実際にその IP を送信元とするイベントがあること。裏付けが無ければ提案を
+  保存せず（`UnsupportedLlmTarget`）、警告ログと監査 `response.propose_dropped_unsupported_target`（details: `incident_id`・
+  インシデントの送信元 IP）を残す。検知器が付けた CVE キーで別 IP のアラートが合流しても、第三者の IP を「証拠付き」で遮断提案
+  させない狙い。単一送信元のインシデント、incident / alert の無い提案、アラートのみ（非ネットワーク）の対処、ルール / ポリシー /
+  人間の提案は対象外（従来どおり）。`alert_id` だけの提案はそのアラートの `incident_id` で判定する。読むのはアラート 500 件・
+  アラートあたり証拠 200 件まで（超えると裏付けを見落として落とす側に倒れる）。
+- Issue #194 (3): `proposed_by=llm` の提案は、`response.auto_approve_llm_proposals = true` にしない限り自動承認しない
+  （`response.auto_approve_withheld`、`reason: llm_proposal`）。理由の優先順は `shared_address` → `range_target` →
+  `low_trust_evidence` → `weak_deception_evidence` → `high_impact` → `llm_proposal`（末尾）。**挙動変更**: 以前は自動承認が有効な型なら
+  LLM 提案も自動承認できた。
 - 一覧 `GET /response/suppressions`、解除 `POST /response/suppressions/{id}/lift`（analyst）。対処画面の「抑止」タブから解除できる。
 - 取り消しの executor が失敗して `active` に戻っても抑止は残る（抑止は提案を止めるだけで何も実行しない）。
 - 期限切れ（TTL）は人間の判断ではないので抑止を作らない。
@@ -115,7 +128,7 @@ nftables_block は延ばさない（nft の element が自前のカーネル側�
    (a) `POST /response/actions/{id}/approve`（`AnalystUser`）と
    (b) `create_proposal()` 内の `if auto_approve_allowed(...) and hold is None`（一致する抑止が無いとき）のみ。
 2. 自動承認は **2 キー**: `response.auto_approve_enabled = true` **かつ** 型が `response.auto_approve_actions` に含まれる。
-   既定は off / 空。承認者は `approved_by = "policy"`。
+   既定は off / 空。さらに LLM の提案は `response.auto_approve_llm_proposals = true`（既定 false）が無ければ自動承認しない。承認者は `approved_by = "policy"`。
 3. executor が受け取るのは `ExecutionRequest`（正規化 IP/CIDR・パス・識別子、許可キーの型付き params、TTL 秒、
    incident/alert ID、前回 apply の結果）だけ。**提案理由（LLM の自由文かもしれない）は渡らない**。
    シェル文字列は作らない（nft は固定 argv テンプレート + `create_subprocess_exec`）。
@@ -297,6 +310,7 @@ TODO(verify): 対象ディストリの nft バージョンで上記構文と、�
 | キー | 既定 | 意味 |
 |---|---|---|
 | auto_approve_enabled / auto_approve_actions | false / [] | 自動承認の 2 キー |
+| auto_approve_llm_proposals | false | true にすると LLM 提案（`proposed_by=llm`）も自動承認の対象になる（既定は人間の承認待ち。Issue #194） |
 | auto_approve_cooldown_minutes | 1440 | 人間が却下・取り消した型 + 対象は、この時間自動承認しない（0 で無効。§1.1） |
 | default_ttl_minutes / max_ttl_minutes | 60 / 10080 | TTL 既定と上限（超過は切り詰め、`result.validation_notes` に記録） |
 | ttl_escalation_enabled / ttl_escalation_steps_minutes / ttl_escalation_lookback_days | true / [60, 360, 1440] / 30 | 再犯の TTL 段階延長（§1.2。値は `TODO(verify)`: 実運用の再犯データで調整） |

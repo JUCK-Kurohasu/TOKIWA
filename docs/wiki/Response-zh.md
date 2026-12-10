@@ -108,6 +108,10 @@ response:
 
 当证据事件 **全部** 为低信任（`ingest.trust=low`：来自无 gate scope 令牌的 `gate.*` / `deception.*`）时，规则、LLM 和策略的提案完全不会创建（审计日志 `response.propose_dropped_low_trust`；普通摄取令牌也能写入任意源 IP 的事件，#40）。人员仍可手动提案，但这类提案不会被自动批准。
 
+LLM 提出的处置即使开启了自动批准，也会保持待批准状态，除非设置 `response.auto_approve_llm_proposals: true`（默认 false；审计日志 `response.auto_approve_withheld`，`reason: llm_proposal`）。LLM 读取的遥测数据可被攻击者影响，因此默认不经人工就不会执行。
+
+在存在多个来源 IP 的事件（incident）中，LLM 提议封禁、限速等处置时，若目标没有该事件自身证据的支持（即存在来源为该 IP、或位于所提议范围（如 /24、/64）内的告警，且其证据事件确实来自该地址），则不会创建该提议（审计日志 `response.propose_dropped_unsupported_target`）。单一来源的事件，以及规则或人工提出的提议不受影响。
+
 如果依据只有第三方能让浏览器触发的内容，即使启用了自动批准，处置也会保持待批准状态（审计日志 `response.auto_approve_withheld`）。这包括“诱发”（如第三方页面上的 `<img>`）或“被动”（只有可经由链接到达的值）的欺骗触发，以及证据请求全部看起来由浏览器诱发的告警（例如 `<img src="…/.env">` 引发的敏感文件探测）。
 
 > 要求提议者与批准者为不同人员的“双人批准”，在 v0.1 中尚未强制执行（计划在下一个开发阶段作为设置项添加）。由在界面上提议的同一用户批准的处置会显示“自我批准”，批准时的内容（理由、对象、TTL 等）会保留在审计日志和处置记录中。
