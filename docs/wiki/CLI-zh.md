@@ -138,6 +138,21 @@ tokiwa data export [--ip IP] [--session ID] [--before ...] [--out subject.jsonl]
 
 `tokiwa gate derive-key` 会显示用于 `deception.gate_derive_key` 的新随机密钥（64 位十六进制）。加上 `--fingerprint` 则显示该进程中已配置密钥的指纹（密钥 HMAC 的前 8 位；不会显示密钥本身），可用来在服务器和各个 Gate 之间比对（不一致时 Gate 不会下发诱饵。[欺骗防御](Deception-zh)）。
 
+## tokiwa gate spool status / purge
+
+用于查看和清除 Gate 的磁盘退避（服务器不可用期间事件的存放处；**明文**，保存的是脱敏之后的事件）。请用与 Gate 相同的用户运行
+（Docker 中：`docker compose --profile gate exec gate tokiwa gate spool status`）。
+
+```bash
+tokiwa gate spool status [--sensor-id ID] [--spool-dir DIR] [--json]
+tokiwa gate spool purge  [--scope others|own|all] [--sensor-id ID] [--spool-dir DIR] [--yes]
+```
+
+- `status` 只读，显示分段数、待发送事件数（行数）、字节数、最早的时间、权限、所有者、剩余磁盘空间，以及同一位置的其他 `gate-spool-*`（其他 `sensor_id` 或以前运行的残留）。**不会输出事件内容**。
+- `purge` **在加上 `--yes` 之前什么都不删**，只列出将要删除的内容（演练）。默认的 `--scope others` 只处理残留，`own` 处理本 Gate 自己的退避（先停止 Gate），`all` 两者都处理。
+  只删除名为 `spool-<10 位数字>.jsonl` 的文件，目录中有其他文件时目录会保留。被删除的事件从未送达服务器，无法恢复。
+- 存放位置、权限和下线清理的步骤见 `docs/gate.md` 第 4 节（尚未实现静态加密）。
+
 ## tokiwa gate run
 
 ```bash

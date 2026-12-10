@@ -144,6 +144,21 @@ Sirve para comprobar y ejecutar manualmente el borrado automático por período 
 
 `tokiwa gate derive-key` muestra una clave aleatoria nueva (64 dígitos hexadecimales) para `deception.gate_derive_key`. Con `--fingerprint` muestra la huella de la clave configurada en ese proceso (los primeros 8 dígitos de un HMAC de la clave; la clave en sí no se muestra), de modo que se pueden comparar el servidor y cada Gate (si difieren, el Gate no sirve señuelos; [Engaño](Deception-es)).
 
+## tokiwa gate spool status / purge
+
+Sirve para comprobar y borrar el volcado a disco de Gate (donde esperan los eventos mientras el servidor no responde; **texto plano**, eventos ya enmascarados). Ejecútelo con el mismo usuario que Gate
+(con Docker: `docker compose --profile gate exec gate tokiwa gate spool status`).
+
+```bash
+tokiwa gate spool status [--sensor-id ID] [--spool-dir DIR] [--json]
+tokiwa gate spool purge  [--scope others|own|all] [--sensor-id ID] [--spool-dir DIR] [--yes]
+```
+
+- `status` es de solo lectura y muestra el número de segmentos, los eventos pendientes (líneas), los bytes, la marca de tiempo más antigua, los permisos, el propietario, el espacio libre y los demás directorios `gate-spool-*` del mismo lugar (otros `sensor_id`, restos de ejecuciones anteriores). **Nunca imprime el contenido de los eventos**.
+- `purge` **no borra nada hasta que añada `--yes`**; solo lista lo que se borraría (simulacro). Con `--scope others` (por defecto) solo los restos, `own` el volcado de este Gate (detenga antes Gate), `all` ambos.
+  Solo se borran archivos llamados `spool-<10 dígitos>.jsonl`; si hay otros archivos, el directorio se conserva. Los eventos borrados nunca llegaron al servidor, así que no se pueden recuperar.
+- Ubicación, permisos y baja del servicio: `docs/gate.md`, sección 4 (el cifrado en reposo no está implementado).
+
 ## tokiwa gate run
 
 ```bash

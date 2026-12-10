@@ -145,6 +145,21 @@ LLM の記録は IP / セッション ID を語の境界つきで照合します
 
 `tokiwa gate derive-key` は `deception.gate_derive_key` 用の新しいランダム鍵（64 桁の 16 進）を表示します。`--fingerprint` を付けると、そのプロセスに設定済みの鍵の指紋（鍵の HMAC の先頭 8 桁。鍵そのものは出さない）を表示するので、サーバーと各 Gate で見比べられます（食い違うと Gate はデコイを配りません。[デセプション](Deception)）。
 
+## tokiwa gate spool status / purge
+
+Gate のディスク退避（サーバーが止まっている間のイベントの置き場。**平文**で、伏字にした後のイベントが入る）の確認と撤去用です。Gate と同じユーザーで実行します
+（Docker なら `docker compose --profile gate exec gate tokiwa gate spool status`）。
+
+```bash
+tokiwa gate spool status [--sensor-id ID] [--spool-dir DIR] [--json]
+tokiwa gate spool purge  [--scope others|own|all] [--sensor-id ID] [--spool-dir DIR] [--yes]
+```
+
+- `status` は読み取り専用で、セグメント数・未送信の件数（行数）・バイト数・最古の時刻・権限・所有者・空き容量、同じ場所のほかの `gate-spool-*`（別の `sensor_id` や前の運用の残骸）を表示します。**イベントの内容は出しません**。
+- `purge` は **`--yes` を付けるまで何も消さず**、消すものを表示するだけ（ドライラン）です。既定の `--scope others` は残骸だけ、`own` はこの Gate 自身の退避（Gate を止めてから）、`all` は両方。
+  消すのは `spool-<10 桁>.jsonl` の名前のファイルだけで、ほかのファイルがあればディレクトリは残ります。消したイベントはサーバーに届いていないので戻りません。
+- 置き場所・権限・撤去の手順は `docs/gate.md` §4（保存時の暗号化は未実装）。
+
 ## tokiwa gate run
 
 ```bash

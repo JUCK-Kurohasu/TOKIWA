@@ -75,6 +75,7 @@ from tokiwa.gate.proxy import (
 from tokiwa.gate.ratelimit import TokenBucketLimiter
 from tokiwa.gate.servertls import check_server_path, server_tls
 from tokiwa.gate.shipper import HEALTH_DATASET, EventShipper
+from tokiwa.gate.spoolcheck import SpoolCheck, check_spool, log_findings, resolve_spool_dir
 from tokiwa.gate.tokens import TokenSource
 from tokiwa.schemas.events import Event, EventKind
 from tokiwa.schemas.response import DecoyRoute
@@ -237,6 +238,9 @@ class Gate:
             max_reports_per_minute=settings.inflight_report_max_per_minute,
         )
         self.counters: Counter[str] = Counter()
+        self.spool_check: SpoolCheck | None = (
+            None  # start-up inspection of the spool directory (#245), for /health
+        )
         self._tasks: list[asyncio.Task[None]] = []
         self._upstream_server: bytes | None = None  # mimicked on gate-generated responses
 
@@ -251,6 +255,9 @@ class Gate:
             log.warning("gate: no ingest token configured; the server will reject events and policy fetches")
         # The saved copy first (audit #32): if the server is unreachable, the restart does not lift blocks.
         await asyncio.to_thread(self.policy.load_cache)
+        await (
+            self._check_spool()
+        )  # before open_spool(): that tightens the modes, this reports what it found (#245)
         await self.shipper.open_spool()  # events an earlier run could not deliver (#193)
         if self.options.initial_policy_fetch:
             await self.policy.refresh()
@@ -320,6 +327,23 @@ class Gate:
             )
         )
 
+    async def _check_spool(self) -> None:
+        """Warn about the spool directory's owner / modes, free disk space and leftovers of other runs (#245).
+
+        Logs and the ``/__tokiwa/health`` summary only; never contents, never a reason to refuse to start. Must not
+        raise: a check that fails is logged and skipped.
+        """
+        try:
+            directory = _spool_dir(self.settings)
+            data_dir = get_settings().server.data_dir
+            search = [data_dir] + ([directory.parent] if directory is not None else [])
+            self.spool_check = await asyncio.to_thread(
+                check_spool, directory, self.settings.spool_max_mb * 1024 * 1024, search
+            )
+            log_findings(self.spool_check)
+        except Exception:
+            log.exception("gate: the start-up check of the disk spool failed (ignored)")
+
     def degraded_reasons(self) -> list[str]:
         """Why the Gate is not fully doing its job right now (#190); empty = fine.
 
@@ -375,6 +399,8 @@ class Gate:
                 inflight=self.active.snapshot(),
                 requests=dict(self.counters),
             )
+            if self.spool_check is not None:
+                body["spool_check"] = self.spool_check.to_health()
         return JSONResponse(body, headers={"cache-control": "no-store"})
 
     def sweep_inflight(self) -> int:
@@ -1013,10 +1039,7 @@ def _spool_dir(settings: GateSettings) -> Path | None:
     """Where events that did not fit in memory wait for the server (audit #193); None when the spool is off."""
     if settings.spool_max_mb <= 0:
         return None
-    if settings.spool_dir is not None:
-        return settings.spool_dir
-    safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", settings.sensor_id)[:64] or "gate"
-    return get_settings().server.data_dir / f"gate-spool-{safe_id}"
+    return resolve_spool_dir(settings.sensor_id, settings.spool_dir, get_settings().server.data_dir)
 
 
 def _listens_on_all_addresses(host: str | None) -> bool:

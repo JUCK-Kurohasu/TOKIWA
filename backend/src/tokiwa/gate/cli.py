@@ -14,6 +14,7 @@ import typer
 from pydantic import SecretStr
 
 from tokiwa.config import ConfigError, GateSettings, get_settings
+from tokiwa.gate.spoolcheck import DirInfo, find_leftovers, free_bytes, purge, resolve_spool_dir, scan_dir
 
 app = typer.Typer(help="TOKIWA Gate: reverse-proxy sensor / enforcer", no_args_is_help=True)
 
@@ -155,6 +156,191 @@ def policy_key(
     typer.echo(
         "pin it:     TOKIWA_GATE__POLICY_PUBLIC_KEY=<public key>  (or --policy-public-key / --policy-public-key-file)"
     )
+
+
+spool_app = typer.Typer(
+    help="Inspect / remove the Gate's disk spool (plaintext, already-redacted events waiting for the server)",
+    no_args_is_help=True,
+)
+app.add_typer(spool_app, name="spool")
+
+
+def _spool_targets(sensor_id: str | None, spool_dir: Path | None) -> tuple[Path, list[Path], int]:
+    """(this sensor's spool dir, directories searched for other ``gate-spool-*``, cap in bytes)."""
+    s = get_settings()
+    own = resolve_spool_dir(
+        sensor_id or s.gate.sensor_id,
+        spool_dir if spool_dir is not None else s.gate.spool_dir,
+        s.server.data_dir,
+    )
+    search = [s.server.data_dir]
+    if own.parent not in search:
+        search.append(own.parent)
+    return own, search, s.gate.spool_max_mb * 1024 * 1024
+
+
+def _mib(n: int) -> str:
+    return f"{n / (1024 * 1024):.1f} MiB"
+
+
+def _describe(info: DirInfo) -> list[str]:
+    if not info.exists:
+        return ["  (does not exist)"]
+    if not info.is_dir:
+        return ["  (exists but is not a directory)"]
+    owner = f"uid {info.uid}" if info.uid is not None else "?"
+    mode = f"{info.mode:04o}" if info.mode is not None else "?"
+    lines = [f"  mode {mode}, owner {owner}" + (f", read error: {info.error}" if info.error else "")]
+    if not info.segments:
+        lines.append("  no segments")
+    else:
+        oldest = info.oldest_event.isoformat(timespec="seconds") if info.oldest_event else "-"
+        how = "first event" if info.oldest_from == "event" else "file time"
+        lines.append(
+            f"  segments {len(info.segments)}, events pending {info.events} (lines, torn ones included), "
+            f"{_mib(info.bytes)}, oldest {oldest} ({how})"
+        )
+        if info.insecure_segments:
+            lines.append(f"  {info.insecure_segments} segment(s) readable by group / other")
+    if info.foreign_files:
+        lines.append(f"  {len(info.foreign_files)} other file(s) that are not spool segments (never touched)")
+    return lines
+
+
+def _info_json(info: DirInfo) -> dict[str, object]:
+    return {
+        "path": str(info.path),
+        "exists": info.exists,
+        "mode": f"{info.mode:04o}" if info.mode is not None else None,
+        "uid": info.uid,
+        "segments": len(info.segments),
+        "events": info.events,
+        "bytes": info.bytes,
+        "oldest": info.oldest_event.isoformat() if info.oldest_event else None,
+        "oldest_from": info.oldest_from,
+        "other_files": len(info.foreign_files),
+    }
+
+
+@spool_app.command("status")
+def spool_status(
+    sensor_id: str | None = typer.Option(None, help="Sensor id whose spool to show (default gate.sensor_id)"),
+    spool_dir: Path | None = typer.Option(
+        None, help="Spool directory (default <server.data_dir>/gate-spool-<id>)"
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Print JSON instead of text"),
+) -> None:
+    """Show what the disk spool holds: segments, events / bytes pending, oldest timestamp, other spool directories.
+
+    Read-only; run it on the Gate host (or in its container, same user as the Gate). Reads the files to count lines
+    but prints sizes, counts and one timestamp only - never event contents. The directory may belong to a running
+    Gate: the numbers are a snapshot.
+    """
+    import json
+
+    own, search, cap = _spool_targets(sensor_id, spool_dir)
+    info = scan_dir(own)
+    others = find_leftovers(own, search, with_lines=True)
+    free = free_bytes(own)
+    if json_out:
+        typer.echo(
+            json.dumps(
+                {
+                    "own": _info_json(info),
+                    "others": [_info_json(d) for d in others],
+                    "free_bytes": free,
+                    "cap_bytes": cap,
+                }
+            )
+        )
+        return
+    typer.echo(f"spool directory: {own}")
+    for line in _describe(info):
+        typer.echo(line)
+    free_text = _mib(free) if free is not None else "unknown"
+    typer.echo(
+        f"  free on that filesystem: {free_text}; cap {_mib(cap)}"
+        if cap
+        else f"  free: {free_text}; spool off"
+    )
+    if others:
+        typer.echo(f"other spool directories under {', '.join(str(p) for p in search)} ({len(others)}):")
+        for d in others:
+            typer.echo(f"- {d.path}")
+            for line in _describe(d):
+                typer.echo(line)
+        typer.echo(
+            "  (a directory may belong to another running Gate that shares this data directory; "
+            "remove the ones you do not need with `tokiwa gate spool purge`)"
+        )
+    else:
+        typer.echo("no other gate-spool-* directories")
+
+
+@spool_app.command("purge")
+def spool_purge(
+    scope: str = typer.Option(
+        "others",
+        help="others = leftover gate-spool-* directories of other sensor ids / earlier runs (default); "
+        "own = this sensor's spool; all = both",
+    ),
+    sensor_id: str | None = typer.Option(
+        None, help="Sensor id whose spool is 'own' (default gate.sensor_id)"
+    ),
+    spool_dir: Path | None = typer.Option(
+        None, help="Directory that is 'own' (default <server.data_dir>/gate-spool-<id>)"
+    ),
+    yes: bool = typer.Option(
+        False, "--yes", help="Actually delete. Without it this is a dry run that only lists what would go"
+    ),
+) -> None:
+    """Delete spooled events that were never sent (decommissioning, a changed sensor id). DRY RUN unless ``--yes``.
+
+    Removes only files named like spool segments (``spool-<10 digits>.jsonl``) - nothing else, never recursively - and
+    then the directory if it is empty. Events deleted here are lost (they were not delivered to the server): let the
+    Gate send them first (``tokiwa gate spool status`` shows nothing pending) if you still want them. Stop the Gate
+    before purging its own spool.
+    """
+    if scope not in ("others", "own", "all"):
+        typer.echo("error: --scope must be one of: others, own, all", err=True)
+        raise typer.Exit(2)
+    own, search, _cap = _spool_targets(sensor_id, spool_dir)
+    targets: list[DirInfo] = []
+    if scope in ("own", "all"):
+        targets.append(scan_dir(own, with_lines=False))
+    if scope in ("others", "all"):
+        targets += find_leftovers(own, search, with_lines=False)
+    failed = False
+    total_files = total_bytes = 0
+    for info in targets:
+        res = purge(info, delete=yes)
+        if not res.files and not res.kept and not res.errors:
+            typer.echo(f"{info.path}: nothing to remove" + ("" if info.exists else " (does not exist)"))
+            continue
+        count = res.deleted if yes else len(res.files)
+        size = sum(sz for _, sz in res.files)
+        total_files += count
+        total_bytes += size
+        typer.echo(
+            f"{info.path}: {'deleted' if yes else 'would delete'} {count} segment file(s), {_mib(size)}"
+        )
+        if res.removed_dir:
+            typer.echo("  removed the (now empty) directory")
+        elif not yes and res.files and not res.kept:
+            typer.echo("  would remove the directory afterwards (it is then empty)")
+        if res.kept:
+            typer.echo(f"  kept {len(res.kept)} file(s) that are not spool segments: the directory stays")
+        for err in res.errors:
+            failed = True
+            typer.echo(f"  error: {err}", err=True)
+    if not targets:
+        typer.echo("nothing selected")
+    typer.echo(
+        f"{'deleted' if yes else 'would delete'} {total_files} segment file(s), {_mib(total_bytes)} in total"
+        + ("" if yes else "  - dry run: add --yes to delete")
+    )
+    if failed:
+        raise typer.Exit(1)
 
 
 @app.command("derive-key")

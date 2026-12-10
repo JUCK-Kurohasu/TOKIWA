@@ -137,6 +137,12 @@ Opciones operativas disponibles solo en la CLI: `--upstream-timeout` (30 s), `--
   Con 10 solicitudes por segundo son unas 6 horas, con 50 unos 77 minutos y, incluso con el máximo de un solo Gate medido en la auditoría (650 por segundo), unos 6 minutos. Solo con memoria
   (`--spool-max-mb 0`) son 10 000 eventos (unos 3 minutos con 50 por segundo). Absorbe el mantenimiento y los reinicios del servidor, pero una caída larga requiere redundancia.
   Compruebe que hay espacio libre en disco y que otros usuarios no pueden leer la ubicación del volcado (las cifras son estimaciones calculadas).
+- **Datos guardados en el volcado a disco (texto plano)**: los archivos contienen los eventos **después** de que Gate los enmascarara (ruta, consulta, cabeceras, inicio y final del cuerpo, IP de origen)
+  **sin cifrar**. Lo que el enmascarado no detecte queda tal cual. **No ponga el volcado en un disco compartido ni en algo que se copie o sincronice**; use una ubicación local dedicada a Gate
+  (con Docker, un volumen persistente: `deploy/compose.yaml` usa `gate-state` en `/data`; el compose del laboratorio no declara `/data`, así que debería quedar como volumen anónimo; sin verificar en un host real).
+  Al arrancar, Gate comprueba el propietario y los permisos del directorio, el espacio libre, los segmentos antiguos y los restos de otros `sensor_id`, y registra una advertencia por cada problema (nunca el contenido;
+  también hay un resumen en `/__tokiwa/health`). Use `tokiwa gate spool status` para ver lo que queda y `tokiwa gate spool purge` para borrarlo (solo lista hasta que añada `--yes`).
+  **El cifrado en reposo no está implementado** (issue #245, opción C): apóyese en el cifrado de disco completo y en la ubicación, los permisos y la baja del servicio. Detalles: `docs/gate.md`, sección 4.
 - **Firma de la política**: el servidor firma la política que devuelve con una clave Ed25519 (la clave es `data_dir/gate-policy-signing.key`, permisos 600, se crea automáticamente la primera vez;
   inclúyala en las copias de seguridad). Si fija la clave pública en Gate, se rechazan las políticas sin firma, con otra clave o manipuladas (incluido el archivo guardado) y se sigue usando la última política correcta.
   La clave pública se obtiene en el servidor con `tokiwa gate policy-key` (con Docker: `docker compose exec tokiwa tokiwa gate policy-key`) o con el

@@ -142,6 +142,21 @@ For checking and manually running the automatic deletion by retention period (`r
 
 `tokiwa gate derive-key` prints a new random key (64 hex digits) for `deception.gate_derive_key`. With `--fingerprint` it prints the fingerprint of the key configured in that process (the first 8 digits of an HMAC of the key; the key itself is not shown), so you can compare the server and each Gate (if they differ, the Gate does not serve decoys; [Deception](Deception-en)).
 
+## tokiwa gate spool status / purge
+
+For checking and removing the Gate's disk spool (where events wait while the server is down; **plaintext**, events after masking). Run it as the same user as the Gate
+(with Docker: `docker compose --profile gate exec gate tokiwa gate spool status`).
+
+```bash
+tokiwa gate spool status [--sensor-id ID] [--spool-dir DIR] [--json]
+tokiwa gate spool purge  [--scope others|own|all] [--sensor-id ID] [--spool-dir DIR] [--yes]
+```
+
+- `status` is read-only and shows the number of segments, events waiting (lines), bytes, the oldest timestamp, permissions, owner, free disk space, and other `gate-spool-*` directories in the same place (other `sensor_id`s, leftovers of earlier runs). It **never prints event contents**.
+- `purge` **deletes nothing until you add `--yes`**; it only lists what would go (dry run). The default `--scope others` covers leftovers only, `own` this Gate's own spool (stop the Gate first), `all` both.
+  Only files named `spool-<10 digits>.jsonl` are removed, and the directory stays if anything else is in it. Deleted events never reached the server, so they cannot be restored.
+- Location, permissions and decommissioning: `docs/gate.md` section 4 (encryption at rest is not implemented).
+
 ## tokiwa gate run
 
 ```bash

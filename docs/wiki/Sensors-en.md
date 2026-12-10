@@ -137,6 +137,12 @@ Operational knobs that exist only on the CLI: `--upstream-timeout` (30 seconds),
   At 10 requests per second that is about 6 hours, at 50 about 77 minutes, and even at the single-Gate ceiling measured in the audit (650 per second) about 6 minutes. With memory only (`--spool-max-mb 0`) it is
   10,000 events (about 3 minutes at 50 per second). It absorbs server maintenance and restarts, but a long outage needs redundancy.
   Make sure there is free disk space and that the spool location cannot be read by other users (the figures are calculated guides).
+- **Data stored in the disk spool (plaintext)**: the spool files hold the events **after** the Gate masked them (path, query, headers, the start and end of the body, the source IP)
+  **without encryption**. Anything the masking missed stays as it is. **Do not put the spool on a shared disk or anything that is backed up or synced**; use a local location dedicated to the Gate
+  (with Docker, a persistent volume: `deploy/compose.yaml` uses `gate-state` at `/data`; the lab compose file has no `/data` entry, so it should end up as an anonymous volume - not verified on a real host).
+  At start-up the Gate checks the directory's owner and permissions, the free disk space, old segments and leftovers of other `sensor_id`s, and logs a warning for each problem (never contents;
+  a summary is also in `/__tokiwa/health`). Use `tokiwa gate spool status` to see what is left and `tokiwa gate spool purge` to remove it (it only lists until you add `--yes`).
+  **Encryption at rest is not implemented** (issue #245, option C): rely on full-disk encryption plus location, permissions and decommissioning. Details: `docs/gate.md` section 4.
 - **Policy signing**: the server signs the policy it returns with an Ed25519 key (the key is `data_dir/gate-policy-signing.key`, mode 600, created automatically on first use; include it in backups).
   If you pin the public key on the Gate, policies that are unsigned, signed with a different key or tampered with (including the saved file) are rejected, and the last good policy keeps being used.
   Get the public key on the server with `tokiwa gate policy-key` (with Docker: `docker compose exec tokiwa tokiwa gate policy-key`) or the admin

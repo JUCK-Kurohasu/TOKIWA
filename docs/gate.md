@@ -50,7 +50,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | inflight_report_seconds | `--inflight-report-seconds` | 15 | 処理中のまま（tarpit で意図して止めた時間は除く）この秒数を超えた要求を、終了前に **1 回だけ** 「進行中」イベントとして送る（§3）。0 で無効 |
 | inflight_report_max_per_minute | — | 30 | 「進行中」イベントの 1 分あたりの上限（超えた分は送らず `/__tokiwa/health` の `inflight.suppressed` に数える）。0 で上限なし |
 | spool_max_mb | `--spool-max-mb` | 256 | 送信待ちのディスク退避（§4）の上限（MiB）。0 で退避しない（メモリのみ）。超えたら古い順に捨てて `gate.health` で報告 |
-| spool_dir | `--spool-dir` | `<server.data_dir>/gate-spool-<sensor_id>` | 退避先。ディレクトリは 0700、ファイルは 0600。Docker では `/data`（`gate-state` ボリューム） |
+| spool_dir | `--spool-dir` | `<server.data_dir>/gate-spool-<sensor_id>` | 退避先。ディレクトリは 0700、ファイルは 0600。**平文**で保存する（置き場所・撤去は §4「ディスク退避の保存データの扱い」）。`deploy/compose.yaml` の Docker では `/data`（`gate-state` ボリューム）。確認・撤去は `tokiwa gate spool status` / `purge` |
 
 `GateSettings` に無い運用ノブ（`GateOptions`、CLI のみ）: `--upstream-timeout`（30s, 接続 5s）、
 `--max-queue`（メモリ上の送信待ちの上限。10000 件。その半分を超えるとディスクへ退避、超えたら捨てる。§4）、`--preserve-host/--rewrite-host`（既定は Caddy 同様にクライアントの Host を転送）、
@@ -205,6 +205,84 @@ DB の増加量（#80）が気になるなら `capture_tail_chars` / `capture_fi
 - 一時障害（接続失敗・5xx・408・429）→ バッチをキュー先頭に戻し指数バックオフ（最大 30 s）。
   恒久エラー（401 以外の 4xx: スコープ不足 403・スキーマ不一致 422）→ バッチ破棄 + ERROR（`dropped_rejected`）。
 - サーバー停止中もプロキシは止まらない。終了時は最大 5 s で残りを flush。
+
+### ディスク退避の保存データの扱い（#245）
+
+退避ファイルは **平文** で、攻撃者に読まれて困るものがそのまま入る。置き場所と撤去まで含めて運用してほしい。
+
+**何が入るか**: Gate が伏字にした**後**のイベント（`gate.http` など）を JSON Lines で、暗号化せずに保存する。リクエストのパス・クエリ・
+ヘッダ（`llm.redaction` が資格情報とみなす値は伏字）・ボディの先頭と末尾・送信元 IP。伏字は正規表現ベースなので、取りこぼし（未知の形式の
+秘密）があれば**そのままディスクに残る**（§8）。`--spool-max-mb 0` で退避自体を止められる（その代わり長い停止では §4 の表のとおり早く捨てる）。
+
+**権限と所有者**: ディレクトリは 0700、ファイルは 0600（起動時に既存のものも直す。ただし**直せるのは所有者だけ**）。所有者は Gate プロセスのユーザー。
+公式イメージは uid 10001 の非 root、エントリポイントが `umask 077` を設定する。root で動かすと root 所有になり、運用者は `sudo` なしに
+確認も削除もできない。**確認・削除は Gate と同じユーザーで**行う（`tokiwa gate spool status` / `purge`）。別ユーザーが所有者のディレクトリは、
+起動時に `owner_mismatch` で警告する。
+
+**推奨する置き場所**:
+
+- Gate 専用のローカルディスク / ボリューム。他サービスと共有しない。ディスク全体が埋まる事故（下記）を避けるため、OS と同じファイルシステムなら空きを確認する。
+- **共有ディスク（NFS・SMB など）、バックアップ・スナップショット・同期（rsync / クラウド同期）の対象には置かない**。置くと平文の
+  リクエストデータが他ホスト・バックアップに広がる。`server.data_dir` を共有・バックアップ対象にしているなら、`gate.spool_dir` で別の場所へ向ける。
+- **コンテナではコンテナの書き込み層に置かず、永続ボリュームにする**（コンテナを作り直すと書き込み層は消え、退避したイベントも失われる）。
+  `/tmp` や tmpfs も、再起動で消えるので退避の目的と合わない。
+- 同じ場所には、ポリシーの保存ファイル（`gate-policy-<sensor_id>.json`。デコイ経路・カナリアの文面を含む）も置かれる。ここもバックアップ・共有の対象から外す。
+
+**リポジトリの compose で確認した内容**（コードを読んだ範囲。Docker が無い環境のため実機では未確認）:
+
+- `deploy/compose.yaml` の `gate`（プロファイル `gate`）: **名前付きボリューム `gate-state` を `/data` に**マウントする（サーバーの `tokiwa-data` とは別）。
+  イメージの `/data` は uid 10001 所有・0750。`docker compose down` では残り、`docker compose down -v` やボリュームの削除で消える。
+  退避もポリシーの保存ファイルも、このボリュームに入る。バックアップ対象のボリューム一覧に加えない。
+- `lab/compose.yaml` の `gate`: **`/data` のマウントの記述が無い**。イメージの `VOLUME ["/data"]` による**匿名ボリューム**になるはずで、`docker compose down` でコンテナを
+  消すと匿名ボリュームは名前の無い孤児として残り（退避が残ったまま）、次の `up` では別のボリュームが作られると思われる。ルートファイルシステムが `read_only: true`
+  でもボリュームへは書けるので、退避は動く想定。TODO(verify): 実機で `docker inspect` / `docker volume ls` を見て、匿名ボリュームになること・
+  `docker compose down` / `up` でどう残る・消えるかを確かめる。ラボは使い捨てが前提なので実害は小さいが、攻撃シミュレーションの
+  リクエストデータが匿名ボリュームに残る点は覚えておく。
+- 他の構成（Kubernetes・systemd など）の置き場所は、このリポジトリに設定例が無いため未確認（TODO(verify)）。
+
+**起動時の点検（`tokiwa.gate.spoolcheck`）**: Gate は退避を開く前に次を見て、問題があれば WARN をログに出す（起動は止めない。内容は出さない。
+件数・サイズ・ディレクトリ名だけ）。
+
+| コード | 条件 |
+|---|---|
+| `owner_mismatch` | ディレクトリの所有者が Gate の実行ユーザーと違う（権限を直せない・所有者が読める） |
+| `dir_perm_open` / `file_perm_open` | ディレクトリ / セグメントに group・other の権限ビットがある（Gate は 0700 / 0600 に直す） |
+| `low_disk` | 空きが「上限まであと増えうる量（上限 − いま溜まっている量）」を下回る、または 64 MiB 未満 |
+| `stale_segments` | 7 日以上前に最後に書かれたセグメントがある（長い停止、または Gate が止まったまま） |
+| `other_spools` | 同じ場所に別の `gate-spool-*`（別の `sensor_id`・前の運用の残り。**同じ `data_dir` を共有する別の稼働中の Gate のものの場合もある**）がある |
+
+`/__tokiwa/health` の運用者向け本文に `spool_check`（警告コード・件数・MB・空き MB・ディレクトリのモード。パスや内容は無し）が入る。
+`degraded` の理由には**しない**（ステータスは変わらない）。しきい値（7 日・64 MiB）はコード定数で、設定にはしていない。
+
+**確認・撤去のコマンド**（Gate と同じユーザーで。Docker では `docker compose --profile gate exec gate tokiwa gate spool status`、
+Gate が止まっていれば `docker compose --profile gate run --rm --no-deps gate gate spool status`）:
+
+```bash
+tokiwa gate spool status                    # セグメント数・未送信件数・バイト数・最古の時刻・ほかの gate-spool-*（内容は出さない）
+tokiwa gate spool status --json
+tokiwa gate spool purge                     # ドライラン（既定）。残骸（別の sensor_id・前の運用）で消すものを表示するだけ
+tokiwa gate spool purge --yes               # 実際に消す
+tokiwa gate spool purge --scope own --yes   # この Gate 自身の退避を消す（Gate を止めてから）。--scope all で両方
+```
+
+- `purge` は **`--yes` を付けない限り何も消さない**。消すのは `spool-<10 桁>.jsonl` の名前のファイルだけ（再帰しない・シンボリックリンクはたどらない）。
+  それ以外のファイルがあるとディレクトリは残り、空になったときだけディレクトリも消す。消したイベントは**サーバーに届いていない**ので戻らない。
+- 件数は「行数」で、クラッシュで欠けた行も含む（`Spool.open()` と同じ数え方）。
+
+**撤去（Gate をやめる・ホストを手放す）の手順**:
+
+1. 残したいイベントがあれば、Gate をサーバーに繋がる状態で動かし、`tokiwa gate spool status` の未送信が 0 になるのを待つ（送れたセグメントは自動で消える）。
+2. Gate を止める（コンテナなら `docker compose --profile gate stop gate`）。
+3. `tokiwa gate spool purge --scope all` で内容を確かめ、`--yes` で消す。`sensor_id` を変えたあとの古いディレクトリも同じコマンドで消える。
+4. Docker のボリュームごと捨てる場合は `docker compose --profile gate down` のあと、`docker volume ls` で `gate-state`（プロジェクト名が前に付く）と、
+   ラボの匿名ボリュームを探して `docker volume rm`。**ポリシーの保存ファイルも一緒に消える**（次の起動はサーバーから取り直す）。
+5. ホストのディレクトリなら、消えたファイルが**ディスクに残りうる**ことに注意する（SSD・コピーオンライト・スナップショット・
+   バックアップ。ファイルの削除は内容の消去ではない）。機密性が要る環境では、ディスク全体の暗号化（LUKS など）の上に置き、手放すときは鍵を破棄する。
+   撤去前のバックアップ・スナップショットに残った分は、このコマンドでは消えない。
+
+**既知の限界（未実装・Issue #245 の C）**: 退避データの**保存時の暗号化はしていない**。鍵を `data_dir` に置くと鍵と退避データが同じ場所になり
+効果が限られ、使い捨ての鍵では再起動後に読めず退避の目的に反する（Issue #245 で未決）。当面の手当ては、上のディスク暗号化・置き場所・権限・撤去と、
+`--spool-max-mb`（小さくする・0 でやめる）。
 
 ## 5. ポリシー
 
@@ -425,6 +503,7 @@ uv run python scripts/bench_gate.py [--duration 10 --concurrency 32 --inject --p
   確認すること。Gate は br・zstd を展開できない（`gate:req_encoding_unknown` だけ残る）ので、上流がそれらを展開する構成では
   圧縮ボディ内の攻撃は検知されない。
 - 本文の redact は正規表現ベース。未知形式の秘密は残りうる。`capture_body_bytes=0` で本文捕捉を止められる。
+- ディスク退避（§4）のファイルは**平文**で、保存時の暗号化は未実装（Issue #245 の C）。伏字の取りこぼしはディスクにも残る。置き場所・権限・撤去は §4「ディスク退避の保存データの扱い」。
 - 多段構成（CDN → LB → Gate）は `trusted_proxies` に両段を列挙すれば扱える（監査 #22）。列挙しない段の出口 IP が送信元に見える。
 - ヘッダを少しずつ送る slowloris は uvicorn（0.54 にヘッダ読み取りタイムアウトが無い）の段階で起き、Gate では防げない（監査 #39）。
   インターネットに直接出すなら前段に nginx / LB を置く。ボディの低速送信は 408、同一 IP の同時要求超過は 429 で切る。
