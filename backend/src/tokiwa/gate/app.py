@@ -7,7 +7,7 @@ Request flow (first match wins)::
     client IP in rate_limited   -> token bucket per client IP, 429 + Retry-After when empty
     websocket / Upgrade         -> 501 (v1 does not tunnel WebSockets)
     client IP in tarpit         -> sleep(ms, capped at 30 s), then continue
-    path in gate.protected_paths -> 404 for every method (NEVER forwarded; a real file that must not be served,
+    path in gate.protected_paths -> "not found" (404 unless gate.not_found_*) for every method (NEVER forwarded; a real file that must not be served,
                                    #213). After the checks above so a blocked / limited / tarpitted client gets
                                    the same answer here as on any other path (no oracle for the list); before
                                    decoys and the upstream
@@ -47,6 +47,8 @@ from tokiwa.gate.capture import BodyCapture, EventBuilder, Exchange, mime_type
 from tokiwa.gate.honey import honey_key_from
 from tokiwa.gate.inflight import InflightTracker, progress_event
 from tokiwa.gate.netmatch import IpTable, client_bucket_key, parse_ip, resolve_forwarded_client
+from tokiwa.gate.notfound import GENERIC_404 as GENERIC_404  # re-exported: tests and docs import it from here
+from tokiwa.gate.notfound import NotFoundResponse
 from tokiwa.gate.policy import (
     TARPIT_MAX_MS,
     CompiledPolicy,
@@ -95,10 +97,6 @@ TOO_MANY_HEADERS_BODY = b"Request Header Fields Too Large\n"
 BAD_GATEWAY_BODY = b"Bad Gateway\n"
 REQUEST_TIMEOUT_BODY = b"Request Timeout\n"
 GATEWAY_TIMEOUT_BODY = b"Gateway Timeout\n"
-GENERIC_404 = (
-    b"<!DOCTYPE html>\n<html><head><title>404 Not Found</title></head>\n"
-    b"<body><h1>Not Found</h1><p>The requested URL was not found on this server.</p></body></html>\n"
-)
 # gate.cdn_no_store (audit #211): next to the Gate's own Cache-Control: no-store, for CDNs that override it.
 CDN_NO_STORE_HEADERS: tuple[tuple[bytes, bytes], ...] = (
     (b"cdn-cache-control", b"no-store"),
@@ -223,6 +221,8 @@ class Gate:
         )
         self._trusted_proxies = _trusted_proxy_table(settings)
         self.protected, self.protected_rejected = _protected_paths(settings)
+        # #246: the operator's "not found" answer (ConfigError = refuse to start, like policy_public_key_file).
+        self.not_found = NotFoundResponse.build(settings)
         # forward_client_headers (e.g. CF-Connecting-IP) are only honoured from listed proxies when a list is set.
         self._proxy_peers: IpTable[bool] | None = (
             IpTable.build((p, True) for p in settings.trusted_proxies)[0]
@@ -397,6 +397,8 @@ class Gate:
                 sensor_id=self.settings.sensor_id,
                 upstream=self.settings.upstream,
                 policy=self.policy.stats(),
+                # #246: which "not found" answer protected paths / the deceive 404 get; never the body or the paths.
+                not_found=self.not_found.mode,
                 shipper=self.shipper.snapshot(),
                 inflight=self.active.snapshot(),
                 requests=dict(self.counters),
@@ -623,12 +625,29 @@ class Gate:
         return hit
 
     async def _serve_protected(self, receive: Receive, send: Send, ex: Exchange, entry: str) -> None:
-        """Answer 404 locally. The request (and its body) never reaches the upstream application (#213)."""
+        """Answer \"not found\" locally. The request (and its body) never reaches the upstream application (#213)."""
         await self._read_local_body(receive, ex)
         ex.tag("gate:protected_path")
         ex.labels["gate.action"] = "protected_path"
         ex.labels["gate.protected_path"] = entry
-        await self._respond(send, ex, 404, GENERIC_404, b"text/html; charset=utf-8")
+        await self._respond_not_found(send, ex)
+
+    async def _respond_not_found(self, send: Send, ex: Exchange) -> None:
+        """The answer of a protected path and of the deceive generic 404: one response, so one cannot give the other away.
+
+        Built-in Apache-style 404 unless ``gate.not_found_*`` says otherwise (#246). A configured ``server`` header
+        replaces the learned upstream one (else ``_respond`` would send both).
+        """
+        nf = self.not_found
+        await self._respond(
+            send,
+            ex,
+            nf.status,
+            nf.body,
+            nf.content_type,
+            nf.extra_headers() or None,
+            mimic_server=not nf.sets_server,
+        )
 
     # -------------------------------------------------------------------------------------------- tarpit
     def _tarpit_acquire(self, key: str) -> bool:
@@ -712,7 +731,7 @@ class Gate:
             return
         ex.tag("gate:decoy_generic")
         ex.labels["gate.action"] = "deceive"
-        await self._respond(send, ex, 404, GENERIC_404, b"text/html; charset=utf-8")
+        await self._respond_not_found(send, ex)
 
     async def _read_local_body(self, receive: Receive, ex: Exchange) -> None:
         """Read only the capture prefix of a locally answered request (bounded in size and time)."""

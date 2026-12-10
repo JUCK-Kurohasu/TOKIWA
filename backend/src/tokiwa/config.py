@@ -718,9 +718,27 @@ class GateSettings(BaseModel):
     # not list the protected files) and before decoys and the upstream. Syntax as decoy paths: an exact path, or a
     # prefix ending in * (["/.env", "/.git/*"]). Gate-local on purpose (not part of the server policy): it works
     # before the first policy and while the server is unreachable. A catch-all ("/", "/*") is refused: warned about
-    # and ignored, and TOKIWA_STRICT_CONFIG=1 refuses to start. The Gate's 404 page can differ from the upstream's
-    # own (docs/gate.md §8, #246).
+    # and ignored, and TOKIWA_STRICT_CONFIG=1 refuses to start. By default the Gate's 404 page differs from the
+    # upstream's own (docs/gate.md §8, #246): the four not_found_* settings below let the operator copy the upstream's.
     protected_paths: list[str] = Field(default_factory=list)
+    # The answer to a protected path AND the deceive generic 404 (``gate:decoy_generic``), chosen by the operator so it
+    # can look like the upstream's own "not found" (#246, decision C: nothing is fetched or learned at run time).
+    # All four unset (404, no file, no content type, no headers) = the built-in Apache-style page, as before.
+    # Checked when the Gate starts and refuses to start (ConfigError) instead of falling back quietly: a named
+    # not_found_body_file that is missing / a directory / empty / larger than 64 KiB; a status that is not 200 or
+    # 400-499 (200 = the SPA-style "every path answers 200" fallback; redirects are not offered: a 3xx answered for
+    # every probe would also reveal a Location); a content type or header with CR / LF / NUL / non-Latin-1; a header
+    # name that is not an HTTP token, appears twice (case-insensitive) or is one the Gate must own: set-cookie (it would
+    # hand one session to everybody), hop-by-hop headers, content-length / content-type (has its own setting) /
+    # content-encoding / date / cache-control / cdn-cache-control / surrogate-control (the answer stays no-store: the
+    # deceive 404 is meant for one client, #148). Headers are written as given (a ``server`` here replaces the one the
+    # Gate learned from the upstream). The body file is read once at start-up (restart to change it); it is sent
+    # byte for byte, never with the requested path in it. Not solved: the Gate answers without an upstream round
+    # trip, so the response time can still differ (unmeasured, docs/gate.md §8).
+    not_found_status: int = 404
+    not_found_body_file: Path | None = None
+    not_found_content_type: str | None = None
+    not_found_headers: dict[str, str] = Field(default_factory=dict)
     # Behind a CDN (audit #211): wherever the Gate sets Cache-Control: no-store on its own answers (403 / 429 /
     # decoys / the deceive 404 / 502 ...), also send CDN-Cache-Control: no-store (RFC 9213) and
     # Surrogate-Control: no-store, for CDN settings that override the origin's Cache-Control. A decoy's own
