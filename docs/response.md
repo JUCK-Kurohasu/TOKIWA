@@ -74,9 +74,9 @@ proposed ──approve──▶ approved ──executor 成功──▶ active �
   アラートの証拠イベント（`evidence_event_ids`）に、実際にその IP を送信元とするイベントがあること。裏付けが無ければ提案を
   保存せず（`UnsupportedLlmTarget`）、警告ログと監査 `response.propose_dropped_unsupported_target`（details: `incident_id`・
   インシデントの送信元 IP）を残す。検知器が付けた CVE キーで別 IP のアラートが合流しても、第三者の IP を「証拠付き」で遮断提案
-  させない狙い。単一送信元のインシデント、incident / alert の無い提案、アラートのみ（非ネットワーク）の対処、ルール / ポリシー /
-  人間の提案は対象外（従来どおり）。`alert_id` だけの提案はそのアラートの `incident_id` で判定する。読むのはアラート 500 件・
-  アラートあたり証拠 200 件まで（超えると裏付けを見落として落とす側に倒れる）。
+  させない狙い。対象外（従来どおり）: 単一送信元のインシデント、`alert_id` 付きの提案（triage のアラート単位の呼び出し。根拠はそのアラート
+  自身の証拠だけで、LLM が見たのもそれだけ）、incident / alert の無い提案、非ネットワークの対処、ルール / ポリシー / 人間の提案。
+  読むのはアラート 500 件・アラートあたり証拠 200 件まで（超えると裏付けを見落として落とす側に倒れる）。
 - Issue #194 (3): `proposed_by=llm` の提案は、`response.auto_approve_llm_proposals = true` にしない限り自動承認しない
   （`response.auto_approve_withheld`、`reason: llm_proposal`）。理由の優先順は `shared_address` → `range_target` →
   `low_trust_evidence` → `weak_deception_evidence` → `high_impact` → `llm_proposal`（末尾）。**挙動変更**: 以前は自動承認が有効な型なら

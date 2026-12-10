@@ -119,7 +119,6 @@ async def test_llm_target_without_own_evidence_is_dropped_and_audited(caplog) ->
 async def test_llm_target_only_in_another_ips_evidence_is_dropped() -> None:
     """The target appears in a *different* IP's alert (e.g. its payload / XFF), but no alert originates from it."""
     inc = new_id()
-    other = new_id()
     await _alert(inc, ATTACKER, evidence=[await _event(ATTACKER)])
     await _alert(inc, "192.0.2.5", evidence=[await _event("192.0.2.5")])
     # The target's address is only *mentioned* by an event that originates from the attacker.
@@ -132,7 +131,7 @@ async def test_llm_target_only_in_another_ips_evidence_is_dropped() -> None:
                 kind="http",
                 dataset="nginx.access",
                 source_ip=ATTACKER,
-                data={"id": eid, "source": {"ip": ATTACKER}, "http": {"xff": THIRD_PARTY}, "x": other},
+                data={"id": eid, "source": {"ip": ATTACKER}, "http": {"xff": THIRD_PARTY}},
             )
         )
     await _alert(inc, ATTACKER, evidence=[eid])
@@ -160,16 +159,18 @@ async def test_llm_target_with_its_own_evidence_is_accepted() -> None:
     assert await _audits(DROPPED) == []
 
 
-async def test_alert_level_proposal_resolves_the_incident_of_the_alert() -> None:
+async def test_alert_scoped_proposal_is_unchanged() -> None:
+    """Triage's alert-level call (alert_id, with its incident_id) rests on that one alert's evidence: not checked."""
     inc = await _multi_source_incident(third_party_evidence=False)
     async with session_scope() as s:
         alert_id = (
             await s.execute(
-                select(AlertRow.id).where(AlertRow.incident_id == inc, AlertRow.source_ip == ATTACKER)
+                select(AlertRow.id).where(AlertRow.incident_id == inc, AlertRow.source_ip == THIRD_PARTY)
             )
         ).scalar_one()
-    assert await propose_action(_proposal(THIRD_PARTY, alert_id=alert_id)) is None
-    assert await propose_action(_proposal(ATTACKER, alert_id=alert_id)) is not None
+    for kwargs in ({"alert_id": alert_id}, {"alert_id": alert_id, "incident_id": inc}):
+        assert await propose_action(_proposal(THIRD_PARTY, **kwargs)) is not None  # type: ignore[arg-type]
+    assert await _audits(DROPPED) == []
 
 
 @pytest.mark.parametrize(

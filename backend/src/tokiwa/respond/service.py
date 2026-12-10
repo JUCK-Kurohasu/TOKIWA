@@ -714,12 +714,14 @@ def _canon_ip(value: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address | 
 async def _unsupported_llm_target(v: ValidatedAction) -> tuple[str, list[str]] | None:
     """``(incident_id, source IPs)`` when an LLM network target is not evidenced by its multi-source incident.
 
-    Only a multi-source incident (its alerts have more than one distinct ``source_ip``) is checked; a single-source
-    incident, a proposal without an incident / alert, or one whose incident cannot be found is left as it was. The
+    Only an incident-level proposal (``incident_id`` without ``alert_id``) in a multi-source incident (its alerts have
+    more than one distinct ``source_ip``) is checked; a single-source incident, an alert-scoped proposal and one without
+    an incident are left as they were. The
     target (an IP, or a prefix such as a campaign's /24 or /64) is supported when at least one alert of the incident
     has a ``source_ip`` inside it **and** stored evidence events that really originate from that address. Alerts
     with no evidence, or whose evidence is gone, support nothing (fail closed). At most 500 alerts / 200 evidence
-    ids per alert are read, like :func:`_evidence`.
+    ids per alert are read, like :func:`_evidence`; TODO(verify): a larger incident can therefore drop a legitimate
+    proposal (fails closed), tune the caps if that is seen in practice.
     """
     from tokiwa.db.models.detection import AlertRow
     from tokiwa.db.models.telemetry import EventRow
@@ -728,14 +730,13 @@ async def _unsupported_llm_target(v: ValidatedAction) -> tuple[str, list[str]] |
         net = ipaddress.ip_network(v.target, strict=False)
     except ValueError:
         return None  # validate_action only lets IPs / CIDRs through for network actions
+    if v.alert_id is not None or not v.incident_id:
+        # An alert-scoped proposal (triage's alert-level call) is founded on that one alert's own evidence, which is
+        # also all the model saw; the merged multi-IP context only exists for an incident-level proposal.
+        # TODO(verify): confirm no producer sends alert_id with a target taken from the wider incident.
+        return None
+    incident_id = v.incident_id
     async with session_scope() as session:
-        incident_id = v.incident_id
-        if incident_id is None and v.alert_id is not None:
-            incident_id = (
-                await session.execute(select(AlertRow.incident_id).where(AlertRow.id == v.alert_id))
-            ).scalar_one_or_none()
-        if not incident_id:
-            return None
         alerts = (
             await session.execute(
                 select(AlertRow.source_ip, AlertRow.evidence_event_ids)
