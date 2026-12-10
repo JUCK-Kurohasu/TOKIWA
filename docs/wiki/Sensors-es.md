@@ -198,12 +198,20 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   en la línea de comandos o la pantalla de investigación. Cuando se envían, el agente enmascara los secretos de la línea de comandos
   de los procesos en escucha / conectados antes de enviarla (argumentos cuyo nombre indica un secreto como `--password X` / `--api-key X`, opciones de herramientas comunes como
   `mysql -pX`, `redis-cli -a X`, `sshpass -p X`, `curl -u user:X`, `smbclient -U user%X`, asignaciones de entorno como `*_KEY=X`,
-  credenciales en URL, firmas de URL firmadas (valores de `sig=`, `Signature=`, `X-Amz-Signature=`, `X-Goog-Signature=`)). Se conservan los nombres de programa, de opción y las rutas. Las contraseñas pasadas como argumentos
-  posicionales, los valores de `?key=` y similares pueden no enmascararse.
+  credenciales en URL, firmas de URL firmadas (valores de `sig=`, `Signature=`, `X-Amz-Signature=`, `X-Goog-Signature=`)).
+  Las contraseñas pasadas como argumentos posicionales o en un formato propio de la herramienta también se enmascaran, **solo para estos
+  nombres de programa** (no afecta a los `-p` / `-w` de programas donde significan un puerto o un tiempo): `ldapsearch -w X` (las herramientas
+  `ldap*`), `rdesktop -p X`, `psexec -p X`, `docker login -p X` (solo tras el subcomando `login`; `docker run -p 8080:80` se conserva),
+  `lftp -u user,X`, `keytool -storepass X` (también `-keypass`, etc.; y `jarsigner`), `xfreerdp /p:X` (también `/gp:` y `/pth:`),
+  `htpasswd -b` / `-nb` (el último argumento posicional), `sqlplus user/X@db`, `net use \\host\share X` de Windows y `user:X@host` de los
+  scripts de impacket (nombres fijos como `secretsdump.py`, `psexec.py`, `wmiexec.py`, `impacket-secretsdump`). No se ha verificado que un
+  agente de Windows informe realmente las líneas de comandos con esta forma. Se conservan los nombres de programa, de opción y las rutas. Las
+  contraseñas posicionales de otros programas, `podman login`, `helm registry login`, `-Dxxx.password=X` de Java, los argumentos con espacios
+  entre comillas, los valores de `?key=` y similares pueden no enmascararse.
   Mientras `send_cmdline=false` (el valor por defecto), los honeytokens de la línea de comandos no se comparan nunca. Cuando se
   envía, solo se compara lo que sobrevive a este enmascaramiento (ejemplos con la configuración de enmascaramiento por defecto, no
-  una lista completa). Se comparan los argumentos posicionales, los encabezados propios (`-H "X-Custom: valor"`), la ruta de las
-  URL, las consultas con un nombre neutro como `ref=` (`key=` y `code=` tampoco se enmascaran, así que se comparan), los nombres de usuario de BD y los ID de clave de acceso de AWS. No se
+  una lista completa). Se comparan los argumentos posicionales (salvo las formas específicas de programa indicadas arriba, que se enmascaran), los encabezados propios (`-H "X-Custom: valor"`), la ruta de las
+  URL, las consultas con un nombre neutro como `ref=` (`key=` y `code=` tampoco se enmascaran, así que se comparan), los nombres de usuario de BD (se conservan aunque solo se enmascare la contraseña, como en `htpasswd -b` o `sqlplus user/X@db`) y los ID de clave de acceso de AWS. No se
   comparan los valores de opciones, encabezados, variables de entorno y consultas cuyo nombre indica un secreto (`--token`,
   `Authorization`, `AWS_SECRET_ACCESS_KEY=`, `?token=`, `?api_key=`, etc.)
   ni las credenciales en URL (`user:pass@` se enmascara junto con el nombre de usuario) ni las firmas de URL firmadas. La comparación ocurre cuando se registra

@@ -24,19 +24,41 @@ What is masked (the value only; the option name stays so an analyst still sees *
   does ``code=`` (a generic name - country / promo codes - and OAuth codes are single-use and short-lived).
   ``token=`` / ``api_key=`` ... are masked by ``redact_text``.
 
+Positional / program-specific forms (issue #247, option A: per-program rules, so ``-p`` / ``-w`` stay ports and
+timeouts everywhere else; each form is masked only for the programs listed in :data:`_RULES`):
+
+* ``ldapsearch``-family ``-w X`` (and ``ldappasswd -a X`` / ``-s X``), ``rdesktop -p X``, ``psexec -p X``,
+  ``docker login -p X`` (only after the ``login`` subcommand: ``docker run -p 8080:80`` and
+  ``docker -H tcp://h run -p 80:80`` are ports), ``xfreerdp /p:X`` (also ``/gp:`` and ``/pth:``, an NT hash is a
+  credential too), ``lftp -u user,X`` (the part after the comma), ``keytool`` / ``jarsigner`` single-dash long options
+  (``-storepass X``, ``-keypass X``, ``-srcstorepass`` ... ``-new``; the ``-storepass:env NAME`` / ``:file PATH``
+  reference forms are left alone);
+* ``htpasswd -b`` / ``-nb``: the last positional argument (after the file and user name);
+* ``sqlplus user/X@db`` (the part between ``/`` and ``@``, only in the logon argument);
+* Windows ``net use \\\\host\\share X /user:u`` (the argument after the share);
+* impacket-style ``[domain/]user:X@host`` only for impacket programs (``secretsdump.py``, ``psexec.py``,
+  ``impacket-wmiexec`` ... see :data:`_IMPACKET_TOOLS`), so ``image:tag@sha256:...`` elsewhere is untouched.
+
+Program names are matched after dropping the directory (``/`` or ``\\``), lower-casing and a ``.exe`` suffix:
+``C:\\Tools\\PsExec64.exe``, ``psexec.exe`` and ``/usr/bin/ldapsearch`` match. A shell separator (``&&`` ``||``
+``|`` ``;`` ``&``) ends the current program's rules.
+
 Never masked: the program (first token, or a token naming a known program such as ``ssh`` after ``sshpass -p X``),
 option names, and path-like values. The result is idempotent (masking a masked line returns it unchanged).
 
-Not covered (deliberately, to keep false positives low): scheme-less ``user:pass@host`` (impacket style — clashes
-with ``image:tag@sha256:``), positional passwords (``htpasswd -b f user pw``, ``sqlplus u/p@db``), single-dash
-long options (``keytool -storepass``), ``xfreerdp /p:``. ``redact_text`` still runs afterwards.
+Not covered (deliberately, to keep false positives low): generic high-entropy positional arguments (option B of
+#247 was rejected: it would also destroy hashes, IDs and honeytokens), scheme-less ``user:pass@host`` for programs
+not listed above, impacket ``-hashes`` / ``-aesKey``, ``net user <name> <pw>``, Oracle ``expdp`` / ``rman`` /
+``sqlldr userid=...``, ``podman`` / ``nerdctl`` / ``helm`` registry logins, Java ``-Dxxx.password=X`` system
+properties, PowerShell ``-Password`` style single-dash options, quoted arguments containing spaces (the line is
+split on whitespace). ``redact_text`` still runs afterwards.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import pairwise
 
 MASK = "[REDACTED:secret]"
@@ -148,7 +170,52 @@ class _Rule:
     names: frozenset[str] = frozenset()
     # A wrapper (``sshpass``) runs another command: its first positional argument starts a new program.
     wrapper: bool = False
+    # Issue #247. ``long``: exact option names (``keytool -storepass``), value is the next token or after ``=``.
+    long: frozenset[str] = frozenset()
+    # ``slash``: attached options with a prefix (``xfreerdp /p:X``).
+    slash: frozenset[str] = frozenset()
+    # ``subcommands``: (name, rule) pairs; the first positional argument selects the rule that applies after it
+    # (``docker login -p X`` vs ``docker run -p 80:80``). ``skip_value``: options of the program itself that take a
+    # separate value, skipped while looking for the subcommand (``docker -H tcp://h login``).
+    subcommands: tuple[tuple[str, _Rule], ...] = ()
+    skip_value: frozenset[str] = frozenset()
+    # Password as a positional argument: "htpasswd" (the last one, with -b), "sqlplus" (``user/pass@db``),
+    # "impacket" (``user:pass@host``), "unc" (``net use \\host\share PASS``).
+    positional: str = ""
 
+
+_IMPACKET_TOOLS = (
+    "addcomputer",
+    "atexec",
+    "changepasswd",
+    "dcomexec",
+    "finddelegation",
+    "getadcomputers",
+    "getadusers",
+    "getnpusers",
+    "getst",
+    "gettgt",
+    "getuserspns",
+    "lookupsid",
+    "mssqlclient",
+    "netview",
+    "psexec",
+    "rdp_check",
+    "reg",
+    "rpcdump",
+    "samrdump",
+    "secretsdump",
+    "services",
+    "smbclient",
+    "smbexec",
+    "wmiexec",
+    "wmipersist",
+)
+# ``secretsdump.py`` (upstream examples) and ``impacket-secretsdump`` (distro packages), lower case as ``_program`` makes
+# it. No bare names: ``psexec`` is also Sysinternals', ``reg`` and ``services`` are Windows tools.
+_IMPACKET_NAMES = frozenset(f"{t}.py" for t in _IMPACKET_TOOLS) | frozenset(
+    f"impacket-{t}" for t in _IMPACKET_TOOLS
+)
 
 _MYSQL = _Rule(
     names=frozenset(
@@ -197,10 +264,84 @@ _RULES: tuple[_Rule, ...] = (
     _Rule(names=frozenset({"openssl"}), value=frozenset({"-k"})),
     _Rule(names=frozenset({"curl"}), userpass=frozenset({"-u", "--user", "-U", "--proxy-user"}), delim=":"),
     _Rule(
-        names=frozenset({"smbclient", "rpcclient", "smbcacls", "smbget", "smbtree", "net", "winexe"}),
+        names=frozenset({"smbclient", "rpcclient", "smbcacls", "smbget", "smbtree", "winexe"}),
         userpass=frozenset({"-U", "--user"}),
         delim="%",
     ),
+    # ``net`` is Samba's (``net rpc ... -U user%pass``) and Windows' (``net use \\host\share PASS /user:u``).
+    # TODO(verify): whether a Windows agent really reports ``net use`` / ``psexec`` command lines in this form.
+    _Rule(
+        names=frozenset({"net", "net1"}),
+        userpass=frozenset({"-U", "--user"}),
+        delim="%",
+        subcommands=(("use", _Rule(positional="unc")),),
+    ),
+    # --- issue #247 (option A). Each form is specific to the listed programs: ``-p`` / ``-w`` of ssh, nc, ping ...
+    # (and ldapsearch's ``-p``, a port) stay as they are.
+    _Rule(
+        names=frozenset(
+            {
+                "ldapsearch",
+                "ldapmodify",
+                "ldapadd",
+                "ldapdelete",
+                "ldapcompare",
+                "ldapmodrdn",
+                "ldapwhoami",
+                "ldapexop",
+            }
+        ),
+        value=frozenset({"-w"}),
+    ),
+    _Rule(names=frozenset({"ldappasswd"}), value=frozenset({"-w", "-a", "-s"})),
+    _Rule(names=frozenset({"rdesktop"}), value=frozenset({"-p"})),
+    # TODO(verify): Sysinternals tools also accept ``/p`` for ``-p``; only the dash form is handled.
+    _Rule(names=frozenset({"psexec", "psexec64"}), value=frozenset({"-p"})),
+    # TODO(verify): the global options of the docker CLI that take a separate value (from memory of ``docker --help``).
+    _Rule(
+        names=frozenset({"docker"}),
+        subcommands=(("login", _Rule(value=frozenset({"-p"}))),),
+        skip_value=frozenset(
+            {
+                "-H",
+                "--host",
+                "-c",
+                "--context",
+                "-l",
+                "--log-level",
+                "--config",
+                "--tlscacert",
+                "--tlscert",
+                "--tlskey",
+            }
+        ),
+    ),
+    _Rule(names=frozenset({"lftp"}), userpass=frozenset({"-u"}), delim=","),
+    _Rule(
+        names=frozenset({"keytool"}),
+        long=frozenset(
+            {
+                "-storepass",
+                "-keypass",
+                "-srcstorepass",
+                "-srckeypass",
+                "-deststorepass",
+                "-destkeypass",
+                "-new",
+            }
+        ),
+    ),
+    _Rule(names=frozenset({"jarsigner"}), long=frozenset({"-storepass", "-keypass"})),
+    # TODO(verify): the executable names of FreeRDP 3 and the ``/gp:`` (gateway password) / ``/pth:`` (NT hash) options.
+    _Rule(
+        names=frozenset({"xfreerdp", "xfreerdp3", "wlfreerdp", "wlfreerdp3", "sdl-freerdp", "sdl-freerdp3"}),
+        slash=frozenset({"/p:", "/gp:", "/pth:"}),
+    ),
+    _Rule(names=frozenset({"htpasswd"}), positional="htpasswd"),
+    _Rule(names=frozenset({"sqlplus"}), positional="sqlplus"),
+    # Explicit names on purpose: ``user:pass@host`` collides with ``image:tag@sha256:...`` for other programs.
+    # TODO(verify): the list of impacket example scripts and the ``impacket-<tool>`` names of distro packages (Kali).
+    _Rule(names=_IMPACKET_NAMES, positional="impacket"),
 )
 _BY_NAME: dict[str, _Rule] = {name: r for r in _RULES for name in r.names}
 _EMPTY_RULE = _Rule()
@@ -245,6 +386,110 @@ def _mask_env(token: str) -> str | None:
     return None
 
 
+# Tokens that end the current command (``bash -c "htpasswd -b f u X && echo ok"``).
+_SEPARATORS = frozenset({"&&", "||", "|", "|&", ";", "&"})
+# ``user/pass@db`` / ``user/pass`` of sqlplus: user, password (or a quoted one), the rest (``@db`` ...). Leading quotes
+# are kept, so ``"sys/pw as sysdba"`` split on spaces still works. An empty user (``/nolog``, ``/@db``) is no logon.
+_SQLPLUS_LOGON = re.compile(r"""^(['"]*)([^/@\s'"][^/@\s]*)/("[^"]*"|[^@\s'"]+)(.*)$""")
+# impacket target ``[domain/]user:pass@host``; the password runs to the *last* ``@`` as impacket parses it.
+_IMPACKET_TARGET = re.compile(r"""^(['"]*)((?:[^/@:\s'"]*/)?[^/@:\s'"]+):(.+)@([^@'"]*)(['"]*)$""")
+
+
+@dataclass
+class _Segment:
+    """State for the arguments of one program; a new program or a shell separator starts a new segment."""
+
+    rule: _Rule = _EMPTY_RULE
+    sub_wait: bool = False  # the first positional argument is the subcommand (``docker login``, ``net use``)
+    skip_next: bool = False  # the next token is the value of an option that is not a secret
+    args: list[int] = field(default_factory=list)  # htpasswd: token indexes of the positional arguments
+    batch: bool = False  # htpasswd -b
+    no_file: bool = False  # htpasswd -n (no password file argument)
+    after_unc: bool = False  # net use: the argument after the share is the password
+    logon_done: bool = False  # sqlplus: the logon argument (or the script) has been seen
+
+
+def _start(rule: _Rule) -> _Segment:
+    return _Segment(rule=rule, sub_wait=bool(rule.subcommands))
+
+
+def _finish(seg: _Segment, tokens: list[str]) -> None:
+    """htpasswd -b / -nb: the password is the last positional argument (after the file and the user name)."""
+    if seg.rule.positional != "htpasswd" or not seg.batch or len(seg.args) < (2 if seg.no_file else 3):
+        return
+    i = seg.args[-1]
+    body = tokens[i].rstrip(";")
+    if body.strip(_QUOTES) and not body.strip(_QUOTES).startswith(MASK[:10]):
+        tokens[i] = MASK + tokens[i][len(body) :]
+
+
+def _scan(seg: _Segment, tokens: list[str], i: int) -> bool:
+    """Rules that need more than one token of context (subcommands, positional passwords). True: token handled."""
+    tok = tokens[i]
+    core = tok.strip(_QUOTES)
+    rule = seg.rule
+    if seg.skip_next:
+        seg.skip_next = False
+        return True
+    dash = core.startswith("-") and len(core) > 1  # a lone ``-`` is stdin, not an option
+    if seg.sub_wait:
+        if not dash:
+            seg.sub_wait = False
+            sub = dict(rule.subcommands).get(core.lower())
+            if sub is not None:
+                seg.rule = sub
+            return True
+        if core in rule.skip_value:
+            seg.skip_next = True
+            return True
+    if dash:
+        if rule.positional == "htpasswd" and not core.startswith("--"):
+            for j, ch in enumerate(core[1:], 1):
+                if ch in "Cr":  # -C cost, -r rounds take a value
+                    seg.skip_next = j == len(core) - 1
+                    break
+                seg.batch = seg.batch or ch == "b"
+                seg.no_file = seg.no_file or ch == "n"
+            return True
+        return False
+    for prefix in rule.slash:
+        if core.startswith(prefix) and len(core) > len(prefix):
+            if not core[len(prefix) :].startswith(MASK[:10]):
+                tokens[i] = prefix + MASK
+            return True
+    kind = rule.positional
+    if kind == "htpasswd":
+        seg.args.append(i)
+        return True
+    if kind == "sqlplus":
+        if not seg.logon_done:
+            m = _SQLPLUS_LOGON.match(tok)
+            if core.startswith("@") or m:  # ``@script args``: the rest are the script's arguments
+                seg.logon_done = True
+            if m and not m.group(3).startswith(MASK[:10]):
+                tokens[i] = f"{m.group(1)}{m.group(2)}/{MASK}{m.group(4)}"
+        return True
+    if kind == "impacket":
+        m = _IMPACKET_TARGET.match(tok)
+        if m is None:
+            return False
+        if not m.group(3).startswith(MASK[:10]):
+            tokens[i] = f"{m.group(1)}{m.group(2)}:{MASK}@{m.group(4)}{m.group(5)}"
+        return True
+    if kind == "unc":
+        if core.startswith("\\\\"):
+            seg.after_unc = True
+            return True
+        if seg.after_unc:
+            if core.startswith("/") or core.startswith("-"):  # ``/user:x`` may come before the password
+                return True
+            seg.after_unc = False
+            if core != "*" and not core.startswith(MASK[:10]):  # ``*`` asks for the password
+                tokens[i] = MASK
+            return True
+    return False
+
+
 def mask_argv(argv: Sequence[str] | str) -> str:
     """Return the command line as one string (argv joined by spaces) with argument secrets masked."""
     line = " ".join(str(a) for a in argv) if not isinstance(argv, str) else argv
@@ -252,7 +497,7 @@ def mask_argv(argv: Sequence[str] | str) -> str:
         return line
     parts = re.split(r"(\s+)", line)
     tokens = parts[0::2]
-    rule = _EMPTY_RULE
+    seg = _Segment()
     mask_next: str | None = None  # "value" | "userpass:<delim>"
     first = True
     for i, tok in enumerate(tokens):
@@ -265,7 +510,11 @@ def mask_argv(argv: Sequence[str] | str) -> str:
                 tokens[i] = env
                 continue
             first = False
-            rule = _BY_NAME.get(_program(tok), _EMPTY_RULE)
+            seg = _start(_BY_NAME.get(_program(tok), _EMPTY_RULE))
+            continue
+        if core in _SEPARATORS:
+            _finish(seg, tokens)
+            seg, mask_next = _Segment(), None
             continue
         if mask_next is not None:
             pending, mask_next = mask_next, None
@@ -276,13 +525,27 @@ def mask_argv(argv: Sequence[str] | str) -> str:
                 else:
                     tokens[i] = _mask_userpass(tok, pending.split(":", 1)[1])
                 continue
+        if _scan(seg, tokens, i):
+            if tok.endswith(";") and seg.rule.positional == "htpasswd":
+                _finish(seg, tokens)  # ``htpasswd -b f u X; echo ok``
+                seg = _Segment()
+            continue
+        rule = seg.rule
         prog = _BY_NAME.get(_program(tok))
         if not core.startswith("-") and (prog is not None or rule.wrapper):
-            rule = prog or _EMPTY_RULE  # ``sshpass -p X ssh -p 2222``: ssh's -p is a port again
+            _finish(seg, tokens)
+            seg = _start(prog or _EMPTY_RULE)  # ``sshpass -p X ssh -p 2222``: ssh's -p is a port again
             continue
         if core.startswith("-") and len(core) > 1:
             name, eq, value = core.partition("=")
             short = name[:2] if not name.startswith("--") else name
+            if name in rule.long:
+                if eq:
+                    if value and _maskable(value):
+                        tokens[i] = f"{name}={MASK}"
+                else:
+                    mask_next = "value"
+                continue
             if name in rule.userpass:
                 if eq:
                     tokens[i] = f"{name}={_mask_userpass(value, rule.delim)}"
@@ -314,6 +577,7 @@ def mask_argv(argv: Sequence[str] | str) -> str:
             continue
         if core.startswith("pass:") and len(core) > 5 and not core[5:].startswith(MASK[:10]):
             tokens[i] = f"pass:{MASK}"  # openssl -passin pass:X
+    _finish(seg, tokens)
     parts[0::2] = tokens
     out = _EMPTY_USER_URL.sub(lambda m: f"{m.group(1)}{_URL_MASK}@", "".join(parts))
     return _URL_SIGNATURE.sub(
