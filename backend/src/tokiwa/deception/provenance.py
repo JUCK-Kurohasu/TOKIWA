@@ -64,6 +64,13 @@ _DELIBERATE_DESTS = frozenset({"", "document", "empty"})
 _INDUCING_SITES = frozenset({"cross-site", "same-site"})
 
 
+# Narrower than LINK_REACHABLE_FIELDS, for the link-preview rule (#223) only: a preview bot GETs a URL, so the evidence
+# must be the URL itself (path, query, host). A value in a body, Referer or Origin is not what pasting a link produces.
+# ``message`` / ``raw`` / ``deception.token`` stay because the request line and the Gate's deception event echo the URL.
+LINK_PREVIEW_EVIDENCE_FIELDS = frozenset(
+    {"http.path", "http.query", "http.host", "http.headers.host", "message", "raw", "deception.token"}
+)
+
 # User-Agent tokens of link-preview / unfurl bots: the fetchers that chat, social and mail services run when somebody
 # pastes a URL (issue #223). Lower-case, matched as substrings of the lower-cased User-Agent (see
 # :func:`link_preview_bot`). Keep the entries distinctive: a token that also appears in ordinary clients would
@@ -88,6 +95,7 @@ LINK_PREVIEW_BOT_TOKENS: tuple[str, ...] = (
     "vkshare",  # VK share preview
     "viber",  # Viber link preview
 )
+_PREVIEW_METHODS = frozenset({"GET", "HEAD"})
 _MAX_UA_CHARS = 512  # a User-Agent is attacker-controlled input: bound the work of the substring scan
 
 
@@ -165,14 +173,14 @@ def link_preview_bot(event: Event) -> str | None:
     """The :data:`LINK_PREVIEW_BOT_TOKENS` entry the User-Agent names, if the request looks like a preview fetch.
 
     A browser follows a link with ``Sec-Fetch-*`` headers; the preview / unfurl bots of chat and social services do
-    not, and name themselves in the User-Agent. Both must hold: any ``Sec-Fetch-*`` header means a browser made the
+    not, and name themselves in the User-Agent. The method must be GET / HEAD and both of these must hold: any ``Sec-Fetch-*`` header means a browser made the
     request (the induced rules decide), no known name means an ordinary client. The match is a plain, case-insensitive
     substring test of the first ``_MAX_UA_CHARS`` characters (no regex, so no input makes it slow). The name is a
     claim the client makes about itself: see the trade-off in the module docstring.
     """
     h = event.http
-    if h is None:
-        return None
+    if h is None or (h.method or "").upper() not in _PREVIEW_METHODS:
+        return None  # preview bots GET (or HEAD) a pasted URL; a POST is a deliberate client
     hdr = {k.lower(): v for k, v in h.headers.items()}
     if any(k.startswith("sec-fetch-") for k in hdr):
         return None

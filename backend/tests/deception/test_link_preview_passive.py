@@ -160,6 +160,28 @@ def test_value_in_a_client_only_header_stays_direct_whatever_the_ua(
     assert by_type[TripType.AI_CANARY_FOLLOWED].ai_followed
 
 
+def test_only_what_a_pasted_url_carries_counts(make_asset: MakeAsset, make_http_event: MakeEvent) -> None:
+    """A client that claims to be Slackbot and POSTs a honeytoken, or sends it in a Referer, is not a preview."""
+    decoy = make_asset(DeceptionKind.DECOY_PATH, DECOY)
+    honey = make_asset(DeceptionKind.HONEYTOKEN, "/creds.txt")
+    index = _index([decoy, honey])
+    base = {"user-agent": SLACK}
+    ev = make_http_event("/api", method="POST", body=f"token={honey.token}", ua=SLACK, headers=base)
+    assert _grade(ev, index)[:2] == (TripType.HONEYTOKEN, Provenance.DIRECT)
+    # a foreign Referer makes it "induced" (low) as before; a same-host one stays direct. Never the new passive.
+    ev = make_http_event("/api", ua=SLACK, headers={**base, "referer": f"https://x.example/?k={honey.token}"})
+    assert _grade(ev, index)[1] == Provenance.INDUCED
+    ev = make_http_event("/api", ua=SLACK, headers={**base, "referer": f"https://app.lab/?k={honey.token}"})
+    assert _grade(ev, index)[1] == Provenance.DIRECT
+    # a POST to the decoy path is not a link fetch either
+    ev = make_http_event(DECOY, method="POST", ua=SLACK, headers=base)
+    assert _grade(ev, index)[:2] == (TripType.DECOY_PATH, Provenance.DIRECT)
+    # GET / HEAD are
+    assert (
+        _grade(make_http_event(DECOY, method="HEAD", ua=SLACK, headers=base), index)[1] == Provenance.PASSIVE
+    )
+
+
 def test_browser_signals_still_win(make_asset: MakeAsset, make_http_event: MakeEvent) -> None:
     index = _index([make_asset(DeceptionKind.DECOY_PATH, DECOY)])
     h = {"user-agent": SLACK, "sec-fetch-site": "cross-site", "sec-fetch-dest": "image"}

@@ -37,7 +37,13 @@ from urllib.parse import unquote, unquote_plus
 from tokiwa.config import DeceptionSettings
 from tokiwa.deception import labyrinth
 from tokiwa.deception.gate_derive import derive_value, usable_id
-from tokiwa.deception.provenance import Provenance, field_is_link_reachable, induced_by, link_preview_bot
+from tokiwa.deception.provenance import (
+    LINK_PREVIEW_EVIDENCE_FIELDS,
+    Provenance,
+    field_is_link_reachable,
+    induced_by,
+    link_preview_bot,
+)
 from tokiwa.deception.templates import CANARY_PATH_PREFIX
 from tokiwa.deception.tokens import MIN_TOKEN_LEN, Slot, honey_values
 from tokiwa.schemas.events import Event
@@ -393,14 +399,17 @@ def _provenance(
     """``(provenance, preview bot token)``; the token is set only when the link-preview rule (#223) decided."""
     if induced:
         return Provenance.INDUCED, None
-    link_only = all(field_is_link_reachable(m.field) for m in matches)
-    if trip_type in CANARY_TRIP_TYPES and link_only:
+    if trip_type in CANARY_TRIP_TYPES and all(field_is_link_reachable(m.field) for m in matches):
         return Provenance.PASSIVE, None  # a link / <img> / form / link-preview bot can produce this (#133)
-    if link_only and index.link_preview_passive and (bot := link_preview_bot(event)) is not None:
-        # Decoy path / labyrinth / honeytoken evidence that only a link can carry (no match in a request header the
-        # client alone sets), fetched by a link-preview bot: somebody pasted the URL, the bot did not choose it (#223).
-        # A value in a header only the client can set (the canary header, a honeytoken in Authorization ...) is not
-        # ``link_only``, so those trips stay direct whatever the User-Agent says.
+    if (
+        index.link_preview_passive
+        and all(m.field in LINK_PREVIEW_EVIDENCE_FIELDS for m in matches)
+        and (bot := link_preview_bot(event)) is not None
+    ):
+        # Decoy path / labyrinth / honeytoken evidence that only a pasted URL can carry (path, query: no match in a
+        # body, Referer or a header the client alone sets), GET by a link-preview bot: somebody pasted the URL, the
+        # bot did not choose it (#223). The canary header, a honeytoken in Authorization ... stay direct whatever the
+        # User-Agent says.
         return Provenance.PASSIVE, bot
     return Provenance.DIRECT, None
 
