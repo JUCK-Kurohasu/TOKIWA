@@ -128,6 +128,7 @@ Agrupaciones de alertas relacionadas por origen, sesión y entidad.
   solo para elevarla a agente de IA / escáner; un veredicto del LLM de «humano» o «benigno» no la cambia)
 - Detalle: fase del ataque (kill chain: reconocimiento → acceso inicial → …), triaje del LLM (resumen, fundamentación, acción de respuesta recomendada),
   "evidencias de participación de IA" señaladas por el LLM y alertas relacionadas. Permite asignar el **Assignee** (Responsable) y actualizar el **Status** (Estado).
+- «Orígenes por ASN» en el detalle: si hay datos de ASN configurados (`detection.asn_csv_files`), las direcciones de origen del incidente se listan por ASN. Es **solo visualización**: un ASN contiene muchos usuarios no relacionados, por lo que no implica el mismo actor ni es base para una respuesta. Si no está configurado, lo indica.
 
 El servidor verifica que las evidencias citadas en el triaje del LLM (ID de evidencia) correspondan a eventos que existen realmente.
 

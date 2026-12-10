@@ -119,6 +119,7 @@ deception:
 | `llm_app_paths` | `/api/chat`, `/v1/chat/completions`, `/chat` | 作为提示注入监控对象的 HTTP 路径 |
 | `session_idle_timeout_seconds` | 1800 | 在此时间内没有访问则视为另一个会话 |
 | `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | 将来自同一前缀、访问同一主机、同类客户端的流量归为一个活动（campaign，ADR-0008）。用于 Web 告警去重、安全事件关联和处置提案聚合，不用于 AI 判定 |
+| `asn_csv_files` / `asn_attribution` | 未设置 / 空 | ASN 显示（Issue #250）。您放置的 IP→ASN CSV 文件路径列表（IP2Location LITE ASN 格式），以及 UI 在数据旁显示的署名行。TOKIWA 既不内置也不下载 ASN 数据，数据的许可由运维方负责。无法读取时不会阻止启动，只在日志中记录 ERROR，ASN 保持为空。ASN 仅用于显示，不用于关联、合并事件或作为处置依据 |
 | `prefix_rotation_enabled` / `prefix_rotation_window_seconds` / `prefix_rotation_min_addresses` | true / 600 / 16 | 同一 IPv6 /64 中不同的地址在窗口内达到此数量及以上时，视为在轮换地址（自动化的迹象），触发检测 `net.prefix_rotation`（启用后为 low，达到 4 倍为 medium；默认是观察模式，为 info，见下一行）。在容纳大量主机的 /64（企业内网、共享主机托管）中可能误报，请调高阈值或加入许可列表。事件的 `source.ip_prefix`（IPv4 /24、IPv6 /64）由服务器端添加，发送端的值会被丢弃 |
 | `prefix_rotation_observe_only` | true | 观察模式。阈值并非实测值，因此默认情况下 `net.prefix_rotation` 的所有告警均为 info（不创建事件，不生成建议，也不进行 LLM 分诊；告警本身会保留）。`details.severity_if_enforced` 记录“若启用则为 low / medium”，并附加标签 `observe_only`。确认数值合适后设为 `false`（low / medium） |
 | `ai_agent_threshold` | 0.7 | 判定为 AI 智能体的 AI 评分阈值 |
