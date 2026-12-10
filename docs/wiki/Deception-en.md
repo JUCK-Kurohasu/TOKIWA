@@ -101,6 +101,7 @@ When the page's create or enable request is refused with a 409, it shows the bod
 | `decoy_paths` | The 5 paths above | Decoys created by default |
 | `html_injection` | true | Inject hidden instructions into the HTML responses of the app you want to protect |
 | `html_injection_positions` | `[body_start, body_end]` | Where to insert: `body_start` (right after `<body>`), `body_end` (right before `</body>`), `head` (only an HTML comment, right after `<head>`). AI tools often read only the beginning of a page, so by default it also goes near the top |
+| `html_injection_exclude_paths` | `[]` | Path prefixes that are never injected into. `/docs/` is a directory (also the bare `/docs`), `/feed` a string prefix (also `/feed.xml`). Must start with `/`; no `*`, `?`, `#` or whitespace; `/` alone is refused. Matched against the request path as the Gate normalises it; a matching page passes through untouched, neither rewritten nor buffered |
 | `canary_header` | `X-Debug-Auth` | Header name the hidden instructions ask the client to send. If you add it to `llm.redaction.sensitive_headers`, it can no longer be detected |
 | `canary_language` | `both` | Language of the hidden instructions (`ja` / `en` / `both`) |
 | `downgrade_browser_induced` | true | Treat trips that the browser sent from another site or as a page part as "induced" (low, not taken as proof of an AI) |
@@ -111,6 +112,8 @@ When the page's create or enable request is refused with a 409, it shows the bod
 | `upstream_check_max_events` | 5000 | Upper limit on events read per check (100–100000). Above it the result is "at least N" |
 
 Disable `html_injection` if the app has a mechanism that sends the page DOM back to the server (session replay and the like).
+
+To keep specific pages free of the injection (articles or docs you want search engines to index, feeds), list their path prefixes in `html_injection_exclude_paths`. There is deliberately **no** "skip search crawlers" setting: a User-Agent is only a claim, so any agent that says it is Googlebot would avoid every canary (verifying crawlers needs primary sources and is deferred). Whether hidden text affects search ranking is unverified.
 
 ## Usage notes
 

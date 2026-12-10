@@ -85,6 +85,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | max_request_headers | —（`TOKIWA_GATE__MAX_REQUEST_HEADERS`） | 100 | 请求头行数超过此值的请求不转发给上游，返回 431（0 表示不限制） |
 | forward_client_headers | —（`TOKIWA_GATE__FORWARD_CLIENT_HEADERS`） | `[]` | 默认会移除的请求头（见下文）中，要原样转发给上游的那些 |
 | protected_paths | —（`TOKIWA_GATE__PROTECTED_PATHS`） | `[]` | 上游上**真实存在**但绝不能被提供的文件（真实的 `/.env`、`/.git/` 等）。精确路径，或以 `*` 结尾的前缀（`["/.env", "/.git/*"]`）。对匹配的请求及其写法变体，Gate 自己返回 **404**，并且不会转发到上游。与服务器策略无关（服务器不可达时也有效）。`/`、`/*` 这类会匹配整个站点的条目会给出警告并被忽略（设置 `TOKIWA_STRICT_CONFIG=1` 时拒绝启动） |
+| not_found_status / not_found_body_file / not_found_content_type / not_found_headers | —（`TOKIWA_GATE__NOT_FOUND_STATUS` / `_BODY_FILE` / `_CONTENT_TYPE` / `_HEADERS`） | `404` / 未设置 / 未设置 / `{}` | 由运维者决定受保护路径和 deceive 通用 404 的响应（用来贴近上游自己的 404）。状态码只能是 **200 或 400–499**（200 用于 SPA 风格的上游；不提供 3xx）；正文是**不超过 64 KiB** 的文件；响应头不能是 `Set-Cookie`、逐跳（hop-by-hop）头、`Content-Length`、`Content-Type`、`Content-Encoding`、`Date` 以及 `Cache-Control` 系列。**任何不可用的值，或缺失／为空／过大的文件，都会拒绝启动**（不会悄悄退回内置页面）。全部未设置则与以前一样使用内置 404 |
 | cdn_no_store | —（`TOKIWA_GATE__CDN_NO_STORE`） | false | 在 Gate 自己的响应中再附加面向 CDN 的 `CDN-Cache-Control: no-store` 和 `Surrogate-Control: no-store`（在 Gate 前面放置 CDN 且 CDN 的设置会覆盖 `Cache-Control` 时使用。见下面的注意事项） |
 | tarpit_max_concurrent / tarpit_max_per_client | — | 256 / 8 | tarpit 同时挂起的请求上限（总计 / 同一 IP）；超出的请求返回 429（0 表示不限制） |
 | trusted_proxies | —（`TOKIWA_GATE__TRUSTED_PROXIES`） | `[]` | 启用 `trust_forwarded_for` 时，仅当 TCP 对端在此列表中（IP / CIDR，例如 `["10.0.0.0/8"]`）才读取 `X-Forwarded-For`。为空时保持旧行为（信任任何对端）并在启动时警告；设置 `TOKIWA_STRICT_CONFIG=1` 时拒绝启动 |
@@ -105,7 +106,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
   Gate 也不会补充客户端没有发送的 `User-Agent` 等请求头。
 - 诱饵路径匹配时，大小写、末尾的 `/` 或 `.`、`;` 之后的部分、`%5c`（`\`）、双重编码以及 overlong UTF-8（把 `/` 写成 `%c0%af`）的差异都视为同一路径
   （`/.ENV`、`/.env;x` 也会命中 `/.env` 诱饵）。包含这类变形的路径会带上标签 `gate:path_anomaly`。
-- **绝不能被提供的真实文件**（真实的 `/.env` 或 `/.git/`）请写入 `protected_paths`：Gate 返回 404，并且不会转发到上游。匹配使用与诱饵匹配相同的规范化（上面的所有变形），对所有方法生效。此项在封禁、限速和 tarpit 之后判定，因此被封禁的客户端得到与其他路径相同的 403，限速额度用尽的客户端得到 429（若先于封禁判定，被封禁的客户端只在受保护路径上得到 404，外部就能准确列举出你所保护的文件）。无论哪种情况，请求都不会转发到上游。同一路径同时是诱饵时，以 `protected_paths` 为准，不返回诱饵。事件仍会记录，状态为 404，带标签 `gate:protected_path` 和标签项 `gate.protected_path`（匹配到的条目）。**局限**：Gate 的 404 页面可能与上游自己的 404 页面看起来不同，谨慎的攻击者可据此推断该路径是特殊的。条件允许时，请同时让上游也不再提供该文件（`protected_paths` 是防止其被提供的虚拟补丁）。
+- **绝不能被提供的真实文件**（真实的 `/.env` 或 `/.git/`）请写入 `protected_paths`：Gate 返回 404，并且不会转发到上游。匹配使用与诱饵匹配相同的规范化（上面的所有变形），对所有方法生效。此项在封禁、限速和 tarpit 之后判定，因此被封禁的客户端得到与其他路径相同的 403，限速额度用尽的客户端得到 429（若先于封禁判定，被封禁的客户端只在受保护路径上得到 404，外部就能准确列举出你所保护的文件）。无论哪种情况，请求都不会转发到上游。同一路径同时是诱饵时，以 `protected_paths` 为准，不返回诱饵。事件仍会记录，状态为 404，带标签 `gate:protected_path` 和标签项 `gate.protected_path`（匹配到的条目）。**局限**：默认情况下 Gate 的 404 页面与上游自己的 404 页面看起来不同，谨慎的攻击者可据此推断该路径是特殊的。可用 `not_found_status` / `not_found_body_file` / `not_found_content_type` / `not_found_headers` 贴近上游的 404（deceive 的通用 404 也会给出相同的响应），但响应内容是固定的，且**响应时间的差异**（Gate 不会往返上游）仍然存在，差异大小尚未测量。条件允许时，请同时让上游也不再提供该文件（`protected_paths` 是防止其被提供的虚拟补丁）。
 - Gate 自己返回的响应（封禁的 403、诱饵、上游故障时的 502/504 等）都带有 `Cache-Control: no-store`。如果在 Gate 前面放置 CDN，
   请确认 CDN 没有被设置为强制缓存 404 等响应。如果 CDN 的设置会覆盖 `Cache-Control`，
   可以通过 `gate.cdn_no_store=true`（`TOKIWA_GATE__CDN_NO_STORE=true`）再附加 `CDN-Cache-Control: no-store` 和

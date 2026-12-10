@@ -23,6 +23,11 @@ def html_injection_positions() -> list[str]:
     return list(dict.fromkeys(get_settings().deception.html_injection_positions))
 
 
+def html_injection_exclude_paths() -> list[str]:
+    """Path prefixes the Gate does not inject into (``deception.html_injection_exclude_paths``, audit #223), de-duplicated."""
+    return list(dict.fromkeys(get_settings().deception.html_injection_exclude_paths))
+
+
 async def build_gate_decoys() -> tuple[list[DecoyRoute], str | None]:
     """Return (decoy routes served by the gate, optional HTML snippet injected into upstream HTML)."""
     if not get_settings().deception.enabled:
