@@ -3,14 +3,14 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-10（判断なしで振れる Issue の続き。#234 の一部は PR JUCK-Kurohasu/TOKIWA#256 で 2026-12-10 に **main へマージ済み**（`d493026`）、#247・#194・#245（A・B・D）・#244（署名側）は draft PR JUCK-Kurohasu/TOKIWA#257（下の最初の節、未マージ）。前回の「要判断」4 件の PR JUCK-Kurohasu/TOKIWA#255 は 2026-12-10 に **main へマージ済み**（`d81edcc`）。HANDOFF 更新 PR JUCK-Kurohasu/TOKIWA#254、監査残タスク 15 件の PR JUCK-Kurohasu/TOKIWA#253 は 2026-12-09、後片付けの PR JUCK-Kurohasu/TOKIWA#252 は 2026-12-08、P3・P4・P5 の PR JUCK-Kurohasu/TOKIWA#251 は 2026-12-07 にマージ済み。それ以前の PR もすべて main にマージ済み）
+最終更新: 2026-12-10（判断なしで振れる Issue の続き。#234 の一部は PR JUCK-Kurohasu/TOKIWA#256 で 2026-12-10 に **main へマージ済み**（`d493026`）、#247・#194・#245（A・B・D）・#244（署名側）は PR JUCK-Kurohasu/TOKIWA#257 で 2026-12-10 に **main へマージ済み**（`98ad08e`。下の最初の節）。マージ後に #247・#194 を閉じ、#245・#244・#234 は残りをコメントして開けたまま。前回の「要判断」4 件の PR JUCK-Kurohasu/TOKIWA#255 は 2026-12-10 に **main へマージ済み**（`d81edcc`）。HANDOFF 更新 PR JUCK-Kurohasu/TOKIWA#254、監査残タスク 15 件の PR JUCK-Kurohasu/TOKIWA#253 は 2026-12-09、後片付けの PR JUCK-Kurohasu/TOKIWA#252 は 2026-12-08、P3・P4・P5 の PR JUCK-Kurohasu/TOKIWA#251 は 2026-12-07 にマージ済み。それ以前の PR もすべて main にマージ済み）
 状態: **第 1 波はすべて main にマージ済み**。GitHub Actions の CI 全ジョブ緑（#242 の head で確認）。
 **第 2 波の仕様**（`docs/tasks/wave2-*.md`）は一部が古い（Alembic は #162 で導入済み、retention は #80、web_spray は #75、scoring-tuning は
 下の P7、live-llm-eval は実 LLM 群と重なる）。第 2 波を別の山として扱わず、**監査の残りを下の作業パッケージで進める**。§0 は経緯として残す。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
 
-## 判断なしで振れる Issue の続き（2026-12-10、ブランチ `claude/optimistic-lovelace-v7xlvq`。#234 は PR JUCK-Kurohasu/TOKIWA#256 で main へマージ済み、残りは draft PR JUCK-Kurohasu/TOKIWA#257）
+## 判断なしで振れる Issue の続き（2026-12-10、ブランチ `claude/optimistic-lovelace-v7xlvq`。#234 は PR JUCK-Kurohasu/TOKIWA#256、残りは PR JUCK-Kurohasu/TOKIWA#257 で 2026-12-10 03:24Z に main へマージ済み（`98ad08e`））
 
 - **ユーザーの指示（2026-12-10）**: 「他の解決できそうなissueを進めつつ、それが完了したらHANDOFFも修正で」。開いている Issue のうち、
   本文に推奨案があって判断の要らない部分だけを選んだ。3 レーン（Sonnet・worktree）で作り、統合者（メインのセッション）が 1 本ずつ `--no-ff` で統合。
@@ -45,8 +45,9 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   - #244: Gate → サーバーの TLS で実際に使われる鍵交換グループ（X25519MLKEM768 か）は未確認（Docker と OpenSSL 3.5 以降が要る）。ML-DSA が入った最初の `cryptography` の版も未確認。
 - **見送った Issue と理由**: #246・#248・#236・#223 は選択肢の判断が要る。#250 はデータソースが決まっていない。#220・#221 は外部ネットワークと一次資料が要る。
   ADR が先に要るもの（P7・P9・P12: #219・#209・#210・#225・#203・#192・#183・#197・#195 ほか）。#185・#188・#191・#201 は残りが設計作業。
-- **マージ後の Issue の扱い（提案）**: #247・#194 は閉じてよい。#245（C 保存時の暗号化）・#244（TLS 側の確認）・#234（同時会話数の上限、分単位レートがワーカーごと）は残りを書いて開けたまま。
-- **次の一手（ユーザーの指示待ち）**: #257 のレビュー・マージ → 上の Issue へのコメント・クローズ。その後は要判断の Issue（上の「見送った」）と P7・P9・P10・P12 の ADR。
+- **マージ後の Issue の扱い（2026-12-10、ユーザーの「推奨どおりで進めて」で実施）**: #247・#194 は実装内容と TODO(verify) をコメントして **閉じた**。#245（C 保存時の暗号化）・#244（TLS 側の確認）・#234（同時会話数の上限、分単位レートがワーカーごと）は残りをコメントして **開けたまま**。
+  #247 で対象外にした形（Java の `-D...password=X`、PowerShell の `-Password X`、`psexec /p`、podman / nerdctl）は Issue にしていない（必要なら起票）。
+- **次の一手（ユーザーの指示待ち）**: 要判断の Issue（上の「見送った」）、P7・P9・P10・P12 の ADR、開けたままの残り（#245 C・#244 TLS・#234）。#244 の TLS 確認と #245 の lab の `/data` は Docker のある環境で。
 
 ## 要判断 4 件の実装（2026-12-09、ブランチ `claude/optimistic-lovelace-v7xlvq` を main `bd15a4b` から作り直し、PR JUCK-Kurohasu/TOKIWA#255 は 2026-12-10 01:39Z に main へマージ済み（`d81edcc`））
 
