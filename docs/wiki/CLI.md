@@ -116,26 +116,35 @@ DB はスキーマの版を持ち、サーバーは古い版の DB では起動�
 
 ## tokiwa backup create / verify / restore
 
-`tokiwa backup create --out DIR [--keys-only]` は `DIR/tokiwa-backup-<UTC 時刻>/` に、SQLite の DB（オンラインバックアップ API。稼働中でも一貫。`-wal`/`-shm` なしの 1 ファイル）、`secret.key`、`deception.key`、あれば `gate-policy-signing.key`・`gate-policy-signing-mldsa65.key`（#244 のハイブリッド署名）・`llm.key`、`manifest.json`（作成時刻・バージョン・スキーマの版・ユーザー数・各ファイルの SHA-256）を作ります。作成後に `PRAGMA integrity_check` とユーザー数 > 0 を確認し、失敗したらバックアップを残しません。`tokiwa backup verify BACKUP_DIR` はマニフェストのハッシュ・`integrity_check`・ユーザー数を確かめるだけで何も変えません。`tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` は検証してから戻します。
+`tokiwa backup create --out DIR [--keys-only]` は `DIR/tokiwa-backup-<UTC 時刻>/` に、SQLite の DB（オンラインバックアップ API。稼働中でも一貫。`-wal`/`-shm` なしの 1 ファイル）、`secret.key`、`deception.key`、あれば `gate-policy-signing.key`・`gate-policy-signing-mldsa65.key`（#244 のハイブリッド署名）・`llm.key`・`audit-subject.key`（#236。`tokiwa data purge|export` の監査ログ用ハッシュの鍵。初回の purge / export 後に存在）、`manifest.json`（作成時刻・バージョン・スキーマの版・ユーザー数・各ファイルの SHA-256）を作ります。作成後に `PRAGMA integrity_check` とユーザー数 > 0 を確認し、失敗したらバックアップを残しません。`tokiwa backup verify BACKUP_DIR` はマニフェストのハッシュ・`integrity_check`・ユーザー数を確かめるだけで何も変えません。`tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` は検証してから戻します。
 
 - **秘密が平文で入ります**（JWT 署名鍵・デセプションの鍵リング・Gate のポリシー署名鍵・パスワードと API トークンのハッシュを含む DB）。ファイル 600・ディレクトリ 700 で作り、CLI は中身を表示しませんが、TOKIWA は暗号化しません。ホストの外へ出す前に暗号化してください。マニフェストのハッシュは事故（途中で切れたコピーなど）の検出用で、改ざんの検出ではありません。
 - 復元は **サーバーを止めてから**。復元先の DB にユーザーがいる、または `-shm`/`-wal` が隣にある（動いている・落ちた）ときは `--force` なしでは拒否（終了コード 2）。`--force` でも、置き換える前の DB・鍵は `*.before-restore-<時刻>` に残します。鍵ファイルは 600 に直します。復元した DB が古い版なら `tokiwa db status` / `db upgrade`。
 - PostgreSQL 構成では DB を取らず、`--keys-only` を付けない限り `create` は拒否します（鍵だけのバックアップを完全なバックアップと取り違えないため）。DB は `pg_dump` / `pg_restore`（`docs/deploy.md` §7）。SQLite のバックアップを PostgreSQL 構成へ戻すことも拒否します（`--keys-only` で鍵だけ戻せます）。
 - 終了コード: 0 成功 / 1 エラー（検証失敗など） / 2 拒否（`--force` が要る・PostgreSQL・サーバー稼働の疑い）。
 
-## tokiwa data purge / export
+## tokiwa data purge / export / audit-lookup
 
 ```bash
-tokiwa data purge  [--ip IP] [--session ID] [--before 2026-11-01] [--yes]   # 既定は件数だけ表示（dry run）
-tokiwa data export [--ip IP] [--session ID] [--before ...] [--out subject.jsonl]
+tokiwa data purge  [--ip IP | --cidr 203.0.113.0/24] [--session ID] [--before 2026-11-01] [--yes]   # 既定は件数だけ表示（dry run）
+tokiwa data export [--ip IP | --cidr CIDR] [--session ID] [--before ...] [--out subject.jsonl]
+tokiwa data audit-lookup --ip IP | --cidr CIDR | --session ID     # この対象を過去に purge / export したか
 ```
 
-特定の送信元 IP・アクターセッション・期間について、保存されたデータをまとめて削除・書き出しします（本人からの開示・削除の依頼、
-誤って取り込んだ顧客データの除去など）。条件は AND で組み合わせます。対象: `events`・`actor_sessions`・`deception_trips` は行を削除、
-`alerts` は `details` を消去（インシデントとの紐付けのため行は残す）、`llm_calls` はプロンプト・応答本文だけを消去（費用の記録は残す）。
-LLM の記録は IP / セッション ID を語の境界つきで照合します（`10.0.0.1` は `10.0.0.15` に一致しない）。`export` は JSONL
-（1 行 1 レコード `{"table": ..., "row": {...}}`）で、`--out` のファイルは権限 600。どちらも監査ログに actor `cli` で残ります。
-インシデントの概要文・コパイロットの会話・バックアップは対象外です。
+特定の送信元 IP（または `--cidr` のネットワーク）・アクターセッション・期間について、保存されたデータをまとめて削除・書き出しします（本人からの開示・削除の依頼、誤って取り込んだ顧客データの除去など）。条件は AND で組み合わせます（`--ip` と `--cidr` はどちらか一方）。対象（#236 で拡大）:
+
+- `events`・`actor_sessions`・`deception_trips`: 行を削除。
+- `alerts`: 行は残す（インシデントとの紐付けのため）。送信元 IP が対象なら `source_ip` を NULL に・`details` を消去。`entities` の該当エントリは削除、タイトル・説明・LLM の判定（triage）・タグの中の対象は `[purged]` に置換。
+- `incidents`: `source_ips` の該当エントリを削除。タイトル・要約・LLM 分析・タグの中の対象を `[purged]` に置換（行は残す）。
+- コパイロットの会話・メッセージ: 本文・ツール結果（`blocks`）・会話タイトルの中の対象を `[purged]` に置換。
+- 閲覧ログ（`access_log`）: `filters`（絞り込みに入力された値）と `target` の中の対象を置換。閲覧者のクライアントアドレスは保存していない（記録するのは利用者名）ので、ほかに消すものはありません。
+- `llm_calls`: プロンプト・応答の本文だけを消去（費用の記録は残す）。本文は `retention.llm_calls_body_days`（既定 7 日）で自動的にも消えます（#236 の「本文の短期保持」は実装済み）。
+
+自由文の照合は IP を `ipaddress` で解析して比べます。IPv4 射影 IPv6・展開形の IPv6 は同じアドレスとして扱い、`10.0.0.1` は `10.0.0.10` に一致しません（`1.2.3.4:8080` のようなポート付きも拾います）。セッション ID は語単位の完全一致です。**見つからないもの**: 16 進・整数・8 進・URL エンコードなど別の表記の IP、IPv6 のゾーン ID（`fe80::1%eth0` の `%eth0` は残る）、base64 や圧縮データの中。`--before` だけの指定は探す対象が無いので、これらのテキスト系テーブルは変更しません（保持期間で消えます）。dry run はテーブルごと・フィールドごとの件数を表示して何も変えません。`export` は同じ行を列挙し（テキスト系は対象を含むフィールドだけ）、JSONL（1 行 1 レコード `{"table": ..., "row": {...}}`）で、`--out` のファイルは権限 600 です。
+
+**監査ログに対象は平文で残しません**（#236）。`data.purge` / `data.export`（dry run を含む。actor `cli`）には、対象の種別と `HMAC-SHA256(鍵, "<種別>:<正規化した値>")` の先頭 32 桁（16 進）、件数だけを書きます。鍵はデータディレクトリの `audit-subject.key`（初回に 600 で自動作成。`secret.key` とは別なので JWT 鍵を替えても影響しません。`tokiwa backup` の対象です）。`tokiwa data audit-lookup` が同じ計算をして、該当する実行（日時・動作・件数）を表示します。CIDR は文字列そのもので計算するため、`--cidr` で行った実行は `--ip` では見つかりません。鍵を失う（バックアップから戻していない）と照合できなくなります。#236 以前に平文で書かれた項目は書き換えません（監査ログは改ざん検知のための記録）。古い項目は `retention.audit_days` で期限切れにしてください。`--out` のパスも記録しません。
+
+**対象外**: 宛先（`dest_ip`）にだけ対象が出るイベントや他のイベント本文中の言及、`response_actions`（ブロック等の実施記録と承認者）、通知の送信待ち（`notify_outbox`）、監査ログ、バックアップ。表示時の IP 仮名化は未実装です（P10 のポリシー ADR で決めます）。
 
 ## tokiwa retention run / status / vacuum
 
