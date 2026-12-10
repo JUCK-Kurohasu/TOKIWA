@@ -134,6 +134,17 @@ tokiwa data export [--ip IP] [--session ID] [--before ...] [--out subject.jsonl]
 
 用于确认和手动执行按保留期限的自动删除（[配置参考](Configuration-zh) 中的 `retention.*`）。`tokiwa retention run --dry-run` 只显示会删除多少条，不做任何更改（加 `--pressure` 还可查看磁盘空间紧张时采用较短保留期的结果）。不加 `--dry-run` 则不等待启动后的延迟，立即删除（未关闭的事件（incident）、处于提议中或生效中的响应、欺骗（Deception）触发的证据、审计日志均不会删除；操作会以 actor `retention` 记入审计日志）。`tokiwa retention status` 显示可用空间和上次运行的结果；`tokiwa retention vacuum --yes` 把 SQLite 的空间归还给操作系统（需要与 DB 同样大小的空闲空间，运行期间会锁定写入；不加 `--yes` 则只做确认）。定期任务的首次删除被推迟，以避免在更新之后立刻执行。
 
+## tokiwa gate policy-key
+
+显示服务器策略签名的 **公钥**（要固定（pin）到 Gate 上的值；在服务器主机 / 容器上运行；没有密钥时会创建）。`--json` 输出 JSON。
+
+```bash
+tokiwa gate policy-key [--json] [--mldsa]
+```
+
+加上 `--mldsa` 还会创建用于混合签名的 ML-DSA-65 密钥（`gate-policy-signing-mldsa65.key`，权限 600）并显示 `mldsa65:<指纹>`（不加时，已有的密钥会显示，没有则不创建）。
+在 Gate 上同时固定两者：`ed25519:<密钥>,mldsa65:<指纹>`。在无法使用 ML-DSA 的环境会报错退出（Ed25519 密钥会先显示）。ML-DSA 密钥需要另行备份。详见 [传感器](Sensors-zh)。
+
 ## tokiwa gate derive-key
 
 `tokiwa gate derive-key` 会显示用于 `deception.gate_derive_key` 的新随机密钥（64 位十六进制）。加上 `--fingerprint` 则显示该进程中已配置密钥的指纹（密钥 HMAC 的前 8 位；不会显示密钥本身），可用来在服务器和各个 Gate 之间比对（不一致时 Gate 不会下发诱饵。[欺骗防御](Deception-zh)）。

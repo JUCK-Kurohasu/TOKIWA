@@ -149,6 +149,13 @@ Operational knobs that exist only on the CLI: `--upstream-timeout` (30 seconds),
   `GET /api/v1/gate/policy-key`, and set it in the Gate's `TOKIWA_GATE__POLICY_PUBLIC_KEY` **over a trusted path such as the server console**.
   A Gate without it accepts policies as before, but `policy.policy_signature` in its health shows `unverified`. To rotate the key, first add the new key to the
   Gates' pins (keeping the old one), delete the server's key file, and remove the old key once every Gate has the new one.
+- **Hybrid policy signature (Ed25519 + ML-DSA-65)**: an optional addition for the day a quantum computer can derive the long-lived pinned key's private half and sign a fake policy.
+  Run `tokiwa gate policy-key --mldsa` on the server: it creates an ML-DSA-65 key (`gate-policy-signing-mldsa65.key`, mode 600; **back it up separately** - `tokiwa backup` does not include it yet)
+  and prints `mldsa65:<fingerprint>` (the SHA-256 of the public key). Put **both** in a Gate's pin, `ed25519:<key>,mldsa65:<fingerprint>`, and that Gate accepts a policy **only when both signatures verify**
+  (only one of them, an answer with the ML-DSA part stripped, an answer in the old header-only form, a signature made for another context, or a public key whose fingerprint does not match are all refused, and the last good policy stays in force).
+  An ML-DSA signature is about 4.4 KB and does not fit in a response header, so only a Gate with an ML-DSA pin sends `X-Tokiwa-Policy-Envelope: 1` and receives the signatures inside the body.
+  **Gates with no pin, or an Ed25519-only pin, work exactly as before.** Where ML-DSA is unavailable (for example a distribution `cryptography` linked against an old OpenSSL), a Gate with an ML-DSA pin stops at start-up with a clear error.
+  Whether the TLS key exchange from the Gate to the server is post-quantum (hybrid) is not verified. Details: `docs/gate.md` section 5.
 - **When the server is unreachable, and policy anomalies**: when the server goes 2 minutes (`gate.server_degraded_after_minutes`) without confirming the policy,
   the body of `/__tokiwa/health` becomes `degraded` (only the operator-facing body; HTTP stays 200). When the server is back, the Gate reports how long it ran with no policy, with the saved file and
   with the last policy. It also reports signature verification failures, rollbacks to an older policy and the sudden disappearance of blocks or decoys, which become

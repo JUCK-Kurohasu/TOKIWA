@@ -149,6 +149,13 @@ Opciones operativas disponibles solo en la CLI: `--upstream-timeout` (30 s), `--
   `GET /api/v1/gate/policy-key` de administrador, y se define en `TOKIWA_GATE__POLICY_PUBLIC_KEY` de Gate **por una vía de confianza, como la consola del servidor**.
   Un Gate sin ella acepta las políticas como antes, pero `policy.policy_signature` en su estado muestra `unverified`. Para cambiar la clave, añada primero la nueva
   a las claves fijadas en los Gate (conservando la antigua), borre el archivo de clave del servidor y quite la antigua cuando todos los Gate tengan la nueva.
+- **Firma híbrida de la política (Ed25519 + ML-DSA-65)**: una mejora opcional para el día en que un ordenador cuántico pueda obtener la clave privada a partir de la clave pública fijada, de larga vida, y firmar una política falsa.
+  Ejecute `tokiwa gate policy-key --mldsa` en el servidor: crea una clave ML-DSA-65 (`gate-policy-signing-mldsa65.key`, permisos 600; **haga su copia de seguridad aparte**, `tokiwa backup` todavía no la incluye)
+  y muestra `mldsa65:<huella>` (el SHA-256 de la clave pública). Si en el pin de un Gate pone **las dos**, `ed25519:<clave>,mldsa65:<huella>`, ese Gate acepta una política **solo si las dos firmas son válidas**
+  (se rechaza si solo hay una, si se quitó la parte ML-DSA, si la respuesta usa el formato antiguo solo con cabeceras, si la firma se hizo para otro contexto o si la huella de la clave pública no coincide; se sigue usando la última política buena).
+  Una firma ML-DSA ocupa unos 4,4 KB y no cabe en una cabecera de respuesta; por eso solo un Gate con pin ML-DSA envía `X-Tokiwa-Policy-Envelope: 1` y recibe las firmas dentro del cuerpo.
+  **Los Gates sin pin, o con pin solo Ed25519, funcionan exactamente igual que antes.** Donde ML-DSA no esté disponible (por ejemplo, un `cryptography` de la distribución enlazado con un OpenSSL antiguo), un Gate con pin ML-DSA se detiene al arrancar con un error claro.
+  Está sin verificar si el intercambio de claves TLS de Gate al servidor es poscuántico (híbrido). Detalles: `docs/gate.md`, sección 5.
 - **Cuando no hay conexión con el servidor y anomalías de la política**: si el servidor pasa 2 minutos (`gate.server_degraded_after_minutes`) sin confirmar la política,
   el cuerpo de `/__tokiwa/health` pasa a `degraded` (solo el cuerpo dirigido a operadores; HTTP sigue en 200). Cuando el servidor vuelve, Gate informa de cuánto tiempo funcionó sin política, con el archivo guardado y
   con la última política. También informa de fallos de verificación de la firma, retrocesos a una política anterior y la desaparición repentina de bloqueos o señuelos, que en el servidor

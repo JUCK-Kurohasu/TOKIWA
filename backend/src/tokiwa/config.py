@@ -675,6 +675,9 @@ class GateSettings(BaseModel):
     # one. Unset: policies are accepted without verification (health / stats say `unverified`; startup warns).
     # policy_public_key_file: one key per line. A named file that is missing or holds no key refuses startup
     # (a typo must not quietly turn verification off).
+    # Issue #244 (hybrid): add ``mldsa65:<64 hex>`` (the SHA-256 of the server's ML-DSA-65 public key, printed by
+    # `tokiwa gate policy-key --mldsa`) next to the ed25519 key and the Gate accepts a policy only if BOTH signatures
+    # verify; it then asks the server for the envelope form. An mldsa65 pin without an ed25519 key refuses startup.
     policy_public_key: str | None = None
     policy_public_key_file: Path | None = None
     # Audit #190: when no policy has been confirmed by the server (200 / 304 that passed the checks) for this many

@@ -33,7 +33,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | token_file | `--token-file` | なし | 変更（mtime/サイズ/inode）時と 401 受信時に読み直す。空・読めないときは直前のトークンを維持 |
 | ingest_token | `--token-file` / env（`--token` は非推奨） | なし | scope `ingest` と `gate` が必要（`token create` の既定は `ingest` のみなので `--scope gate` を明示）。`--token` は引数が `ps`・`docker inspect` に見えるので起動時に警告する（監査 #143、docs/deploy.md §4） |
 | allow_insecure_server | `--allow-insecure-server` | false | `server_url` が **非ループバックへの平文 `http://`**（または `https://` で `verify_tls=false`）のとき、Gate は起動時に警告する（API トークンが平文で流れ、経路上の誰でもサーバーになりすませる。サーバーが返すポリシーが保護対象サイトの応答を決める）。`TOKIWA_STRICT_CONFIG=1` なら起動拒否（`trusted_proxies` と同じ型）。docker 内部ネットワーク・VPN など経路が私的なら true にして警告・拒否を止める。ループバックは `localhost` / `*.localhost` / ループバック IP リテラルだけ（名前解決はしない。`http://tokiwa:8788` は非ループバック）。同梱の deploy / lab compose の Gate は明示的に true |
-| policy_public_key / policy_public_key_file | `--policy-public-key` / `--policy-public-key-file` | なし | サーバーのポリシー署名鍵（公開鍵）のピン留め（§5「ポリシーの署名」）。値は `ed25519:<base64>`、複数ならカンマ / 空白区切り、ファイルは 1 行 1 鍵。**設定すると**署名のない・鍵が違う・改ざんされたポリシー（取得分も保存ファイルも）を拒否して最後の正しいポリシーを使い続ける。未設定は従来どおり無検証で受け入れ（health / stats は `unverified`、起動時に警告）。鍵が書式エラー・ファイルが無い / 空だと起動を拒否（誤記が黙って検証オフにならない） |
+| policy_public_key / policy_public_key_file | `--policy-public-key` / `--policy-public-key-file` | なし | サーバーのポリシー署名鍵（公開鍵）のピン留め（§5「ポリシーの署名」）。値は `ed25519:<base64>`、複数ならカンマ / 空白区切り、ファイルは 1 行 1 鍵。`mldsa65:<64 桁の 16 進>`（ML-DSA-65 公開鍵の SHA-256）を足すと **Ed25519 と ML-DSA-65 の両方** の署名を要求する（§5「ハイブリッド署名」。`ed25519:` が無い `mldsa65:` だけの指定、ML-DSA が使えない環境は起動拒否）。**設定すると**署名のない・鍵が違う・改ざんされたポリシー（取得分も保存ファイルも）を拒否して最後の正しいポリシーを使い続ける。未設定は従来どおり無検証で受け入れ（health / stats は `unverified`、起動時に警告）。鍵が書式エラー・ファイルが無い / 空だと起動を拒否（誤記が黙って検証オフにならない） |
 | sensor_id | `--sensor-id` | gate-1 | イベントの `sensor_id` |
 | capture_body_bytes | `--capture-body-bytes` | 4096 | 本文の先頭の捕捉バイト数。0 で本文捕捉なし（末尾も捕捉しない） |
 | capture_field_chars | env / YAML | 8192 | パス・クエリ・各ヘッダ値（UA・Referer・Host も）で、伏字のあとに残す先頭の文字数（#185）。`llm.redaction.max_field_chars`（2048、LLM プロンプトの大きさ）とは別 |
@@ -415,7 +415,7 @@ TLS を中継するプロキシ、DNS の乗っ取り）で、ポリシー取得
 - 鍵を作れない・読めない（読み取り専用の data_dir、壊れたファイル）ときも**ポリシー配信は止めない**: 署名なしで返してエラーを記録する。
   鍵をピン留めした Gate は署名なしを拒否するので、直るまで最後のポリシーを使い続ける。
 - **公開鍵の取り出し**（管理者だけ）: サーバーのホスト / コンテナで `tokiwa gate policy-key`（`--json` も可。鍵が無ければ作る）、または
-  `GET /api/v1/gate/policy-key`（admin ロール）。出力の `ed25519:...` を各 Gate の `TOKIWA_GATE__POLICY_PUBLIC_KEY`（または
+  `GET /api/v1/gate/policy-key`（admin ロール）。出力の `ed25519:...`（ハイブリッドにするなら `--mldsa` を付けて `mldsa65:...` も。下の「ハイブリッド署名」）を各 Gate の `TOKIWA_GATE__POLICY_PUBLIC_KEY`（または
   `--policy-public-key` / ファイル）に設定する。**鍵は信頼できる経路（サーバーのコンソール・構成管理）で渡すこと**。ポリシーと同じ信用できない経路で
   取った鍵では意味がない。`gate` スコープのトークンでは取れない（Gate ホストは公開鍵を知っていればよく、API は管理者用）。
 - **ピン留めあり**: 署名なし・書式不正・鍵 ID が未知・署名不一致の応答は拒否し、**最後の正しいポリシーを維持**する（ログ ERROR、`/__tokiwa/health` の
@@ -434,6 +434,58 @@ TLS を中継するプロキシ、DNS の乗っ取り）で、ポリシー取得
   **鍵ファイルを失った場合も同じ**なので、DB と一緒にバックアップする（docs/deploy.md §7）。
 - **署名が保証しないこと**: ① 鮮度（古い応答を録っておいて再生しても、同じ内容なら署名は正しい。巻き戻し検知は別 — 下記）。② 署名したサーバー自身が
   侵害された場合。③ gate トークンの漏えい（§5 冒頭）。署名は「経路上・保存ファイル上の改ざん」への対策で、サーバー側の入力の検証ではない。
+
+#### ハイブリッド署名: Ed25519 + ML-DSA-65（Issue #244）
+
+量子計算機が現実になったとき、署名に対する脅威は「その時点での偽造」（ピン留めした Ed25519 の公開鍵から秘密鍵を求めて偽ポリシーに署名する）。
+暗号文と違って「今録って後で解読」は署名に当てはまらず、ポリシーの寿命は数秒〜数分なので、過去の署名が後から破られても実害はない。
+ただしピン留めする公開鍵は長く使われ、全 Gate の設定の差し替えには時間がかかるため、アルゴリズムを足せる形を先に作った（任意。入れなければ何も変わらない）。
+鍵は `cryptography`（`>=51`）の `mldsa.MLDSA65PrivateKey` / `MLDSA65PublicKey`（FIPS 204）。新しい依存はない。
+
+- **受け入れ条件（AND）**: Gate のピン留めに `mldsa65:` が **ある** ときだけ有効。そのとき Ed25519 の署名 **と** ML-DSA-65 の署名の **両方** が通った応答だけを受け入れる。
+  アルゴリズムの **内側** は OR（鍵の入れ替え中に Ed25519 を 2 本、ML-DSA の指紋を 2 本ピン留めしてよく、それぞれ 1 つ通ればよい）。
+  ML-DSA だけのピン留め（`ed25519:` 無し）は設定エラー（Ed25519 の側が無検証になるため）。
+- **拒否するもの**（最後の正しいポリシーを維持し、`gate.health` の `rejected` と `/__tokiwa/health` の `policy.last_rejection` に理由）:
+  | 応答 | 理由（`last_rejection`） |
+  |---|---|
+  | ML-DSA の署名を剥がした封筒（Ed25519 は正しい） | `mldsa_signature_missing` |
+  | 従来のヘッダ形式（Ed25519 の署名がヘッダにあるだけ）・封筒でない本文。サーバーが ML-DSA 鍵を持たないとき・間で書き換えられたときもこうなる | `envelope_missing` |
+  | ML-DSA は正しく Ed25519 が不正（偽の署名・ピン留めにない鍵 ID） | `signature_invalid` / `unknown_key_id` |
+  | ML-DSA の署名を別のコンテキスト文字列で作った | `mldsa_signature_invalid` |
+  | 封筒の公開鍵の SHA-256 がピン留めの指紋と違う（攻撃者が自分の鍵で署名） | `mldsa_key_not_pinned` |
+  | 公開鍵は合うが署名が別の鍵・別のバイト列のもの | `mldsa_signature_invalid` |
+  | 壊れた封筒（未知の `format`・base64 でない・鍵 / 署名の長さが違う） | `envelope_malformed` / `mldsa_malformed` |
+  | Gate の ML-DSA が実行時に使えない | `mldsa_unavailable`（通常は起動時に止まるので出ない） |
+  ヘッダ形式へのフォールバックは **しない**（ML-DSA を固定した Gate がヘッダ形式の Ed25519 だけで受け入れると、リクエストヘッダを落とすだけでハイブリッドを無効にできる）。
+- **署名を応答ヘッダに入れない**: ML-DSA-65 の署名は 3,309 バイト（base64 で約 4.4 KB）で、間に nginx などがあると応答ヘッダの上限（`proxy_buffer_size` の既定 4〜8 KB）を超えて 502 になりうる。
+  ML-DSA を固定した Gate だけがリクエストヘッダ `X-Tokiwa-Policy-Envelope: 1` を付け、サーバー（ML-DSA 鍵があるとき）は **封筒** を返す
+  （`Content-Type: application/vnd.tokiwa.policy-envelope+json`）:
+  ```json
+  {"format": 1, "policy_b64": "<署名した本文のバイト列そのもの（base64）>",
+   "ed25519": {"key_id": "...", "signature": "<DOMAIN + 本文への署名>"},
+   "mldsa65": {"public_key": "<生の公開鍵 1952 バイト（base64）>", "signature": "<本文への署名>"}}
+  ```
+  Gate は `policy_b64` を復号したバイト列に対して両方を検証し、そのバイト列だけを `GatePolicy` として読む（再整形も正規化もない）。
+  **要求しない Gate（古い Gate・Ed25519 だけのピン留め・ピン留め無し）には従来の応答をそのまま返す**（`Vary: X-Tokiwa-Policy-Envelope` が付くだけ）。
+  304（`If-None-Match`）は従来どおり、本文も署名も無い。
+- **ピン留め = 公開鍵の指紋**: `mldsa65:<64 桁の 16 進>` = 生の公開鍵（1952 バイト）の SHA-256。公開鍵そのものは設定に貼るには長い（base64 で約 2.6 KB）ので、封筒で運び、
+  Gate が **指紋と照合してから** その鍵で検証する。`ed25519:` の書式はそのまま。複数は `,` か改行で並べる。
+- **ドメイン分離**: ML-DSA は FIPS 204 のコンテキスト文字列 `tokiwa-gate-policy-v1`（`sign(data, context=...)`）。Ed25519 は従来どおり先頭に `tokiwa-gate-policy-v1\n` を付ける。
+- **サーバー**: `<server.data_dir>/gate-policy-signing-mldsa65.key`（PKCS#8 PEM、権限 600、ログに出さない）が **ある** ときだけ ML-DSA でも署名する。
+  作るのは `tokiwa gate policy-key --mldsa`（リクエスト経路では作らない）。鍵ファイルを消すと別の鍵になり、ピン留めした Gate は新しい指紋を渡すまで拒否する（ローテーションは旧・新の指紋を両方ピン留めしてから）。
+  **この鍵ファイルは `tokiwa backup` の対象外**（`backup_cli.py` の鍵リストにまだ無い）。DB と一緒に手でバックアップする（失うとピン留めした全 Gate が拒否に変わる）。
+  署名できない（鍵が壊れている・ML-DSA が使えない）ときは、ログに ERROR を出して **従来の Ed25519 応答** を返す（ポリシー配信は止めない。ML-DSA を固定した Gate はそれを拒否して最後のポリシーを使い続ける）。
+- **ML-DSA が使えない環境**: 配布パッケージの `cryptography`（古いシステム OpenSSL にリンク）では `UnsupportedAlgorithm` になりうる。ML-DSA を固定した Gate は **起動時** に試して、使えなければ
+  分かるエラーで起動を拒否する。サーバーは鍵ファイルが無ければ ML-DSA に触れない。どちらも使わない構成には影響しない。
+- **移行**: ① サーバーで `tokiwa gate policy-key --mldsa`（以後、要求した Gate にだけ封筒を返す。既存の Gate は何も変わらない）→ ② 出力の `mldsa65:...` を Gate のピン留めに足して再起動
+  （`TOKIWA_GATE__POLICY_PUBLIC_KEY="ed25519:...,mldsa65:..."`）。保存済みのポリシー（`policy_cache_file`）は旧形式（Ed25519 のみ）だと ML-DSA の検証を満たせないので **最初の 1 回は読まれない**
+  （最初の取得まで何も強制しない。以後は封筒を丸ごと保存する形式 2 で再起動後も検証できる）。戻すには `mldsa65:` を外す（形式 2 の保存ファイルは Ed25519 の側だけで読める）。
+- **まだやっていないこと**: ① 鍵ペアの結び付け（Gate は「ピン留めした Ed25519 鍵のどれか」と「ピン留めした ML-DSA 指紋のどれか」を別々に確認する。同じサーバーの鍵対であることまでは確かめない）。
+  ② `tokiwa backup` への取り込み（上記）。③ ML-DSA-44 / 87、SLH-DSA（このバージョンの `cryptography` には SLH-DSA が無い）。④ ポリシーの鮮度（古い署名付き応答の再送）は耐量子化しても残る（§5 の巻き戻し報告のまま）。
+- **TLS 側（Gate → サーバーの鍵交換）の確認は未実施**: 「OpenSSL 3.5 以降はハイブリッド鍵交換（X25519MLKEM768）を既定で提示する」という理解を実機で確かめていない。TODO(verify):
+  Docker イメージ（`python:3.12.15-slim-trixie`）の Gate → サーバーで実際にどの鍵交換グループが使われるかを確認して、ここに書く（Docker と OpenSSL 3.5 以降の `openssl s_client` / `-groups` が要る。
+  この作業環境にはどちらも無かったので、確認していないことは主張しない）。「今録って後で解読」が効くのはイベント（ログの中身）を運ぶ TLS の鍵交換の方で、署名とは別の話。
+- **試験**: `backend/tests/gate/test_gate_policy_hybrid.py`（上の拒否の表の各行、移行、保存ファイル、設定）、`backend/tests/respond/test_gate_policy_server_hybrid.py`（サーバー側と実エンドポイントでの往復、`policy-key --mldsa`）。
 
 ## 6. プロキシの挙動
 

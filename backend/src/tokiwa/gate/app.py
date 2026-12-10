@@ -55,7 +55,7 @@ from tokiwa.gate.policy import (
     ProtectedPaths,
     fold_overlong,
     path_anomalies,
-    pinned_keys_from,
+    pins_from,
 )
 from tokiwa.gate.proxy import (
     HOP_BY_HOP,
@@ -182,6 +182,7 @@ class Gate:
             cookies=_no_cookie_jar(),
             verify=server_tls(settings),
         )
+        pins = pins_from(settings)  # ConfigError for a pin that cannot work (bad entry, ML-DSA unusable here)
         self.policy = PolicyManager(
             self.server_client,
             settings.server_url,
@@ -189,7 +190,8 @@ class Gate:
             refresh_seconds=settings.policy_refresh_seconds,
             cache_file=_policy_cache_file(settings),
             cache_max_age_hours=settings.policy_cache_max_age_hours,
-            pinned_keys=pinned_keys_from(settings),
+            pinned_keys=pins.ed25519,
+            pinned_mldsa=pins.mldsa65,
             clock=clock,
             on_event=self._policy_event,
             # Audit #233: the key for honeytoken values the server leaves out of the policy (deception.gate_derive_key).

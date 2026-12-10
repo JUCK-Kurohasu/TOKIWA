@@ -141,6 +141,17 @@ LLM の記録は IP / セッション ID を語の境界つきで照合します
 
 保持期間による自動削除（[設定リファレンス](Configuration) の `retention.*`）の確認・手動実行用です。`tokiwa retention run --dry-run` は何件消えるかを表示するだけで何も変更しません（`--pressure` で容量逼迫時の短い保持での結果も確認できます）。`--dry-run` なしは起動後の待ち時間なしで今すぐ削除します（開いているインシデント・提案中や有効な対処・トリップの証拠・監査ログは削除しません。監査ログに actor `retention` で残ります）。`tokiwa retention status` は空き容量と最後の実行結果、`tokiwa retention vacuum --yes` は SQLite の領域を OS に返します（DB と同じ大きさの空きが必要で、実行中は書き込みをロックします。確認のみなら `--yes` なし）。定期ジョブの最初の削除はアップデート直後のために遅らせてあります。
 
+## tokiwa gate policy-key
+
+サーバーのポリシー署名の **公開鍵** を表示します（Gate にピン留めする値。サーバーのホスト / コンテナで実行。鍵がなければ作ります）。`--json` で JSON。
+
+```bash
+tokiwa gate policy-key [--json] [--mldsa]
+```
+
+`--mldsa` を付けると、ハイブリッド署名用の ML-DSA-65 鍵（`gate-policy-signing-mldsa65.key`、権限 600）も作り、`mldsa65:<指紋>` を表示します（付けない場合は、鍵があれば表示し、なければ作りません）。
+Gate には `ed25519:<鍵>,mldsa65:<指紋>` の両方を固定します。ML-DSA が使えない環境ではエラー終了します（Ed25519 の鍵は先に表示されます）。ML-DSA 鍵のバックアップは別途必要です。詳細は [センサー](Sensors)。
+
 ## tokiwa gate derive-key
 
 `tokiwa gate derive-key` は `deception.gate_derive_key` 用の新しいランダム鍵（64 桁の 16 進）を表示します。`--fingerprint` を付けると、そのプロセスに設定済みの鍵の指紋（鍵の HMAC の先頭 8 桁。鍵そのものは出さない）を表示するので、サーバーと各 Gate で見比べられます（食い違うと Gate はデコイを配りません。[デセプション](Deception)）。

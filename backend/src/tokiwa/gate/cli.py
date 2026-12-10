@@ -115,21 +115,37 @@ def resolve_settings(
 @app.command("policy-key")
 def policy_key(
     json_out: bool = typer.Option(False, "--json", help="Print JSON instead of text"),
+    mldsa: bool = typer.Option(
+        False,
+        "--mldsa",
+        help="Also create the server's ML-DSA-65 key (hybrid signature, issue #244) when it does not exist yet. "
+        "Without it an existing ML-DSA key is printed, a missing one is not created",
+    ),
 ) -> None:
-    """Print the server's policy signing PUBLIC key, to pin on each Gate (run on the server host / in its container).
+    """Print the server's policy signing PUBLIC key(s), to pin on each Gate (run on the server host / in its container).
 
     Reads ``<server.data_dir>/gate-policy-signing.key`` and creates it (mode 600) when the server has not yet. Only the
     public half is printed. Pin it: ``tokiwa gate run --policy-public-key ed25519:...`` (or
     ``TOKIWA_GATE__POLICY_PUBLIC_KEY``). Deleting the key file rotates the key: pinned Gates then refuse the
     server until they get the new one.
+
+    Hybrid (post-quantum) signature: ``--mldsa`` also creates ``gate-policy-signing-mldsa65.key`` (ML-DSA-65, mode
+    600). From then on the server signs with both for Gates that ask for it, and this command prints an
+    ``mldsa65:<fingerprint>`` pin. Pin both on a Gate (``ed25519:<key>,mldsa65:<fingerprint>``) to make it accept a
+    policy only when both signatures verify. Gates without the mldsa65 pin keep working unchanged. Back up the
+    ML-DSA key file too (``tokiwa backup`` does not copy it yet).
     """
     import json
 
     from tokiwa.policy_signing import (
         ALGORITHM,
+        MLDSAUnavailable,
         key_file,
         key_id_of,
+        load_mldsa_signing_key,
         load_signing_key,
+        mldsa_key_file,
+        mldsa_pin_text,
         public_key_text,
     )
 
@@ -141,21 +157,50 @@ def policy_key(
         raise typer.Exit(1) from exc
     assert key is not None
     public = key.public_key()
-    info = {
+    info: dict[str, str | None] = {
         "algorithm": ALGORITHM,
         "key_id": key_id_of(public),
         "public_key": public_key_text(public),
         "key_file": str(key_file(data_dir)),
+        "mldsa65_pin": None,
+        "mldsa65_key_file": None,
     }
+    mldsa_error: str | None = None
+    if mldsa or mldsa_key_file(data_dir).exists():
+        try:
+            mldsa_key = load_mldsa_signing_key(data_dir, create=mldsa)
+        except (OSError, ValueError, MLDSAUnavailable) as exc:
+            # The Ed25519 key above is still good: print it, then fail so a script notices the hybrid is not usable.
+            mldsa_error = f"ML-DSA-65 key unavailable ({mldsa_key_file(data_dir)}): {exc}"
+        else:
+            if mldsa_key is not None:
+                info["mldsa65_pin"] = mldsa_pin_text(mldsa_key.public_key())
+                info["mldsa65_key_file"] = str(mldsa_key_file(data_dir))
     if json_out:
         typer.echo(json.dumps(info))
-        return
-    typer.echo(f"key id:     {info['key_id']}")
-    typer.echo(f"key file:   {info['key_file']}  (private; back it up with the database)")
-    typer.echo(f"public key: {info['public_key']}")
-    typer.echo(
-        "pin it:     TOKIWA_GATE__POLICY_PUBLIC_KEY=<public key>  (or --policy-public-key / --policy-public-key-file)"
-    )
+    else:
+        typer.echo(f"key id:     {info['key_id']}")
+        typer.echo(f"key file:   {info['key_file']}  (private; back it up with the database)")
+        typer.echo(f"public key: {info['public_key']}")
+        typer.echo(
+            "pin it:     TOKIWA_GATE__POLICY_PUBLIC_KEY=<public key>  (or --policy-public-key / --policy-public-key-file)"
+        )
+        if info["mldsa65_pin"]:
+            typer.echo(f"ML-DSA-65:  {info['mldsa65_pin']}  (SHA-256 of the public key)")
+            typer.echo(
+                f"  key file: {info['mldsa65_key_file']}  (private; back it up too: `tokiwa backup` does not copy it)"
+            )
+            typer.echo(
+                f"  hybrid:   TOKIWA_GATE__POLICY_PUBLIC_KEY={info['public_key']},{info['mldsa65_pin']}"
+                "  (the Gate then needs BOTH signatures)"
+            )
+        else:
+            typer.echo(
+                "ML-DSA-65:  not configured (hybrid off). Create the key with: tokiwa gate policy-key --mldsa"
+            )
+    if mldsa_error:
+        typer.echo(f"error: {mldsa_error}", err=True)
+        raise typer.Exit(1)
 
 
 spool_app = typer.Typer(
@@ -408,7 +453,8 @@ def run(
     policy_public_key: str | None = typer.Option(
         None,
         help="Server's policy signing key (ed25519:<base64>, from `tokiwa gate policy-key`); with it the Gate "
-        "refuses a policy that is not signed by it. Several keys: comma-separated",
+        "refuses a policy that is not signed by it. Add mldsa65:<fingerprint> to also require the post-quantum "
+        "ML-DSA-65 signature (both must verify). Several keys: comma-separated",
     ),
     policy_public_key_file: Path | None = typer.Option(
         None, help="File with the server's policy public key(s), one per line (see --policy-public-key)"

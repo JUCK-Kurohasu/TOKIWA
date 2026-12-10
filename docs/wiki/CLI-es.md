@@ -140,6 +140,17 @@ registro de auditoría con el actor `cli`. No cubre resúmenes de incidentes, co
 
 Sirve para comprobar y ejecutar manualmente el borrado automático por período de retención (`retention.*` en la [referencia de configuración](Configuration-es)). `tokiwa retention run --dry-run` solo muestra cuántos registros se borrarían y no cambia nada (`--pressure` muestra también el resultado con la retención más corta que se usa cuando queda poco espacio en disco). Sin `--dry-run` borra ahora mismo, sin la espera posterior al arranque (no se borran los incidentes abiertos, las respuestas propuestas o activas, las evidencias de los disparos de Deception ni el registro de auditoría; queda registrado en el registro de auditoría con el actor `retention`). `tokiwa retention status` muestra el espacio libre y el resultado de la última ejecución; `tokiwa retention vacuum --yes` devuelve al SO el espacio de SQLite (necesita un espacio libre del tamaño de la BD y bloquea las escrituras mientras se ejecuta; sin `--yes` solo comprueba). El primer borrado del trabajo periódico se retrasa para que no ocurra justo después de una actualización.
 
+## tokiwa gate policy-key
+
+Muestra la **clave pública** de firma de políticas del servidor (el valor que se fija en un Gate; ejecútelo en el host / contenedor del servidor; crea la clave si no existe). `--json` imprime JSON.
+
+```bash
+tokiwa gate policy-key [--json] [--mldsa]
+```
+
+Con `--mldsa` crea además la clave ML-DSA-65 de la firma híbrida (`gate-policy-signing-mldsa65.key`, permisos 600) y muestra `mldsa65:<huella>` (sin él, una clave existente se muestra y una inexistente no se crea).
+Fije las dos en un Gate: `ed25519:<clave>,mldsa65:<huella>`. Donde ML-DSA no esté disponible termina con error (la clave Ed25519 se muestra antes). La clave ML-DSA necesita su propia copia de seguridad. Véase [Sensores](Sensors-es).
+
 ## tokiwa gate derive-key
 
 `tokiwa gate derive-key` muestra una clave aleatoria nueva (64 dígitos hexadecimales) para `deception.gate_derive_key`. Con `--fingerprint` muestra la huella de la clave configurada en ese proceso (los primeros 8 dígitos de un HMAC de la clave; la clave en sí no se muestra), de modo que se pueden comparar el servidor y cada Gate (si difieren, el Gate no sirve señuelos; [Engaño](Deception-es)).

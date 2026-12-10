@@ -138,6 +138,17 @@ and backups are not covered.
 
 For checking and manually running the automatic deletion by retention period (`retention.*` in the [Configuration reference](Configuration-en)). `tokiwa retention run --dry-run` only shows how many rows would be deleted and changes nothing (`--pressure` also shows the result with the shorter retention used when disk space is tight). Without `--dry-run` it deletes right now, without the wait after startup (open incidents, proposed or active responses, evidence of Deception trips, and the audit log are not deleted; it is recorded in the audit log with actor `retention`). `tokiwa retention status` shows the free space and the result of the last run; `tokiwa retention vacuum --yes` returns SQLite space to the OS (it needs free space as large as the DB, and locks writes while it runs; without `--yes` it only checks). The first deletion of the periodic job is deferred so that it does not hit right after an update.
 
+## tokiwa gate policy-key
+
+Prints the server's policy signing **public key** (the value to pin on a Gate; run it on the server host / container; it creates the key if there is none). `--json` prints JSON.
+
+```bash
+tokiwa gate policy-key [--json] [--mldsa]
+```
+
+With `--mldsa` it also creates the ML-DSA-65 key for the hybrid signature (`gate-policy-signing-mldsa65.key`, mode 600) and prints `mldsa65:<fingerprint>` (without it, an existing key is printed and a missing one is not created).
+Pin both on a Gate: `ed25519:<key>,mldsa65:<fingerprint>`. Where ML-DSA is unavailable it exits with an error (the Ed25519 key is printed first). The ML-DSA key must be backed up separately. See [Sensors](Sensors-en).
+
 ## tokiwa gate derive-key
 
 `tokiwa gate derive-key` prints a new random key (64 hex digits) for `deception.gate_derive_key`. With `--fingerprint` it prints the fingerprint of the key configured in that process (the first 8 digits of an HMAC of the key; the key itself is not shown), so you can compare the server and each Gate (if they differ, the Gate does not serve decoys; [Deception](Deception-en)).

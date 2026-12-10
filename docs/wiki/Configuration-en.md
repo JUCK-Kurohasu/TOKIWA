@@ -201,7 +201,7 @@ See [Deception (Mirage)](Deception-en) and [Vulnerability intelligence](Threat-I
 | `gate.server_url` | `http://127.0.0.1:8788` | TOKIWA server |
 | `gate.server_ca_file` / `gate.verify_tls` | None / true | PEM of the CA that issued the server certificate (trusted instead of the public CAs; the Gate does not read `SSL_CERT_FILE`) / whether to verify the certificate (false is for testing only) |
 | `gate.server_client_cert` / `gate.server_client_key` | None | Client certificate and key for mutual TLS (the key can be omitted if it is in the same PEM) |
-| `gate.policy_public_key` / `gate.policy_public_key_file` | None | Pins the server's policy signing key (`ed25519:...`; comma-separated for several, one key per line in the file). When set, policies without a signature or signed with a different key are rejected. Extract it with `tokiwa gate policy-key` |
+| `gate.policy_public_key` / `gate.policy_public_key_file` | None | Pins the server's policy signing key (`ed25519:...`; comma-separated for several, one key per line in the file). When set, policies without a signature or signed with a different key are rejected. Extract it with `tokiwa gate policy-key`. Adding `mldsa65:<fingerprint>` requires **both** an Ed25519 and an ML-DSA-65 signature (hybrid) |
 | `gate.allow_insecure_server` | false | Silences the startup warning for plaintext `http://` to a non-loopback address (or `verify_tls=false`) (with `TOKIWA_STRICT_CONFIG=1` startup is normally refused). Only when the path is private (compose network, VPN) |
 | `gate.ingest_token` | None | API token (scope: ingest + gate) |
 | `gate.token_file` | None | File holding the API token. Re-read when it changes and after a 401 (no restart on rotation). Takes precedence over `ingest_token` when readable |
