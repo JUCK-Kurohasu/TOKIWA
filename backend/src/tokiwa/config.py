@@ -585,6 +585,17 @@ class DeceptionSettings(BaseModel):
     html_injection_positions: list[Literal["head", "body_start", "body_end"]] = Field(
         default=["body_start", "body_end"], min_length=1
     )
+    # Route-level opt-out of the injection (audit #223 / #133): path PREFIXES whose HTML responses the Gate passes
+    # through untouched - not rewritten, not buffered, and the client's Accept-Encoding is not narrowed either (the
+    # upstream's bytes arrive as they are). Each entry starts with "/" and has no "*" / "?" / "#" / whitespace; write
+    # "/docs/" for a directory (also matches the bare "/docs") or "/feed" for a plain string prefix (also "/feed.xml",
+    # "/feeds"). The Gate matches its normalised request path (case, ;params, %-encodings, backslash ... exactly as
+    # for decoys / gate.protected_paths), so "/Docs/x" and "/docs/x;a=b" are excluded too. "/" alone is refused (it would
+    # switch the injection off everywhere: use html_injection=false). Carried to the Gate in GatePolicy.html_injection_
+    # exclude_paths. NOT offered: skipping by User-Agent ("do not inject for search crawlers"): a UA string is
+    # claimed by the client, so any agent that says it is Googlebot would walk past every canary. Verifying crawlers
+    # (reverse DNS / the published IP ranges) needs primary sources and is deferred (work package P8, #223).
+    html_injection_exclude_paths: list[str] = Field(default_factory=list, max_length=200)
     # Header the AI-canary instruction asks agents to send. Must NOT be listed in
     # llm.redaction.sensitive_headers, otherwise its value is masked before detection can see it.
     canary_header: str = "X-Debug-Auth"
@@ -625,6 +636,33 @@ class DeceptionSettings(BaseModel):
     # Retired derivation keys (comma / whitespace separated hex), server side only: values derived with them keep
     # tripping after a rotation, like the old lines of data_dir/deception.key. Remove them when they should not.
     gate_derive_old_keys: SecretStr | None = None
+
+    @field_validator("html_injection_exclude_paths")
+    @classmethod
+    def _check_exclude_paths(cls, value: list[str]) -> list[str]:
+        """Refuse an entry that cannot mean what it says; a typo must not silently keep injecting (or stop everywhere)."""
+        out: list[str] = []
+        for raw in value:
+            p = raw.strip()
+            if not p.startswith("/"):
+                raise ValueError(f"html_injection_exclude_paths entry {raw!r} must start with '/'")
+            if len(p) > 512:
+                raise ValueError(
+                    f"html_injection_exclude_paths entry {raw[:40]!r}... is longer than 512 characters"
+                )
+            if p.strip("/") == "":
+                raise ValueError(
+                    "html_injection_exclude_paths: '/' would exclude every page (use deception.html_injection=false "
+                    "to switch the injection off)"
+                )
+            if any(c in p for c in "*?#") or any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in p):
+                raise ValueError(
+                    f"html_injection_exclude_paths entry {raw!r}: only a path prefix is allowed (no '*', '?', '#', "
+                    "whitespace or control characters)"
+                )
+            if p not in out:
+                out.append(p)
+        return out
 
 
 class GateSettings(BaseModel):

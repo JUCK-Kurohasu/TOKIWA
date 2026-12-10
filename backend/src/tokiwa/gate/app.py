@@ -760,6 +760,16 @@ class Gate:
         self, scope: Scope, receive: Receive, send: Send, ex: Exchange, policy: CompiledPolicy
     ) -> None:
         url, target = self.target.resolve(raw_path_of(scope), scope.get("query_string", b""))
+        # Injection for this request: the policy carries a snippet AND the Gate-normalised path is not under one of
+        # deception.html_injection_exclude_paths (#223). Decided before the request headers are built: an excluded
+        # page also keeps the client's own Accept-Encoding, so the upstream's bytes pass through exactly as they are.
+        snippet = policy.html_injection
+        if (
+            snippet is not None
+            and policy.html_injection_exclude.match(ex.path, _raw_target(scope)) is not None
+        ):
+            snippet = None
+            ex.tag("gate:inject_excluded")
         pass_through = self._pass_through
         if pass_through and self._proxy_peers is not None and parse_ip(ex.peer_ip) not in self._proxy_peers:
             # A client that reached the Gate directly cannot claim CF-Connecting-IP & co. either (same as #22).
@@ -771,7 +781,7 @@ class Gate:
             trust_forwarded_for=ex.forwarded_trusted,
             preserve_host=self.options.preserve_host,
             upstream_host=self.target.host_header,
-            restrict_encoding=policy.html_injection is not None,
+            restrict_encoding=snippet is not None,
             client_ip=ex.client_ip,
             pass_through=pass_through,
         )
@@ -831,10 +841,10 @@ class Gate:
                 resp_headers.append((b"content-length", str(len(response.content)).encode()))
             content_type = response.headers.get("content-type")
             ex.response_content_type = content_type
-            verdict = self._injection_verdict(ex, response, content_type) if policy.html_injection else "no"
-            if verdict == "yes" and policy.html_injection:
+            verdict = self._injection_verdict(ex, response, content_type) if snippet else "no"
+            if verdict == "yes" and snippet:
                 await self._send_injected(
-                    send, ex, response, resp_headers, policy.html_injection, policy.html_injection_positions
+                    send, ex, response, resp_headers, snippet, policy.html_injection_positions
                 )
             else:
                 if verdict == "too_large":
