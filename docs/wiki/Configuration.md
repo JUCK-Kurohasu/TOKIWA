@@ -121,6 +121,7 @@ deception:
 | `llm_app_paths` | `/api/chat`, `/v1/chat/completions`, `/chat` | プロンプトインジェクションの監視対象とする HTTP パス |
 | `session_idle_timeout_seconds` | 1800 | この時間アクセスがなければ別セッションとみなす |
 | `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | 同じ接頭辞・同じ宛先ホスト・同じ種類のクライアントのアクセスを 1 つのキャンペーンにまとめる（ADR-0008）。Web アラートの重複排除・インシデントの相関・対処提案の集約に使い、AI 判定には使わない |
+| `asn_csv_files` / `asn_attribution` | 未設定 / 空 | ASN の表示（Issue #250）。運用者が置いた IP→ASN の CSV（IP2Location LITE ASN 形式）のパスの一覧と、UI がデータの横に出すクレジット行。TOKIWA は ASN データを同梱もダウンロードもしません。データのライセンスは運用者の責任です。読み込めないときは起動を止めずにログへ ERROR を出し、ASN は空のままです。ASN は表示専用で、相関・インシデントの統合・対処の根拠には使いません |
 | `prefix_rotation_enabled` / `prefix_rotation_window_seconds` / `prefix_rotation_min_addresses` | true / 600 / 16 | 同じ IPv6 /64 の異なるアドレスが窓の中にこの数以上あれば、アドレスを回している（自動化の兆候）として検知 `net.prefix_rotation`（有効にした場合は low、4 倍で medium。既定は観察モードで info、次の行）。多数のホストが入る /64（社内 LAN・共有ホスティング）では誤検知しうるので、しきい値を上げるか許可リストに入れる。イベントの `source.ip_prefix`（IPv4 /24・IPv6 /64）はサーバー側で付け、送信側の値は破棄する |
 | `prefix_rotation_observe_only` | true | 観察モード。しきい値は実測ではないので、既定では `net.prefix_rotation` のアラートはすべて info（インシデントを作らず、提案も LLM トリアージも走らない。アラート自体は残る）。`details.severity_if_enforced` に「有効なら low / medium」を残し、タグ `observe_only` が付く。数値が合うと分かったら `false`（low / medium）にする |
 | `ai_agent_threshold` | 0.7 | AI エージェントと判定する AI スコアのしきい値 |
@@ -192,6 +193,7 @@ deception:
 | `deception.gate_derive_key` | 未設定 | 設定すると Gate ポリシーからハニートークン・カナリアの値が外れ、Gate が派生させる（監査 #233）。16 バイト以上の 16 進。**サーバーと全 Gate の両方**に同じ値を、環境変数か `TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE` で渡す。未設定のあいだは起動ログと `/api/v1/health` が警告 |
 | `deception.gate_derive_old_keys` | 未設定 | 旧鍵（カンマ・空白区切り）。サーバー側のみ。ローテーション前に配った値を検知し続ける |
 | `deception.html_injection_exclude_paths` | `[]` | 隠し指示を注入しないパスの接頭辞（`/docs/` はディレクトリ、`/feed` は前方一致。`/` で始め、`*`・`?`・`#`・空白は不可、`/` だけも不可）。Gate が正規化した要求パスで照合し、一致したページは加工もバッファもしない。「検索クローラだけ除外」は意図的に無い（UA は自己申告）。環境変数は `TOKIWA_DECEPTION__HTML_INJECTION_EXCLUDE_PATHS`（JSON リスト） |
+| `deception.link_preview_passive` | true | URL（パス・クエリ）だけが根拠のデコイ / ハニートークン / 迷路のトリップを、`Sec-Fetch-*` 無しでリンクプレビュー bot を名乗る UA が取得した場合に「受動」（medium、AI と断定しない）にする。UA は自己申告なので critical を medium に下げられる。false で従来どおり（critical） |
 
 ### Gate（`gate.*`）・Agent（`agent.*`）
 

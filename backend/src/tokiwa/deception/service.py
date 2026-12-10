@@ -743,6 +743,7 @@ def _trip_detail(e: Event, t: Trip) -> dict[str, Any]:
         "depth": t.depth,
         "provenance": t.provenance.value,
         "induced_by": t.induced_by,
+        "link_preview_bot": t.link_preview_bot,
     }
 
 

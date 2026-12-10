@@ -67,6 +67,7 @@ users / tokens の変更はすべて `audit_log` に記録（パスワード・�
 | GET | /incidents/{id} | user | → `IncidentDetail` |
 | PATCH | /incidents/{id} | analyst | `IncidentUpdate` → `Incident` |
 | POST | /incidents/{id}/triage | analyst | → `Incident` |
+| GET | /incidents/{id}/asn-groups | user | → `AsnGroups` `{available, reason: not_configured\|loading\|load_failed\|null, attribution, groups:[{asn, asn_org, ips}], unknown:[ip], truncated}`（`routes/incident_asn.py`、#250）。インシデントの送信元アドレスを ASN ごとにまとめる**表示専用**の API。データが無いとき `available=false`・`groups` / `unknown` は空。パスは返さない。404 = インシデントなし |
 
 ## アクターセッション（`routes/sessions.py`）
 | GET | /sessions | user | `?min_ai_score&classification&source_ip&limit&offset` → `Page[ActorSession]` |

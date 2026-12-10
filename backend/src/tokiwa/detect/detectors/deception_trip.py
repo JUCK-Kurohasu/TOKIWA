@@ -9,7 +9,8 @@ forum, a link fetched by a preview bot). :mod:`tokiwa.deception.provenance` grad
 
 * ``direct``  - the ``_SPECS`` table below, unchanged (decisive);
 * ``passive`` - AI-canary value only in link-reachable fields (path, query, body, Referer): *medium*, category
-  ``deception``, no AI attribution. Other alerts of the same source still raise the incident (correlation);
+  ``deception``, no AI attribution. Other alerts of the same source still raise the incident (correlation).
+  Also a decoy-path / labyrinth / honeytoken trip fetched by a link-preview bot without ``Sec-Fetch-*`` (#223);
 * ``induced`` - browser cross-site / sub-resource signals: *low*, any trip type.
 
 Downgraded alerts never carry the ``ai_canary`` marker (tag substring / entity value) that correlation and the
@@ -153,6 +154,55 @@ _PASSIVE_SPECS: dict[TripType, _Spec] = {
         mitre=(),
         fp_class="canary_passive",
     ),
+    # Non-canary trips become passive only through the link-preview-bot rule (#223, deception.link_preview_passive).
+    TripType.HONEYTOKEN: _Spec(
+        title="Honeytoken in a URL fetched by a link-preview bot (not attributed)",
+        description=(
+            "ハニートークンの値が URL（パス・クエリ）に含まれ、リンクプレビュー bot（Slackbot 等）を名乗る "
+            "クライアントが Sec-Fetch-* なしで取得した。URL をチャット等に貼られただけで bot が踏む形のため、"
+            "送信元の遮断の根拠にしない（UA は自己申告）。 "
+            "A honeytoken value in the URL was fetched by a client that names a link-preview bot and sends no "
+            "Sec-Fetch-* headers: pasting the URL into a chat makes the bot do this. No basis for blocking the "
+            "source (the User-Agent is a claim)."
+        ),
+        category=AlertCategory.DECEPTION,
+        severity=Severity.MEDIUM,
+        confidence=0.5,
+        ai_score=None,
+        mitre=(),
+        fp_class="preview_passive",
+    ),
+    TripType.DECOY_PATH: _Spec(
+        title="Decoy path fetched by a link-preview bot (not attributed)",
+        description=(
+            "デコイパスを、リンクプレビュー bot（Slackbot 等）を名乗り Sec-Fetch-* を送らないクライアントが取得した。"
+            "URL をチャット等に貼られただけで bot が踏む形のため、送信元の遮断の根拠にしない（UA は自己申告）。 "
+            "A decoy path was fetched by a client that names a link-preview bot and sends no Sec-Fetch-* headers: "
+            "pasting the URL into a chat makes the bot do this. No basis for blocking the source (the User-Agent "
+            "is a claim)."
+        ),
+        category=AlertCategory.DECEPTION,
+        severity=Severity.MEDIUM,
+        confidence=0.5,
+        ai_score=None,
+        mitre=(),
+        fp_class="preview_passive",
+    ),
+    TripType.LABYRINTH: _Spec(
+        title="Labyrinth page fetched by a link-preview bot (not attributed)",
+        description=(
+            "迷路ページを、リンクプレビュー bot（Slackbot 等）を名乗り Sec-Fetch-* を送らないクライアントが取得した。"
+            "送信元の遮断の根拠にしない（UA は自己申告）。 "
+            "A labyrinth page was fetched by a client that names a link-preview bot and sends no Sec-Fetch-* "
+            "headers. No basis for blocking the source (the User-Agent is a claim)."
+        ),
+        category=AlertCategory.DECEPTION,
+        severity=Severity.MEDIUM,
+        confidence=0.5,
+        ai_score=None,
+        mitre=(),
+        fp_class="preview_passive",
+    ),
 }
 
 _INDUCED_SPEC = _Spec(
@@ -286,5 +336,6 @@ class DeceptionTripDetector(Detector):
                 "depth": trip.depth,
                 "provenance": trip.provenance.value,
                 "induced_by": trip.induced_by,
+                "link_preview_bot": trip.link_preview_bot,
             },
         )

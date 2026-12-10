@@ -17,6 +17,12 @@ What the request itself tells us, and how much each trip is worth:
 ``passive`` - an AI-canary value appears only where a link, an image or a form can put it (path, query, body,
     Referer ...). A link-preview bot or a mail scanner sends no ``Sec-Fetch-*`` headers, so this is *medium*
     without AI attribution; other alerts of the same source (an exploit attempt ...) still raise the incident.
+``passive`` (second case, issue #223) - a trip whose evidence is only what a link can carry (path, query: a decoy
+    path, a labyrinth page, a honeytoken or canary value in the URL), fetched by a client that sends no
+    ``Sec-Fetch-*`` header and names a known link-preview / unfurl bot in its User-Agent
+    (:data:`LINK_PREVIEW_BOT_TOKENS`). Somebody pasted the decoy URL into a chat or a mail and the bot fetched it, so
+    the bot's address "tripped" the decoy without choosing to. *medium*, no AI attribution (never a block basis).
+    ``deception.link_preview_passive=false`` turns this rule off.
 ``direct`` - everything else: the value is in a request header that only the client itself can set (the
     ``deception.canary_header`` the instruction asks for, another custom header, the User-Agent), or a
     non-canary trip (decoy path, honeytoken, labyrinth) without induced signals. Unchanged: decisive.
@@ -24,7 +30,8 @@ What the request itself tells us, and how much each trip is worth:
 Trade-off (documented in docs/deception.md): a client can *claim* to be an induced browser request by sending
 those headers itself. Its trips are then recorded and alerted as *low* instead of being dropped, and the switch
 ``deception.downgrade_browser_induced`` turns the induced rule off. Decoy-path and honeytoken trips fetched by a
-non-browser link fetcher (no ``Sec-Fetch-*``) stay critical - see the audit notes for the residual risk.
+non-browser link fetcher (no ``Sec-Fetch-*``) stay critical *unless* its User-Agent names a link-preview bot (#223;
+a client can claim that name to lower its trip from critical to medium - still alerted, never auto-approved).
 """
 
 from __future__ import annotations
@@ -55,6 +62,41 @@ LINK_REACHABLE_FIELDS = frozenset(
 # Sec-Fetch-Dest values of a deliberate request: a top-level visit or fetch()/XHR from the site's own page.
 _DELIBERATE_DESTS = frozenset({"", "document", "empty"})
 _INDUCING_SITES = frozenset({"cross-site", "same-site"})
+
+
+# Narrower than LINK_REACHABLE_FIELDS, for the link-preview rule (#223) only: a preview bot GETs a URL, so the evidence
+# must be the URL itself (path, query, host). A value in a body, Referer or Origin is not what pasting a link produces.
+# ``message`` / ``raw`` / ``deception.token`` stay because the request line and the Gate's deception event echo the URL.
+LINK_PREVIEW_EVIDENCE_FIELDS = frozenset(
+    {"http.path", "http.query", "http.host", "http.headers.host", "message", "raw", "deception.token"}
+)
+
+# User-Agent tokens of link-preview / unfurl bots: the fetchers that chat, social and mail services run when somebody
+# pastes a URL (issue #223). Lower-case, matched as substrings of the lower-cased User-Agent (see
+# :func:`link_preview_bot`). Keep the entries distinctive: a token that also appears in ordinary clients would
+# let them lower their trips.
+# TODO(verify): every string below is from memory; confirm against each vendor's documentation (work package P8):
+# the exact UA spelling, whether the fetcher sends Sec-Fetch-* (assumed not), and whether the product still exists.
+LINK_PREVIEW_BOT_TOKENS: tuple[str, ...] = (
+    "slackbot",  # Slackbot-LinkExpanding / Slackbot 1.0 (link unfurling)
+    "slack-imgproxy",  # Slack's image proxy
+    "twitterbot",  # X / Twitter card fetcher
+    "facebookexternalhit",  # Facebook / Meta link preview (also used by Messenger, Instagram, WhatsApp previews)
+    "discordbot",  # Discord embeds
+    "telegrambot",  # Telegram link preview
+    "whatsapp",  # WhatsApp link preview (WhatsApp/2.x ...)
+    "linkedinbot",  # LinkedIn post inspector / share preview
+    "skypeuripreview",  # Skype / Microsoft Teams URI preview
+    "redditbot",  # Reddit link preview
+    "embedly",  # Embedly cards
+    "iframely",  # Iframely embeds
+    "mastodon",  # Mastodon servers fetching a link card ("http.rb/x (Mastodon/4.x; +https://...)")
+    "cardyb",  # Bluesky link card fetcher ("Bluesky Cardyb")
+    "vkshare",  # VK share preview
+    "viber",  # Viber link preview
+)
+_PREVIEW_METHODS = frozenset({"GET", "HEAD"})
+_MAX_UA_CHARS = 512  # a User-Agent is attacker-controlled input: bound the work of the substring scan
 
 
 class Provenance(StrEnum):
@@ -125,6 +167,27 @@ def induced_by(event: Event) -> list[str]:
         if rh and rh != own:
             reasons.append(f"referer={rh[:64]}")
     return reasons
+
+
+def link_preview_bot(event: Event) -> str | None:
+    """The :data:`LINK_PREVIEW_BOT_TOKENS` entry the User-Agent names, if the request looks like a preview fetch.
+
+    A browser follows a link with ``Sec-Fetch-*`` headers; the preview / unfurl bots of chat and social services do
+    not, and name themselves in the User-Agent. The method must be GET / HEAD and both of these must hold: any ``Sec-Fetch-*`` header means a browser made the
+    request (the induced rules decide), no known name means an ordinary client. The match is a plain, case-insensitive
+    substring test of the first ``_MAX_UA_CHARS`` characters (no regex, so no input makes it slow). The name is a
+    claim the client makes about itself: see the trade-off in the module docstring.
+    """
+    h = event.http
+    if h is None or (h.method or "").upper() not in _PREVIEW_METHODS:
+        return None  # preview bots GET (or HEAD) a pasted URL; a POST is a deliberate client
+    hdr = {k.lower(): v for k, v in h.headers.items()}
+    if any(k.startswith("sec-fetch-") for k in hdr):
+        return None
+    ua = (h.user_agent or hdr.get("user-agent") or "")[:_MAX_UA_CHARS].lower()
+    if not ua:
+        return None
+    return next((t for t in LINK_PREVIEW_BOT_TOKENS if t in ua), None)
 
 
 def decisive_canary_hit(event: Event) -> bool:
