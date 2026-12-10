@@ -62,7 +62,7 @@ async def _withheld() -> int:
 
 @pytest.mark.parametrize("provenance", ["passive", "induced"])
 async def test_weak_canary_evidence_is_not_auto_approved(spy, configure, provenance: str) -> None:  # type: ignore[no-untyped-def]
-    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"])
+    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"], auto_approve_llm_proposals=True)
     inc = new_id()
     await _alert(inc, detector="deception.trip", provenance=provenance)
     action = await propose_action(_llm(inc))
@@ -72,7 +72,7 @@ async def test_weak_canary_evidence_is_not_auto_approved(spy, configure, provena
 
 
 async def test_direct_canary_follow_is_still_auto_approved(spy, configure) -> None:  # type: ignore[no-untyped-def]
-    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"])
+    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"], auto_approve_llm_proposals=True)
     inc = new_id()
     await _alert(inc, detector="deception.trip", provenance="direct")
     action = await propose_action(_llm(inc))
@@ -81,7 +81,7 @@ async def test_direct_canary_follow_is_still_auto_approved(spy, configure) -> No
 
 
 async def test_other_evidence_in_the_incident_allows_auto_approve(spy, configure) -> None:  # type: ignore[no-untyped-def]
-    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"])
+    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"], auto_approve_llm_proposals=True)
     inc = new_id()
     await _alert(inc, detector="deception.trip", provenance="induced")
     await _alert(inc, detector="web.sqli", provenance=None)
