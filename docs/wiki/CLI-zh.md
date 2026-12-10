@@ -110,7 +110,7 @@ tokiwa db upgrade              # 执行未应用的迁移（请先备份）
 
 ## tokiwa backup create / verify / restore
 
-`tokiwa backup create --out DIR [--keys-only]` 会在 `DIR/tokiwa-backup-<UTC 时间>/` 中生成：SQLite 数据库（使用在线备份 API，运行中也保持一致；单个文件，不含 `-wal`/`-shm`）、`secret.key`、`deception.key`、（若有）`gate-policy-signing.key`，以及 `manifest.json`（创建时间、版本、schema 版本、用户数、各文件的 SHA-256）。创建后会检查 `PRAGMA integrity_check` 且用户数 > 0；失败则不会留下备份。`tokiwa backup verify BACKUP_DIR` 只检查清单中的哈希、`integrity_check` 和用户数，不做任何更改。`tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` 会先验证再恢复。
+`tokiwa backup create --out DIR [--keys-only]` 会在 `DIR/tokiwa-backup-<UTC 时间>/` 中生成：SQLite 数据库（使用在线备份 API，运行中也保持一致；单个文件，不含 `-wal`/`-shm`）、`secret.key`、`deception.key`、（若有）`gate-policy-signing.key`、`gate-policy-signing-mldsa65.key`（#244 混合签名）、`llm.key`，以及 `manifest.json`（创建时间、版本、schema 版本、用户数、各文件的 SHA-256）。创建后会检查 `PRAGMA integrity_check` 且用户数 > 0；失败则不会留下备份。`tokiwa backup verify BACKUP_DIR` 只检查清单中的哈希、`integrity_check` 和用户数，不做任何更改。`tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` 会先验证再恢复。
 
 - **其中包含明文的秘密**（DB 中有 JWT 签名密钥、欺骗（Deception）的密钥环、Gate 的策略签名密钥，以及密码和 API 令牌的哈希）。文件权限为 600、目录为 700，CLI 不会显示其内容，但 TOKIWA 不会加密。把备份移出主机之前请先加密。清单中的哈希用于发现意外（例如复制到一半被截断），不能用于发现篡改。
 - 恢复 **须先停止服务器**。如果目标 DB 中已有用户，或旁边存在 `-shm`/`-wal`（正在运行或曾崩溃），不加 `--force` 会被拒绝（退出码 2）。即使加了 `--force`，被替换的 DB 和密钥也会保留为 `*.before-restore-<时间>`。密钥文件会被改为权限 600。如果恢复出的 DB 版本较旧，请执行 `tokiwa db status` / `db upgrade`。
@@ -143,7 +143,7 @@ tokiwa gate policy-key [--json] [--mldsa]
 ```
 
 加上 `--mldsa` 还会创建用于混合签名的 ML-DSA-65 密钥（`gate-policy-signing-mldsa65.key`，权限 600）并显示 `mldsa65:<指纹>`（不加时，已有的密钥会显示，没有则不创建）。
-在 Gate 上同时固定两者：`ed25519:<密钥>,mldsa65:<指纹>`。在无法使用 ML-DSA 的环境会报错退出（Ed25519 密钥会先显示）。ML-DSA 密钥需要另行备份。详见 [传感器](Sensors-zh)。
+在 Gate 上同时固定两者：`ed25519:<密钥>,mldsa65:<指纹>`。在无法使用 ML-DSA 的环境会报错退出（Ed25519 密钥会先显示）。`tokiwa backup` 也会备份 ML-DSA 密钥。详见 [传感器](Sensors-zh)。
 
 ## tokiwa gate derive-key
 

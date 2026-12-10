@@ -133,7 +133,7 @@ def policy_key(
     600). From then on the server signs with both for Gates that ask for it, and this command prints an
     ``mldsa65:<fingerprint>`` pin. Pin both on a Gate (``ed25519:<key>,mldsa65:<fingerprint>``) to make it accept a
     policy only when both signatures verify. Gates without the mldsa65 pin keep working unchanged. Back up the
-    ML-DSA key file too (``tokiwa backup`` does not copy it yet).
+    ML-DSA key file with the database (``tokiwa backup`` includes it).
     """
     import json
 
@@ -188,7 +188,7 @@ def policy_key(
         if info["mldsa65_pin"]:
             typer.echo(f"ML-DSA-65:  {info['mldsa65_pin']}  (SHA-256 of the public key)")
             typer.echo(
-                f"  key file: {info['mldsa65_key_file']}  (private; back it up too: `tokiwa backup` does not copy it)"
+                f"  key file: {info['mldsa65_key_file']}  (private; back it up with the database: `tokiwa backup` includes it)"
             )
             typer.echo(
                 f"  hybrid:   TOKIWA_GATE__POLICY_PUBLIC_KEY={info['public_key']},{info['mldsa65_pin']}"

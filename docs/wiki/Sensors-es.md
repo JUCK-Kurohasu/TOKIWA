@@ -150,7 +150,7 @@ Opciones operativas disponibles solo en la CLI: `--upstream-timeout` (30 s), `--
   Un Gate sin ella acepta las políticas como antes, pero `policy.policy_signature` en su estado muestra `unverified`. Para cambiar la clave, añada primero la nueva
   a las claves fijadas en los Gate (conservando la antigua), borre el archivo de clave del servidor y quite la antigua cuando todos los Gate tengan la nueva.
 - **Firma híbrida de la política (Ed25519 + ML-DSA-65)**: una mejora opcional para el día en que un ordenador cuántico pueda obtener la clave privada a partir de la clave pública fijada, de larga vida, y firmar una política falsa.
-  Ejecute `tokiwa gate policy-key --mldsa` en el servidor: crea una clave ML-DSA-65 (`gate-policy-signing-mldsa65.key`, permisos 600; **haga su copia de seguridad aparte**, `tokiwa backup` todavía no la incluye)
+  Ejecute `tokiwa gate policy-key --mldsa` en el servidor: crea una clave ML-DSA-65 (`gate-policy-signing-mldsa65.key`, permisos 600; `tokiwa backup` la incluye; guárdela junto con la base de datos, como la clave Ed25519)
   y muestra `mldsa65:<huella>` (el SHA-256 de la clave pública). Si en el pin de un Gate pone **las dos**, `ed25519:<clave>,mldsa65:<huella>`, ese Gate acepta una política **solo si las dos firmas son válidas**
   (se rechaza si solo hay una, si se quitó la parte ML-DSA, si la respuesta usa el formato antiguo solo con cabeceras, si la firma se hizo para otro contexto o si la huella de la clave pública no coincide; se sigue usando la última política buena).
   Una firma ML-DSA ocupa unos 4,4 KB y no cabe en una cabecera de respuesta; por eso solo un Gate con pin ML-DSA envía `X-Tokiwa-Policy-Envelope: 1` y recibe las firmas dentro del cuerpo.

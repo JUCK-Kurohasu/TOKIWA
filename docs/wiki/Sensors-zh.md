@@ -147,7 +147,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
   未设置的 Gate 照旧接受策略，但健康状态中的 `policy.policy_signature` 为 `unverified`。更换密钥时，先把新密钥加入
   Gate 的固定设置（同时保留旧密钥），删除服务器的密钥文件，待所有 Gate 都持有新密钥后再去掉旧密钥。
 - **策略签名的混合化（Ed25519 + ML-DSA-65）**：这是一项可选增强，用于应对量子计算机成熟后，攻击者从长期使用的固定公钥推出私钥并为伪造策略签名的情形。
-  在服务器上运行 `tokiwa gate policy-key --mldsa` 会生成 ML-DSA-65 密钥（`gate-policy-signing-mldsa65.key`，权限 600；**需另行备份**：`tokiwa backup` 目前不包含它），
+  在服务器上运行 `tokiwa gate policy-key --mldsa` 会生成 ML-DSA-65 密钥（`gate-policy-signing-mldsa65.key`，权限 600；`tokiwa backup` 会包含它；与 Ed25519 密钥一样，和数据库一起保管），
   并显示 `mldsa65:<指纹>`（公钥的 SHA-256）。在 Gate 的固定（pin）中 **同时** 写上 `ed25519:<密钥>,mldsa65:<指纹>`，该 Gate 就 **只有在两个签名都通过时** 才接受策略
   （只有其中一个、被去掉 ML-DSA 部分的应答、旧的仅请求头形式的应答、为其他上下文生成的签名、指纹不匹配的公钥，全部拒绝，并继续使用最后一份正确的策略）。
   ML-DSA 签名约 4.4 KB，放不进响应头，因此只有固定了 ML-DSA 的 Gate 才会带上 `X-Tokiwa-Policy-Envelope: 1` 请求，并在响应正文中收到签名。

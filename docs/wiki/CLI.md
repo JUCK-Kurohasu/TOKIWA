@@ -116,7 +116,7 @@ DB はスキーマの版を持ち、サーバーは古い版の DB では起動�
 
 ## tokiwa backup create / verify / restore
 
-`tokiwa backup create --out DIR [--keys-only]` は `DIR/tokiwa-backup-<UTC 時刻>/` に、SQLite の DB（オンラインバックアップ API。稼働中でも一貫。`-wal`/`-shm` なしの 1 ファイル）、`secret.key`、`deception.key`、あれば `gate-policy-signing.key`、`manifest.json`（作成時刻・バージョン・スキーマの版・ユーザー数・各ファイルの SHA-256）を作ります。作成後に `PRAGMA integrity_check` とユーザー数 > 0 を確認し、失敗したらバックアップを残しません。`tokiwa backup verify BACKUP_DIR` はマニフェストのハッシュ・`integrity_check`・ユーザー数を確かめるだけで何も変えません。`tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` は検証してから戻します。
+`tokiwa backup create --out DIR [--keys-only]` は `DIR/tokiwa-backup-<UTC 時刻>/` に、SQLite の DB（オンラインバックアップ API。稼働中でも一貫。`-wal`/`-shm` なしの 1 ファイル）、`secret.key`、`deception.key`、あれば `gate-policy-signing.key`・`gate-policy-signing-mldsa65.key`（#244 のハイブリッド署名）・`llm.key`、`manifest.json`（作成時刻・バージョン・スキーマの版・ユーザー数・各ファイルの SHA-256）を作ります。作成後に `PRAGMA integrity_check` とユーザー数 > 0 を確認し、失敗したらバックアップを残しません。`tokiwa backup verify BACKUP_DIR` はマニフェストのハッシュ・`integrity_check`・ユーザー数を確かめるだけで何も変えません。`tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` は検証してから戻します。
 
 - **秘密が平文で入ります**（JWT 署名鍵・デセプションの鍵リング・Gate のポリシー署名鍵・パスワードと API トークンのハッシュを含む DB）。ファイル 600・ディレクトリ 700 で作り、CLI は中身を表示しませんが、TOKIWA は暗号化しません。ホストの外へ出す前に暗号化してください。マニフェストのハッシュは事故（途中で切れたコピーなど）の検出用で、改ざんの検出ではありません。
 - 復元は **サーバーを止めてから**。復元先の DB にユーザーがいる、または `-shm`/`-wal` が隣にある（動いている・落ちた）ときは `--force` なしでは拒否（終了コード 2）。`--force` でも、置き換える前の DB・鍵は `*.before-restore-<時刻>` に残します。鍵ファイルは 600 に直します。復元した DB が古い版なら `tokiwa db status` / `db upgrade`。
@@ -150,7 +150,7 @@ tokiwa gate policy-key [--json] [--mldsa]
 ```
 
 `--mldsa` を付けると、ハイブリッド署名用の ML-DSA-65 鍵（`gate-policy-signing-mldsa65.key`、権限 600）も作り、`mldsa65:<指紋>` を表示します（付けない場合は、鍵があれば表示し、なければ作りません）。
-Gate には `ed25519:<鍵>,mldsa65:<指紋>` の両方を固定します。ML-DSA が使えない環境ではエラー終了します（Ed25519 の鍵は先に表示されます）。ML-DSA 鍵のバックアップは別途必要です。詳細は [センサー](Sensors)。
+Gate には `ed25519:<鍵>,mldsa65:<指紋>` の両方を固定します。ML-DSA が使えない環境ではエラー終了します（Ed25519 の鍵は先に表示されます）。ML-DSA 鍵も `tokiwa backup` の対象です。詳細は [センサー](Sensors)。
 
 ## tokiwa gate derive-key
 

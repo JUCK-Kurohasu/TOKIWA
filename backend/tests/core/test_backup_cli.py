@@ -299,3 +299,24 @@ def test_llm_key_is_backed_up_and_restored_when_present(install: Settings, tmp_p
     assert result.exit_code == 0, result.output
     assert (data / "llm.key").read_text().strip() == llm_value and _mode(data / "llm.key") == 0o600
     assert llm_value not in result.output
+
+
+def test_ml_dsa_policy_key_is_backed_up_and_restored_when_present(install: Settings, tmp_path: Path) -> None:
+    """Issue #244: losing the ML-DSA-65 key makes every Gate with an mldsa65 pin refuse the server, like the Ed25519 one."""
+    from tokiwa.policy_signing import MLDSA_KEY_FILE_NAME, load_mldsa_signing_key, mldsa_pin_text
+
+    data = Path(install.server.data_dir)
+    key = load_mldsa_signing_key(data, create=True)
+    assert key is not None
+    pin = mldsa_pin_text(key.public_key())
+    pem = (data / MLDSA_KEY_FILE_NAME).read_bytes()
+    dest = _make_backup(tmp_path)
+    manifest = json.loads((dest / "manifest.json").read_text())
+    assert MLDSA_KEY_FILE_NAME in manifest["files"] and _mode(dest / MLDSA_KEY_FILE_NAME) == 0o600
+    (data / MLDSA_KEY_FILE_NAME).unlink()
+    result = _run("restore", "--force", "--keys-only", str(dest))
+    assert result.exit_code == 0, result.output
+    assert (data / MLDSA_KEY_FILE_NAME).read_bytes() == pem and _mode(data / MLDSA_KEY_FILE_NAME) == 0o600
+    restored = load_mldsa_signing_key(data)
+    assert restored is not None and mldsa_pin_text(restored.public_key()) == pin
+    assert b"PRIVATE KEY" not in result.output.encode()

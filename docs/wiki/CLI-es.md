@@ -114,7 +114,7 @@ La base de datos lleva una revisión del esquema y el servidor no arranca con un
 
 ## tokiwa backup create / verify / restore
 
-`tokiwa backup create --out DIR [--keys-only]` crea en `DIR/tokiwa-backup-<hora UTC>/` la BD SQLite (con la API de copia en línea, así que es consistente incluso en ejecución; un único archivo sin `-wal`/`-shm`), `secret.key`, `deception.key`, `gate-policy-signing.key` si existe, y `manifest.json` (hora de creación, versión, revisión del esquema, número de usuarios y el SHA-256 de cada archivo). Tras crearla comprueba `PRAGMA integrity_check` y que el número de usuarios sea > 0; si falla, no deja ninguna copia. `tokiwa backup verify BACKUP_DIR` solo comprueba los hashes del manifiesto, `integrity_check` y el número de usuarios, y no cambia nada. `tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` verifica primero y luego restaura.
+`tokiwa backup create --out DIR [--keys-only]` crea en `DIR/tokiwa-backup-<hora UTC>/` la BD SQLite (con la API de copia en línea, así que es consistente incluso en ejecución; un único archivo sin `-wal`/`-shm`), `secret.key`, `deception.key`, `gate-policy-signing.key`, `gate-policy-signing-mldsa65.key` (firma híbrida, #244) y `llm.key` si existen, y `manifest.json` (hora de creación, versión, revisión del esquema, número de usuarios y el SHA-256 de cada archivo). Tras crearla comprueba `PRAGMA integrity_check` y que el número de usuarios sea > 0; si falla, no deja ninguna copia. `tokiwa backup verify BACKUP_DIR` solo comprueba los hashes del manifiesto, `integrity_check` y el número de usuarios, y no cambia nada. `tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` verifica primero y luego restaura.
 
 - **Los secretos van en texto plano** (la BD contiene la clave de firma JWT, el anillo de claves de Deception, la clave de firma de políticas de Gate y los hashes de contraseñas y tokens de API). Los archivos se crean con permisos 600 y los directorios con 700, y la CLI no muestra su contenido, pero TOKIWA no los cifra. Cifre la copia antes de sacarla del host. Los hashes del manifiesto sirven para detectar accidentes (como una copia truncada), no para detectar manipulación.
 - Restaure **solo tras detener el servidor**. Sin `--force` se rechaza (código de salida 2) si la BD de destino tiene usuarios o si hay `-shm`/`-wal` a su lado (en ejecución o tras una caída). Incluso con `--force`, la BD y las claves que se reemplazan se conservan como `*.before-restore-<hora>`. Los archivos de claves se dejan con permisos 600. Si la BD restaurada es de una revisión antigua, ejecute `tokiwa db status` / `db upgrade`.
@@ -149,7 +149,7 @@ tokiwa gate policy-key [--json] [--mldsa]
 ```
 
 Con `--mldsa` crea además la clave ML-DSA-65 de la firma híbrida (`gate-policy-signing-mldsa65.key`, permisos 600) y muestra `mldsa65:<huella>` (sin él, una clave existente se muestra y una inexistente no se crea).
-Fije las dos en un Gate: `ed25519:<clave>,mldsa65:<huella>`. Donde ML-DSA no esté disponible termina con error (la clave Ed25519 se muestra antes). La clave ML-DSA necesita su propia copia de seguridad. Véase [Sensores](Sensors-es).
+Fije las dos en un Gate: `ed25519:<clave>,mldsa65:<huella>`. Donde ML-DSA no esté disponible termina con error (la clave Ed25519 se muestra antes). `tokiwa backup` también incluye la clave ML-DSA. Véase [Sensores](Sensors-es).
 
 ## tokiwa gate derive-key
 

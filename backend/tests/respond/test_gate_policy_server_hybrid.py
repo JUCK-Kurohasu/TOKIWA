@@ -200,9 +200,9 @@ def test_policy_key_command_creates_the_ml_dsa_key_only_when_asked(settings: Set
     assert len(pins.ed25519) == 1 and len(pins.mldsa65) == 1
 
 
-def test_policy_key_command_text_names_both_pins_and_the_backup_gap(settings: Settings) -> None:
+def test_policy_key_command_text_names_both_pins_and_the_backup(settings: Settings) -> None:
     out = CliRunner().invoke(cli.app, ["gate", "policy-key", "--mldsa"]).output
-    assert "ML-DSA-65:  mldsa65:" in out and "BOTH signatures" in out and "back it up too" in out
+    assert "ML-DSA-65:  mldsa65:" in out and "BOTH signatures" in out and "`tokiwa backup` includes it" in out
     assert "PRIVATE" not in out
     before = CliRunner().invoke(cli.app, ["gate", "policy-key"]).output  # exists now: still printed
     assert "mldsa65:" in before

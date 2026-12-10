@@ -154,7 +154,7 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   設定しない Gate は従来どおり受け入れますが、ヘルスの `policy.policy_signature` は `unverified` になります。鍵を入れ替えるときは、先に新しい鍵を
   Gate のピン留めに足し（旧鍵も残す）、サーバーの鍵ファイルを削除し、全 Gate が新鍵を持ってから旧鍵を外します。
 - **ポリシー署名のハイブリッド化（Ed25519 + ML-DSA-65）**: 量子計算機が現実になったときに、長く使う公開鍵から秘密鍵を求められて偽のポリシーに署名される事態に備える、任意の追加です。
-  サーバーで `tokiwa gate policy-key --mldsa` を実行すると ML-DSA-65 の鍵（`gate-policy-signing-mldsa65.key`、権限 600。**バックアップも別途**：`tokiwa backup` はまだ含めません）ができ、
+  サーバーで `tokiwa gate policy-key --mldsa` を実行すると ML-DSA-65 の鍵（`gate-policy-signing-mldsa65.key`、権限 600。`tokiwa backup` の対象。Ed25519 の鍵と同じく DB と組で保管します）ができ、
   `mldsa65:<指紋>`（公開鍵の SHA-256）が表示されます。Gate のピン留めに `ed25519:<鍵>,mldsa65:<指紋>` と **両方** を書くと、その Gate は **両方の署名が通ったときだけ** ポリシーを受け入れます
   （片方だけ・ML-DSA を剥がした応答・従来のヘッダ形式の応答・別の文脈で作られた署名・指紋の合わない公開鍵はすべて拒否し、最後の正しいポリシーを使い続けます）。
   ML-DSA の署名は約 4.4 KB で応答ヘッダに入らないため、ML-DSA を固定した Gate だけが `X-Tokiwa-Policy-Envelope: 1` を付けて要求し、本文に署名を同梱した形式で受け取ります。
