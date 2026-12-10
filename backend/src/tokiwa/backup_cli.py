@@ -5,7 +5,7 @@ tokiwa backup verify BACKUP_DIR    check a backup: manifest hashes, PRAGMA integ
 tokiwa backup restore BACKUP_DIR   put a backup back (STOP THE SERVER first; refuses to overwrite data without --force)
 
 **A backup made here contains secrets in plaintext**: ``secret.key`` (JWT signing key), ``deception.key`` (the key
-ring behind every decoy credential and canary), ``gate-policy-signing.key`` when it exists, and a database with
+ring behind every decoy credential and canary), ``gate-policy-signing.key`` (and its ML-DSA-65 sibling) when it exists, and a database with
 password hashes and API-token hashes. Files are written 0600 in a 0700 directory and the commands say so loudly, but
 TOKIWA does not encrypt: encrypt the directory (age, gpg, an encrypted volume) before it leaves this host. Secret
 values are never printed or logged; the manifest holds only SHA-256 hashes and sizes.
@@ -18,7 +18,9 @@ What is in a backup (the layout the manual procedure of docs/deploy.md section 7
 ``secret.key``              JWT signing key (lose it and every login session ends; API tokens are unaffected)
 ``deception.key``           deception key ring (lose it and decoy values already in an attacker's hands are no
                             longer recognised - silently)
-``gate-policy-signing.key`` Gate policy signing key (only exists after the first policy distribution)
+``gate-policy-signing.key`` Gate policy signing key (only exists after the first policy distribution), and its
+                            ML-DSA-65 sibling ``gate-policy-signing-mldsa65.key`` once ``tokiwa gate policy-key
+                            --mldsa`` created it (hybrid signature, issue #244)
 ``manifest.json``           created_at, TOKIWA version, schema revision, user count, sha256 + size of each file
 ==========================  ====================================================================================
 
@@ -56,7 +58,13 @@ app = typer.Typer(
 MANIFEST_NAME = "manifest.json"
 MANIFEST_FORMAT = 1
 DB_NAME = "tokiwa.db"
-KEY_NAMES = ("secret.key", "deception.key", "gate-policy-signing.key", "llm.key")
+KEY_NAMES = (
+    "secret.key",
+    "deception.key",
+    "gate-policy-signing.key",
+    "gate-policy-signing-mldsa65.key",
+    "llm.key",
+)
 # Only these names are ever read from / written to by restore, whatever a (possibly edited) manifest says.
 _ALLOWED = frozenset({DB_NAME, *KEY_NAMES})
 EXIT_ERROR = 1
@@ -64,7 +72,7 @@ EXIT_REFUSED = 2
 
 SECRETS_WARNING = (
     "!! THIS BACKUP CONTAINS SECRETS IN PLAINTEXT: the JWT signing key (secret.key), the deception key ring "
-    "(deception.key), the Gate policy signing key when present, the key of the LLM API keys stored from the UI "
+    "(deception.key), the Gate policy signing keys when present, the key of the LLM API keys stored from the UI "
     "(llm.key) when present, and a database with password hashes, API-token hashes and those encrypted LLM API "
     "keys. Anyone who can read these files can forge logins, recognise your decoys and use your LLM account. TOKIWA does not encrypt "
     "backups: encrypt the directory (age / gpg / an encrypted volume) before it leaves this host and keep it "
@@ -286,6 +294,10 @@ def _missing_key_note(name: str) -> str:
         ),
         "gate-policy-signing.key": (
             "gate-policy-signing.key not found (normal until the first Gate policy distribution)"
+        ),
+        "gate-policy-signing-mldsa65.key": (
+            "gate-policy-signing-mldsa65.key not found (normal unless the hybrid policy signature was turned on with "
+            "`tokiwa gate policy-key --mldsa`)"
         ),
         "llm.key": (
             "llm.key not found (normal until an LLM API key is saved from the UI); without it such keys have to be "

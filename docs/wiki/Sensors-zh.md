@@ -134,12 +134,25 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
   每秒 10 个请求时约 6 小时，50 个时约 77 分钟，即使按审计中测得的 Gate 单体上限（650 个）也约 6 分钟。仅用内存（`--spool-max-mb 0`）时为
   10,000 条（每秒 50 个时约 3 分钟）。可以吸收服务器的维护和重启，但长时间停机需要冗余。
   请确认磁盘有空余，并且不让其他用户读取退避位置（数值为计算得出的参考值）。
+- **磁盘退避中保存的数据（明文）**：退避文件保存的是 Gate 做过脱敏 **之后** 的事件（路径、查询、请求头、请求体的开头和结尾、来源 IP），**没有加密**。
+  脱敏遗漏的内容会原样留在磁盘上。**不要把退避目录放在共享磁盘、会被备份或同步的位置**，请放在 Gate 专用的本地位置
+  （Docker 中用持久卷：`deploy/compose.yaml` 把 `gate-state` 挂到 `/data`；实验环境的 compose 没有 `/data` 的配置，应该会成为匿名卷——尚未在真实环境确认）。
+  Gate 启动时会检查目录的所有者和权限、磁盘剩余空间、旧的分段以及其他 `sensor_id` 的残留，有问题就在日志中警告（不输出内容；
+  `/__tokiwa/health` 中也有摘要）。用 `tokiwa gate spool status` 查看剩余量，用 `tokiwa gate spool purge` 清除（不加 `--yes` 只显示不删除）。
+  **尚未实现静态加密**（Issue #245 的 C）。请用整盘加密，并配合存放位置、权限和下线时的清理来降低风险。详见 `docs/gate.md` 第 4 节。
 - **策略签名**：服务器用 Ed25519 密钥对返回的策略签名（密钥为 `data_dir/gate-policy-signing.key`，权限 600，首次时自动创建；属于备份对象）。
   在 Gate 上固定公钥后，没有签名、密钥不同或被篡改的策略（包括保存的文件）会被拒绝，并继续使用最后一次正确的策略。
   公钥在服务器上用 `tokiwa gate policy-key`（Docker 中为 `docker compose exec tokiwa tokiwa gate policy-key`）或管理员的
   `GET /api/v1/gate/policy-key` 获取，并 **通过服务器控制台等可信途径** 设置到 Gate 的 `TOKIWA_GATE__POLICY_PUBLIC_KEY`。
   未设置的 Gate 照旧接受策略，但健康状态中的 `policy.policy_signature` 为 `unverified`。更换密钥时，先把新密钥加入
   Gate 的固定设置（同时保留旧密钥），删除服务器的密钥文件，待所有 Gate 都持有新密钥后再去掉旧密钥。
+- **策略签名的混合化（Ed25519 + ML-DSA-65）**：这是一项可选增强，用于应对量子计算机成熟后，攻击者从长期使用的固定公钥推出私钥并为伪造策略签名的情形。
+  在服务器上运行 `tokiwa gate policy-key --mldsa` 会生成 ML-DSA-65 密钥（`gate-policy-signing-mldsa65.key`，权限 600；`tokiwa backup` 会包含它；与 Ed25519 密钥一样，和数据库一起保管），
+  并显示 `mldsa65:<指纹>`（公钥的 SHA-256）。在 Gate 的固定（pin）中 **同时** 写上 `ed25519:<密钥>,mldsa65:<指纹>`，该 Gate 就 **只有在两个签名都通过时** 才接受策略
+  （只有其中一个、被去掉 ML-DSA 部分的应答、旧的仅请求头形式的应答、为其他上下文生成的签名、指纹不匹配的公钥，全部拒绝，并继续使用最后一份正确的策略）。
+  ML-DSA 签名约 4.4 KB，放不进响应头，因此只有固定了 ML-DSA 的 Gate 才会带上 `X-Tokiwa-Policy-Envelope: 1` 请求，并在响应正文中收到签名。
+  **没有固定公钥的 Gate、只固定 Ed25519 的 Gate 完全照旧工作。** 在无法使用 ML-DSA 的环境（例如链接了旧版 OpenSSL 的发行版 `cryptography`），固定了 ML-DSA 的 Gate 会在启动时报出明确的错误并停止。
+  Gate 到服务器的 TLS 密钥交换是否为抗量子（混合）尚未确认。详见 `docs/gate.md` 第 5 节。
 - **与服务器断开时、策略异常**：服务器在 2 分钟（`gate.server_degraded_after_minutes`）内没有确认策略时，
   `/__tokiwa/health` 的正文会变为 `degraded`（仅限面向运维人员的正文，HTTP 仍为 200）。服务器恢复后，Gate 会报告在没有策略、使用保存的文件、
   使用最后一次策略的状态下运行了多长时间。签名验证失败、回退到旧策略、封禁或诱饵一次性消失也会报告，并在服务器上成为

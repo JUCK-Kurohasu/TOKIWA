@@ -21,7 +21,12 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from tokiwa.gate.app import Gate
-from tokiwa.policy_signing import signature_headers
+from tokiwa.policy_signing import (
+    ENVELOPE_MEDIA_TYPE,
+    ENVELOPE_REQUEST_HEADER,
+    build_envelope,
+    signature_headers,
+)
 from tokiwa.schemas.response import GatePolicy
 from tokiwa.util import utcnow
 
@@ -47,6 +52,10 @@ class FakeServer:
         # ``tamper`` may rewrite (headers, body) after signing to model an interceptor / a bad server.
         self.signing_key: Ed25519PrivateKey | None = None
         self.tamper: Callable[[dict[str, str], bytes], tuple[dict[str, str], bytes]] | None = None
+        # Hybrid (#244): with both keys set the answer is the envelope when the request asks for it (like the real
+        # endpoint); ``envelope_requests`` counts how often a Gate asked.
+        self.mldsa_key: Any = None
+        self.envelope_requests = 0
         self.etag_support = False  # answer If-None-Match with 304 like the real endpoint
         self.conditional_requests = 0
 
@@ -56,6 +65,8 @@ class FakeServer:
         self.tokens.append(request.headers.get("x-tokiwa-token"))
         if request.url.path == "/api/v1/gate/policy":
             self.policy_requests += 1
+            asked = request.headers.get(ENVELOPE_REQUEST_HEADER) == "1"
+            self.envelope_requests += asked
             if self.raw_policy is not None:
                 return httpx.Response(200, json=self.raw_policy)
             if self.policy is None or self.policy_status != 200:
@@ -66,7 +77,10 @@ class FakeServer:
                     return httpx.Response(304, headers={"etag": f'"{self.policy.version}"'})
             body = json.dumps(self.policy.model_dump(mode="json")).encode()
             headers = {"content-type": "application/json"}
-            if self.signing_key is not None:
+            if asked and self.signing_key is not None and self.mldsa_key is not None:
+                body = build_envelope(self.signing_key, self.mldsa_key, body)
+                headers = {"content-type": ENVELOPE_MEDIA_TYPE}
+            elif self.signing_key is not None:
                 headers.update(signature_headers(self.signing_key, body))
             if self.tamper is not None:
                 headers, body = self.tamper(headers, body)

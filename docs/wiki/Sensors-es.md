@@ -137,12 +137,25 @@ Opciones operativas disponibles solo en la CLI: `--upstream-timeout` (30 s), `--
   Con 10 solicitudes por segundo son unas 6 horas, con 50 unos 77 minutos y, incluso con el máximo de un solo Gate medido en la auditoría (650 por segundo), unos 6 minutos. Solo con memoria
   (`--spool-max-mb 0`) son 10 000 eventos (unos 3 minutos con 50 por segundo). Absorbe el mantenimiento y los reinicios del servidor, pero una caída larga requiere redundancia.
   Compruebe que hay espacio libre en disco y que otros usuarios no pueden leer la ubicación del volcado (las cifras son estimaciones calculadas).
+- **Datos guardados en el volcado a disco (texto plano)**: los archivos contienen los eventos **después** de que Gate los enmascarara (ruta, consulta, cabeceras, inicio y final del cuerpo, IP de origen)
+  **sin cifrar**. Lo que el enmascarado no detecte queda tal cual. **No ponga el volcado en un disco compartido ni en algo que se copie o sincronice**; use una ubicación local dedicada a Gate
+  (con Docker, un volumen persistente: `deploy/compose.yaml` usa `gate-state` en `/data`; el compose del laboratorio no declara `/data`, así que debería quedar como volumen anónimo; sin verificar en un host real).
+  Al arrancar, Gate comprueba el propietario y los permisos del directorio, el espacio libre, los segmentos antiguos y los restos de otros `sensor_id`, y registra una advertencia por cada problema (nunca el contenido;
+  también hay un resumen en `/__tokiwa/health`). Use `tokiwa gate spool status` para ver lo que queda y `tokiwa gate spool purge` para borrarlo (solo lista hasta que añada `--yes`).
+  **El cifrado en reposo no está implementado** (issue #245, opción C): apóyese en el cifrado de disco completo y en la ubicación, los permisos y la baja del servicio. Detalles: `docs/gate.md`, sección 4.
 - **Firma de la política**: el servidor firma la política que devuelve con una clave Ed25519 (la clave es `data_dir/gate-policy-signing.key`, permisos 600, se crea automáticamente la primera vez;
   inclúyala en las copias de seguridad). Si fija la clave pública en Gate, se rechazan las políticas sin firma, con otra clave o manipuladas (incluido el archivo guardado) y se sigue usando la última política correcta.
   La clave pública se obtiene en el servidor con `tokiwa gate policy-key` (con Docker: `docker compose exec tokiwa tokiwa gate policy-key`) o con el
   `GET /api/v1/gate/policy-key` de administrador, y se define en `TOKIWA_GATE__POLICY_PUBLIC_KEY` de Gate **por una vía de confianza, como la consola del servidor**.
   Un Gate sin ella acepta las políticas como antes, pero `policy.policy_signature` en su estado muestra `unverified`. Para cambiar la clave, añada primero la nueva
   a las claves fijadas en los Gate (conservando la antigua), borre el archivo de clave del servidor y quite la antigua cuando todos los Gate tengan la nueva.
+- **Firma híbrida de la política (Ed25519 + ML-DSA-65)**: una mejora opcional para el día en que un ordenador cuántico pueda obtener la clave privada a partir de la clave pública fijada, de larga vida, y firmar una política falsa.
+  Ejecute `tokiwa gate policy-key --mldsa` en el servidor: crea una clave ML-DSA-65 (`gate-policy-signing-mldsa65.key`, permisos 600; `tokiwa backup` la incluye; guárdela junto con la base de datos, como la clave Ed25519)
+  y muestra `mldsa65:<huella>` (el SHA-256 de la clave pública). Si en el pin de un Gate pone **las dos**, `ed25519:<clave>,mldsa65:<huella>`, ese Gate acepta una política **solo si las dos firmas son válidas**
+  (se rechaza si solo hay una, si se quitó la parte ML-DSA, si la respuesta usa el formato antiguo solo con cabeceras, si la firma se hizo para otro contexto o si la huella de la clave pública no coincide; se sigue usando la última política buena).
+  Una firma ML-DSA ocupa unos 4,4 KB y no cabe en una cabecera de respuesta; por eso solo un Gate con pin ML-DSA envía `X-Tokiwa-Policy-Envelope: 1` y recibe las firmas dentro del cuerpo.
+  **Los Gates sin pin, o con pin solo Ed25519, funcionan exactamente igual que antes.** Donde ML-DSA no esté disponible (por ejemplo, un `cryptography` de la distribución enlazado con un OpenSSL antiguo), un Gate con pin ML-DSA se detiene al arrancar con un error claro.
+  Está sin verificar si el intercambio de claves TLS de Gate al servidor es poscuántico (híbrido). Detalles: `docs/gate.md`, sección 5.
 - **Cuando no hay conexión con el servidor y anomalías de la política**: si el servidor pasa 2 minutos (`gate.server_degraded_after_minutes`) sin confirmar la política,
   el cuerpo de `/__tokiwa/health` pasa a `degraded` (solo el cuerpo dirigido a operadores; HTTP sigue en 200). Cuando el servidor vuelve, Gate informa de cuánto tiempo funcionó sin política, con el archivo guardado y
   con la última política. También informa de fallos de verificación de la firma, retrocesos a una política anterior y la desaparición repentina de bloqueos o señuelos, que en el servidor

@@ -201,7 +201,7 @@ deception:
 | `gate.server_url` | `http://127.0.0.1:8788` | TOKIWA サーバー |
 | `gate.server_ca_file` / `gate.verify_tls` | なし / true | サーバー証明書を発行した CA の PEM（公開 CA の代わりにこれだけを信頼。Gate は `SSL_CERT_FILE` を読まない）/ 証明書検証の有無（false は検証用だけ） |
 | `gate.server_client_cert` / `gate.server_client_key` | なし | 相互 TLS 用のクライアント証明書と鍵（同じ PEM なら鍵は省略可） |
-| `gate.policy_public_key` / `gate.policy_public_key_file` | なし | サーバーのポリシー署名鍵（`ed25519:...`。複数はカンマ区切り、ファイルは 1 行 1 鍵）のピン留め。あると署名のない・違う鍵のポリシーを拒否する。`tokiwa gate policy-key` で取り出す |
+| `gate.policy_public_key` / `gate.policy_public_key_file` | なし | サーバーのポリシー署名鍵（`ed25519:...`。複数はカンマ区切り、ファイルは 1 行 1 鍵）のピン留め。あると署名のない・違う鍵のポリシーを拒否する。`tokiwa gate policy-key` で取り出す。`mldsa65:<指紋>` を足すと Ed25519 と ML-DSA-65 の **両方** の署名を要求する（ハイブリッド） |
 | `gate.allow_insecure_server` | false | 非ループバックへの平文 `http://`（または `verify_tls=false`）の起動時警告を止める（`TOKIWA_STRICT_CONFIG=1` なら通常は起動拒否）。経路が私的（compose ネットワーク・VPN）なときだけ |
 | `gate.ingest_token` | なし | API トークン（scope: ingest + gate） |
 | `gate.token_file` | なし | API トークンのファイル。変更時と 401 受信時に読み直す（ローテーション時に再起動不要）。読めれば `ingest_token` より優先 |

@@ -262,7 +262,7 @@ uv run tokiwa backup verify ~/tokiwa-backups/tokiwa-backup-20261207T010203Z
 ```
 
 - 含まれるもの: `tokiwa.db`（SQLite のオンラインバックアップ API による一貫したコピー。稼働中でよい。`-wal`/`-shm` の無い 1 ファイル）、
-  `secret.key`、`deception.key`、あれば `gate-policy-signing.key`、`manifest.json`（作成時刻・TOKIWA のバージョン・スキーマの版・
+  `secret.key`、`deception.key`、あれば `gate-policy-signing.key`・`gate-policy-signing-mldsa65.key`（#244）・`llm.key`、`manifest.json`（作成時刻・TOKIWA のバージョン・スキーマの版・
   ユーザー数・各ファイルの SHA-256 とサイズ）。作成後に `PRAGMA integrity_check` とユーザー数 > 0 を確認し、失敗したらバックアップを残さず
   終了コード 1 で終わる。
 - **⚠ このバックアップには秘密が平文で入っている**: JWT 署名鍵・デセプションの鍵リング・Gate のポリシー署名鍵、およびパスワードと

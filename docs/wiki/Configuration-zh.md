@@ -199,7 +199,7 @@ deception:
 | `gate.server_url` | `http://127.0.0.1:8788` | TOKIWA 服务器 |
 | `gate.server_ca_file` / `gate.verify_tls` | 无 / true | 签发服务器证书的 CA 的 PEM（只信任它，而不是公共 CA；Gate 不读取 `SSL_CERT_FILE`）/ 是否验证证书（false 仅用于测试） |
 | `gate.server_client_cert` / `gate.server_client_key` | 无 | 双向 TLS 用的客户端证书和密钥（在同一个 PEM 中时可省略密钥） |
-| `gate.policy_public_key` / `gate.policy_public_key_file` | 无 | 固定（pin）服务器的策略签名密钥（`ed25519:...`。多个以逗号分隔，文件中每行一个密钥）。设置后，拒绝没有签名或密钥不同的策略。用 `tokiwa gate policy-key` 取出 |
+| `gate.policy_public_key` / `gate.policy_public_key_file` | 无 | 固定（pin）服务器的策略签名密钥（`ed25519:...`。多个以逗号分隔，文件中每行一个密钥）。设置后，拒绝没有签名或密钥不同的策略。用 `tokiwa gate policy-key` 取出。再加上 `mldsa65:<指纹>` 则要求 Ed25519 和 ML-DSA-65 **两个** 签名都通过（混合） |
 | `gate.allow_insecure_server` | false | 抑制对非回环地址使用明文 `http://`（或 `verify_tls=false`）时的启动警告（设置 `TOKIWA_STRICT_CONFIG=1` 时通常会拒绝启动）。仅在链路属于私有网络（compose 网络、VPN）时使用 |
 | `gate.ingest_token` | 无 | API 令牌（scope: ingest + gate） |
 | `gate.token_file` | 无 | 保存 API 令牌的文件。变化时和收到 401 时重新读取（轮换时无需重启）。可读时优先于 `ingest_token` |
