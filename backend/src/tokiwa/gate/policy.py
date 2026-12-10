@@ -42,7 +42,22 @@ from tokiwa.gate.htmlcheck import check_html, decoy_problem, safe_decoy_headers
 from tokiwa.gate.netmatch import IpTable
 from tokiwa.gate.proxy import LEGACY_POSITIONS
 from tokiwa.gate.tokens import TokenSource
-from tokiwa.policy_signing import KEY_ID_HEADER, SIGNATURE_HEADER, PinnedKey, parse_public_keys, verify_body
+from tokiwa.policy_signing import (
+    ENVELOPE_MALFORMED,
+    ENVELOPE_MISSING,
+    ENVELOPE_REQUEST_HEADER,
+    KEY_ID_HEADER,
+    SIGNATURE_HEADER,
+    Bundle,
+    MLDSAUnavailable,
+    PinnedKey,
+    Pins,
+    bundle_of,
+    ensure_mldsa_available,
+    open_envelope,
+    parse_pins,
+    verify_hybrid,
+)
 from tokiwa.schemas.response import DecoyRoute, GatePolicy
 from tokiwa.util import utcnow
 
@@ -51,7 +66,12 @@ log = logging.getLogger(__name__)
 POLICY_PATH = "/api/v1/gate/policy"
 CACHE_TOUCH_SECONDS = 3600  # how often an unchanged policy refreshes the saved copy's "confirmed" time
 TARPIT_MAX_MS = 30_000
-CACHE_FORMAT = 1  # saved-policy envelope (body + signature); a file without "format" is the legacy raw body
+CACHE_FORMAT = (
+    1  # saved-policy envelope (body + Ed25519 signature); a file without "format" is the legacy raw body
+)
+CACHE_FORMAT_HYBRID = (
+    2  # same, plus the ML-DSA-65 signature and public key (written only under an ML-DSA pin)
+)
 # A verified policy is re-fetched in full at least this often: a 304 carries no signature, so it only vouches for
 # "unchanged" for a short while (an interceptor answering 304 forever could otherwise freeze the Gate).
 FULL_FETCH_SECONDS = 60.0
@@ -85,7 +105,11 @@ class Signed:
 
     key_id: str | None
     signature: str
-    verified: bool  # checked against a pinned key (False: a signature was present but no key is pinned)
+    verified: (
+        bool  # checked against EVERY pinned algorithm (False: a signature was present but no key is pinned)
+    )
+    mldsa_public_key: str | None = None  # base64; set when the answer was a hybrid envelope
+    mldsa_signature: str | None = None
 
 
 def normalize_path(path: str) -> str:
@@ -444,43 +468,77 @@ def sanitize_policy(policy: GatePolicy) -> tuple[GatePolicy, list[str]]:
     return (policy.model_copy(update=update) if update else policy), reasons
 
 
-def pinned_keys_from(settings: GateSettings) -> list[PinnedKey]:
-    """The server public keys the operator pinned (``gate.policy_public_key`` / ``_file``); empty = not pinned.
+def pins_from(settings: GateSettings) -> Pins:
+    """What the operator pinned (``gate.policy_public_key`` / ``_file``): Ed25519 keys and ML-DSA-65 fingerprints.
 
-    Raises :class:`ConfigError` for a key that does not parse, or a named file that is missing / has no key: either
-    would otherwise leave the Gate verifying nothing while the operator believes it is protected.
+    Empty = not pinned. Raises :class:`ConfigError` for an entry that does not parse, a named file that is missing or
+    has no key, an ML-DSA pin without an Ed25519 key next to it (the hybrid needs both: an ML-DSA-only pin would
+    quietly drop the second algorithm), and an ML-DSA pin on a system where ML-DSA cannot be used. Each of those would
+    otherwise leave the Gate verifying less than the operator believes - or fail on every fetch for a reason nobody sees.
     """
-    keys: list[PinnedKey] = []
+    ed: list[PinnedKey] = []
+    prints: list[str] = []
     try:
         if settings.policy_public_key and settings.policy_public_key.strip():
-            keys += parse_public_keys(settings.policy_public_key)
+            found = parse_pins(settings.policy_public_key)
+            ed += found.ed25519
+            prints += found.mldsa65
         if settings.policy_public_key_file is not None:
-            from_file = parse_public_keys(settings.policy_public_key_file.read_text(encoding="utf-8"))
+            from_file = parse_pins(settings.policy_public_key_file.read_text(encoding="utf-8"))
             if not from_file:
                 raise ValueError(f"{settings.policy_public_key_file} holds no key")
-            keys += from_file
+            ed += from_file.ed25519
+            prints += from_file.mldsa65
     except (OSError, ValueError) as exc:
         raise ConfigError(f"gate.policy_public_key / policy_public_key_file unusable: {exc}") from exc
-    return list({k.key_id: k for k in keys}.values())
+    pins = Pins(list({k.key_id: k for k in ed}.values()), list(dict.fromkeys(prints)))
+    if pins.mldsa65:
+        if not pins.ed25519:
+            raise ConfigError(
+                "gate.policy_public_key: an mldsa65: pin needs the server's ed25519: key next to it. The policy "
+                "signature is a hybrid (both must verify); with only the ML-DSA half the Ed25519 half would be unchecked"
+            )
+        try:
+            ensure_mldsa_available()
+        except MLDSAUnavailable as exc:
+            raise ConfigError(
+                f"gate.policy_public_key has an mldsa65: pin but ML-DSA-65 is unusable here: {exc}"
+            ) from exc
+    return pins
 
 
-def _unwrap_cache(raw: bytes) -> tuple[bytes, str | None, str | None]:
-    """(policy body bytes, signature, key id) of a saved policy: the envelope, or the legacy raw body (no signature)."""
+def pinned_keys_from(settings: GateSettings) -> list[PinnedKey]:
+    """The pinned *Ed25519* keys only (kept for callers that predate the hybrid; the Gate uses :func:`pins_from`)."""
+    return pins_from(settings).ed25519
+
+
+def _unwrap_cache(raw: bytes) -> tuple[bytes, Bundle, int]:
+    """(policy body bytes, signatures, cache format) of a saved policy.
+
+    Format 1 = Ed25519 only, 2 = hybrid, 0 = the legacy raw body (no signature at all).
+    """
     if raw.lstrip()[:1] == b"{":
         doc = json.loads(raw)
         if isinstance(doc, dict) and "format" in doc:
             try:
-                if doc["format"] != CACHE_FORMAT:
-                    raise ValueError(f"unknown cache format {doc['format']!r}")
+                fmt = doc["format"]
+                if fmt not in (CACHE_FORMAT, CACHE_FORMAT_HYBRID):
+                    raise ValueError(f"unknown cache format {fmt!r}")
+                body = base64.b64decode(doc["policy_b64"], validate=True)
                 sig, kid = doc.get("signature"), doc.get("key_id")
-                return (
-                    base64.b64decode(doc["policy_b64"], validate=True),
-                    sig if isinstance(sig, str) else None,
+                bundle = Bundle(
                     kid if isinstance(kid, str) else None,
+                    sig if isinstance(sig, str) else None,
                 )
+                if fmt == CACHE_FORMAT_HYBRID:
+                    ml = bundle_of({"mldsa65": doc.get("mldsa65")})
+                    bundle = Bundle(
+                        bundle.ed_key_id, bundle.ed_signature, ml.mldsa_public_key, ml.mldsa_signature
+                    )
+                return body, bundle, int(fmt)
             except (KeyError, TypeError) as exc:
                 raise ValueError("malformed cache envelope") from exc
-    return raw, None, None
+    return raw, Bundle(), 0
 
 
 def _without(policy: GatePolicy, expired: dict[str, set[str]]) -> GatePolicy:
@@ -512,6 +570,7 @@ class PolicyManager:
         cache_file: Path | None = None,
         cache_max_age_hours: float = 168.0,
         pinned_keys: list[PinnedKey] | None = None,
+        pinned_mldsa: list[str] | None = None,
         on_event: Callable[[PolicyEvent], None] | None = None,
         honey: honey_mod.HoneyKey | None = None,
     ) -> None:
@@ -547,6 +606,9 @@ class PolicyManager:
         # Policy signature (audit #139). With pinned keys a policy that is not signed by one of them is refused and
         # the last good one stays in force; without, everything is accepted (and reported as "unverified").
         self.pinned: list[PinnedKey] = list(pinned_keys or [])
+        # ML-DSA-65 fingerprints (issue #244). With any, a policy is accepted only if BOTH algorithms verify, and the
+        # Gate asks the server for the envelope form (the ML-DSA signature is too large for a response header).
+        self.pinned_mldsa: list[str] = list(pinned_mldsa or [])
         self._signed: Signed | None = None
         self._last_full_fetch = -FULL_FETCH_SECONDS
         self._warned_unverified = False
@@ -721,11 +783,19 @@ class PolicyManager:
         self.expired_locally += count
         log.info("gate policy %s: %d entries reached their expiry locally", self._source.version, count)
 
+    @property
+    def is_pinned(self) -> bool:
+        return bool(self.pinned or self.pinned_mldsa)
+
+    @property
+    def _pins(self) -> Pins:
+        return Pins(self.pinned, self.pinned_mldsa)
+
     def _may_send_etag(self) -> bool:
         """Ask "unchanged?" (If-None-Match) only while the installed policy is trusted and was fully fetched recently."""
         if self._source is None or self._current.version is None:
             return False
-        if self.pinned and not (self._signed is not None and self._signed.verified):
+        if self.is_pinned and not (self._signed is not None and self._signed.verified):
             return False
         return self._clock() - self._last_full_fetch < FULL_FETCH_SECONDS
 
@@ -872,10 +942,12 @@ class PolicyManager:
                 reason += " (token lacks the 'gate' scope? create it with --scope ingest --scope gate)"
             self._failed(reason)
             return False
-        body = resp.content
-        signed = self._check_signature(
-            body, resp.headers.get(SIGNATURE_HEADER), resp.headers.get(KEY_ID_HEADER)
-        )
+        opened = self._open_response(resp)
+        if isinstance(opened, str):
+            self._reject(opened)
+            return False
+        body, bundle = opened
+        signed = self._check_signature(body, bundle)
         if isinstance(signed, str):
             self._reject(signed)
             return False
@@ -896,9 +968,28 @@ class PolicyManager:
         return swapped
 
     # ------------------------------------------------------------------ signature (audit #139)
-    def _check_signature(self, body: bytes, signature: str | None, key_id: str | None) -> Signed | str | None:
+    def _open_response(self, resp: httpx.Response) -> tuple[bytes, Bundle] | str:
+        """(policy bytes, signatures) of a 200 answer, or the reason it is refused outright.
+
+        Header form (nothing pinned, or Ed25519 only): the body is the policy, the signature is in the headers - exactly
+        as before the hybrid existed. With an ML-DSA pin the answer must be the envelope; the header form is refused
+        even when its Ed25519 signature is perfect, because accepting it would let anyone who can strip a request
+        header (or a server that lost its ML-DSA key) switch the second algorithm off.
+        """
+        if not self.pinned_mldsa:
+            return resp.content, Bundle(resp.headers.get(KEY_ID_HEADER), resp.headers.get(SIGNATURE_HEADER))
+        try:
+            opened = open_envelope(resp.content)
+        except ValueError:
+            return ENVELOPE_MALFORMED
+        if opened is None:
+            return ENVELOPE_MISSING
+        return opened
+
+    def _check_signature(self, body: bytes, bundle: Bundle) -> Signed | str | None:
         """``Signed`` when verified, ``None`` when nothing is pinned, else the reason it was refused."""
-        if not self.pinned:
+        signature, key_id = bundle.ed_signature, bundle.ed_key_id
+        if not self.is_pinned:
             if not self._warned_unverified:
                 self._warned_unverified = True
                 log.warning(
@@ -907,11 +998,11 @@ class PolicyManager:
                     "change what the protected site serves. Get the key with `tokiwa gate policy-key` on the server"
                 )
             return Signed(key_id, signature, False) if signature else None
-        reason = verify_body(self.pinned, body, signature, key_id)
+        reason = verify_hybrid(self._pins, body, bundle)
         if reason is not None:
             return reason
         assert signature is not None
-        return Signed(key_id, signature, True)
+        return Signed(key_id, signature, True, bundle.mldsa_public_key, bundle.mldsa_signature)
 
     def _reject(self, reason: str) -> None:
         """A policy that failed an integrity check: keep the current one, say why (log, stats, health)."""
@@ -921,7 +1012,8 @@ class PolicyManager:
         if new:
             log.error(
                 "gate policy REJECTED (%s): keeping policy %s. The server's answer is not signed by a pinned key "
-                "(gate.policy_public_key): a wrong pin, a rotated server key, an old server, or someone on the path",
+                "(gate.policy_public_key): a wrong pin, a rotated server key, an old server, a server without its "
+                "ML-DSA key (when an mldsa65 key is pinned), or someone on the path",
                 reason,
                 self._current.version,
             )
@@ -951,15 +1043,22 @@ class PolicyManager:
             return False
         try:
             raw = path.read_bytes()
-            body, signature, key_id = _unwrap_cache(raw)
+            body, bundle, cache_format = _unwrap_cache(raw)
         except (OSError, ValueError) as exc:
             log.warning(
                 "gate policy cache %s unusable (%s); starting without a policy", path, type(exc).__name__
             )
             return False
+        signature, key_id = bundle.ed_signature, bundle.ed_key_id
         signed: Signed | None = None
-        if self.pinned:
-            reason = verify_body(self.pinned, body, signature, key_id)
+        if self.is_pinned:
+            # An ML-DSA pin needs a hybrid-signed copy: one saved before the pin (format 1) is refused like any other
+            # copy that is not signed the way the pin demands, rather than verified by its Ed25519 half alone.
+            reason = (
+                ENVELOPE_MISSING
+                if self.pinned_mldsa and cache_format != CACHE_FORMAT_HYBRID
+                else verify_hybrid(self._pins, body, bundle)
+            )
             if reason is not None:
                 self.rejected += 1
                 self.last_rejection = f"cache_{reason}"
@@ -971,7 +1070,7 @@ class PolicyManager:
                 )
                 return False
             assert signature is not None
-            signed = Signed(key_id, signature, True)
+            signed = Signed(key_id, signature, True, bundle.mldsa_public_key, bundle.mldsa_signature)
         elif signature:
             signed = Signed(key_id, signature, False)
         try:
@@ -1034,15 +1133,16 @@ class PolicyManager:
             return
         data = payload
         if signed is not None:
-            data = json.dumps(
-                {
-                    "format": CACHE_FORMAT,
-                    "key_id": signed.key_id,
-                    "signature": signed.signature,
-                    "policy_b64": base64.b64encode(payload).decode("ascii"),
-                },
-                separators=(",", ":"),
-            ).encode("ascii")
+            doc: dict[str, object] = {
+                "format": CACHE_FORMAT,
+                "key_id": signed.key_id,
+                "signature": signed.signature,
+                "policy_b64": base64.b64encode(payload).decode("ascii"),
+            }
+            if signed.mldsa_signature is not None and signed.mldsa_public_key is not None:
+                doc["format"] = CACHE_FORMAT_HYBRID
+                doc["mldsa65"] = {"public_key": signed.mldsa_public_key, "signature": signed.mldsa_signature}
+            data = json.dumps(doc, separators=(",", ":")).encode("ascii")
         tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         try:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1061,6 +1161,8 @@ class PolicyManager:
         token = self._tokens.get()
         if token:
             headers["X-Tokiwa-Token"] = token
+        if self.pinned_mldsa:
+            headers[ENVELOPE_REQUEST_HEADER] = "1"  # the ML-DSA signature does not fit in a header (#244)
         if conditional and self._current.version is not None:
             headers["If-None-Match"] = f'"{self._current.version}"'
         return await self._client.get(self._url, headers=headers, timeout=self._timeout)
@@ -1106,6 +1208,7 @@ class PolicyManager:
             "policy_signature": self.signature_state,
             "signature_key_id": self._signed.key_id if self._signed else None,
             "pinned_keys": len(self.pinned),
+            "pinned_mldsa65": len(self.pinned_mldsa),
             "rejected": self.rejected,
             "last_rejection": self.last_rejection,
             # Audit #139: content refused by the HTML / decoy allowlist (the rest of the policy is enforced).

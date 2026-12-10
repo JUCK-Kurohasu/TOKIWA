@@ -112,7 +112,7 @@ The database carries a schema revision and the server refuses to start on an old
 
 ## tokiwa backup create / verify / restore
 
-`tokiwa backup create --out DIR [--keys-only]` writes, into `DIR/tokiwa-backup-<UTC time>/`, the SQLite DB (via the online backup API, so it is consistent even while running; a single file with no `-wal`/`-shm`), `secret.key`, `deception.key`, `gate-policy-signing.key` if present, and `manifest.json` (creation time, version, schema revision, user count, and the SHA-256 of each file). After creating it, it checks `PRAGMA integrity_check` and that the user count is > 0; on failure it leaves no backup behind. `tokiwa backup verify BACKUP_DIR` only checks the manifest hashes, `integrity_check` and the user count, and changes nothing. `tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` verifies first, then restores.
+`tokiwa backup create --out DIR [--keys-only]` writes, into `DIR/tokiwa-backup-<UTC time>/`, the SQLite DB (via the online backup API, so it is consistent even while running; a single file with no `-wal`/`-shm`), `secret.key`, `deception.key`, `gate-policy-signing.key`, `gate-policy-signing-mldsa65.key` (hybrid signature, #244) and `llm.key` if present, and `manifest.json` (creation time, version, schema revision, user count, and the SHA-256 of each file). After creating it, it checks `PRAGMA integrity_check` and that the user count is > 0; on failure it leaves no backup behind. `tokiwa backup verify BACKUP_DIR` only checks the manifest hashes, `integrity_check` and the user count, and changes nothing. `tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` verifies first, then restores.
 
 - **Secrets are included in plaintext** (the DB contains the JWT signing key, the Deception key ring, the Gate policy-signing key, and the password and API-token hashes). Files are created with mode 600 and directories with 700, and the CLI does not print their contents, but TOKIWA does not encrypt them. Encrypt the backup before it leaves the host. The manifest hashes are for detecting accidents (such as a truncated copy), not for detecting tampering.
 - Restore **only after stopping the server**. It refuses without `--force` (exit code 2) when the target DB has users, or when `-shm`/`-wal` sit next to it (running or crashed). Even with `--force`, the DB and keys being replaced are kept as `*.before-restore-<time>`. Key files are fixed to mode 600. If the restored DB is an older revision, run `tokiwa db status` / `db upgrade`.
@@ -138,9 +138,35 @@ and backups are not covered.
 
 For checking and manually running the automatic deletion by retention period (`retention.*` in the [Configuration reference](Configuration-en)). `tokiwa retention run --dry-run` only shows how many rows would be deleted and changes nothing (`--pressure` also shows the result with the shorter retention used when disk space is tight). Without `--dry-run` it deletes right now, without the wait after startup (open incidents, proposed or active responses, evidence of Deception trips, and the audit log are not deleted; it is recorded in the audit log with actor `retention`). `tokiwa retention status` shows the free space and the result of the last run; `tokiwa retention vacuum --yes` returns SQLite space to the OS (it needs free space as large as the DB, and locks writes while it runs; without `--yes` it only checks). The first deletion of the periodic job is deferred so that it does not hit right after an update.
 
+## tokiwa gate policy-key
+
+Prints the server's policy signing **public key** (the value to pin on a Gate; run it on the server host / container; it creates the key if there is none). `--json` prints JSON.
+
+```bash
+tokiwa gate policy-key [--json] [--mldsa]
+```
+
+With `--mldsa` it also creates the ML-DSA-65 key for the hybrid signature (`gate-policy-signing-mldsa65.key`, mode 600) and prints `mldsa65:<fingerprint>` (without it, an existing key is printed and a missing one is not created).
+Pin both on a Gate: `ed25519:<key>,mldsa65:<fingerprint>`. Where ML-DSA is unavailable it exits with an error (the Ed25519 key is printed first). The ML-DSA key must be backed up separately. See [Sensors](Sensors-en).
+
 ## tokiwa gate derive-key
 
 `tokiwa gate derive-key` prints a new random key (64 hex digits) for `deception.gate_derive_key`. With `--fingerprint` it prints the fingerprint of the key configured in that process (the first 8 digits of an HMAC of the key; the key itself is not shown), so you can compare the server and each Gate (if they differ, the Gate does not serve decoys; [Deception](Deception-en)).
+
+## tokiwa gate spool status / purge
+
+For checking and removing the Gate's disk spool (where events wait while the server is down; **plaintext**, events after masking). Run it as the same user as the Gate
+(with Docker: `docker compose --profile gate exec gate tokiwa gate spool status`).
+
+```bash
+tokiwa gate spool status [--sensor-id ID] [--spool-dir DIR] [--json]
+tokiwa gate spool purge  [--scope others|own|all] [--sensor-id ID] [--spool-dir DIR] [--yes]
+```
+
+- `status` is read-only and shows the number of segments, events waiting (lines), bytes, the oldest timestamp, permissions, owner, free disk space, and other `gate-spool-*` directories in the same place (other `sensor_id`s, leftovers of earlier runs). It **never prints event contents**.
+- `purge` **deletes nothing until you add `--yes`**; it only lists what would go (dry run). The default `--scope others` covers leftovers only, `own` this Gate's own spool (stop the Gate first), `all` both.
+  Only files named `spool-<10 digits>.jsonl` are removed, and the directory stays if anything else is in it. Deleted events never reached the server, so they cannot be restored.
+- Location, permissions and decommissioning: `docs/gate.md` section 4 (encryption at rest is not implemented).
 
 ## tokiwa gate run
 

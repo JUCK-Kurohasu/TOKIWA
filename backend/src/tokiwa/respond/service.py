@@ -23,6 +23,7 @@ row to ``approved`` is :func:`approve_action`, reached from a human (API, analys
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import weakref
 from dataclasses import dataclass
@@ -82,6 +83,7 @@ __all__ = [
     "ActionSuppressed",
     "ActionValidationError",
     "LowTrustEvidence",
+    "UnsupportedLlmTarget",
     "approve_action",
     "create_proposal",
     "expire_due_actions",
@@ -108,6 +110,24 @@ class LowTrustEvidence(Exception):
         self.action_type = action_type
         self.target = target
         self.alerts = alerts
+
+
+class UnsupportedLlmTarget(Exception):
+    """An LLM network proposal in a multi-source incident names an address no alert of it evidences (issue #194).
+
+    The incident merged alerts of several source IPs, and none of the alerts that originate from the target
+    (or from an address inside the target prefix) has evidence events from there. The proposal was not stored.
+    """
+
+    def __init__(self, action_type: str, target: str, incident_id: str, source_ips: list[str]) -> None:
+        super().__init__(
+            f"{action_type} {target}: not evidenced by any alert of incident {incident_id} "
+            f"(source IPs {', '.join(source_ips[:20])})"
+        )
+        self.action_type = action_type
+        self.target = target
+        self.incident_id = incident_id
+        self.source_ips = source_ips
 
 
 class ActionStateError(RuntimeError):
@@ -191,6 +211,19 @@ async def propose_action(proposal: ActionProposal) -> ResponseAction | None:
             details={"action_type": proposal.action_type.value, "alerts": exc.alerts[:20]},
         )
         return None
+    except UnsupportedLlmTarget as exc:
+        log.warning("response proposal dropped (%s %r): %s", proposal.action_type, proposal.target, exc)
+        await record_audit(
+            proposal.proposed_by.value,
+            "response.propose_dropped_unsupported_target",
+            target=proposal.target[:256],
+            details={
+                "action_type": proposal.action_type.value,
+                "incident_id": exc.incident_id,
+                "source_ips": exc.source_ips[:20],
+            },
+        )
+        return None
     except ActionValidationError as exc:
         log.info("response proposal rejected (%s %r): %s", proposal.action_type, proposal.target, exc)
         await record_audit(
@@ -234,6 +267,12 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
     low_trust = await _low_trust_basis(v.alert_id, v.incident_id, evidence)
     if low_trust and proposal.proposed_by in AUTOMATED_PROPOSERS:
         raise LowTrustEvidence(v.action_type.value, v.target, low_trust)
+    # Issue #194 (2): in an incident that merged several source IPs, a model-proposed network target must be one
+    # of the incident's own evidenced sources (or a prefix containing one), not just any address in its text.
+    if proposal.proposed_by is ActionProposer.LLM and v.action_type in NETWORK_ACTIONS:
+        unsupported = await _unsupported_llm_target(v)
+        if unsupported is not None:
+            raise UnsupportedLlmTarget(v.action_type.value, v.target, *unsupported)
     # Audit #23: a target many people share (CGNAT, corporate NAT, an internal proxy) waits for a human.
     shared = shared_network(v.target, settings) if v.action_type in NETWORK_ACTIONS else None
     now = utcnow()
@@ -242,7 +281,9 @@ async def create_proposal(proposal: ActionProposal, *, actor: str | None = None)
     auto_type = auto_approve_allowed(v.action_type, settings)
     blocker: tuple[str, dict[str, Any]] | None = None
     if auto_type:
-        blocker = await _auto_approve_blocker(v, shared, low_trust, facts, evidence)
+        blocker = await _auto_approve_blocker(
+            v, shared, low_trust, facts, evidence, proposal.proposed_by, settings
+        )
     async with _propose_lock(), session_scope() as session:
         # Same transaction as the dedup below, so a concurrent reject / revert is seen by both or neither.
         hold = await suppress.find_suppression(session, v.action_type.value, v.target, now)
@@ -479,8 +520,13 @@ async def _auto_approve_blocker(
     low_trust: list[str],
     facts: _TargetFacts,
     evidence: _Evidence,
+    proposer: ActionProposer,
+    settings: ResponseSettings,
 ) -> tuple[str, dict[str, Any]] | None:
-    """The first reason policy must not auto-approve (None: nothing in the way). Order is part of the contract."""
+    """The first reason policy must not auto-approve (None: nothing in the way). Order is part of the contract.
+
+    New reasons are appended: the reason an existing audit entry / UI shows must not change under it.
+    """
     if shared is not None:
         return "shared_address", {"shared_cidr": shared}
     if v.action_type in NETWORK_ACTIONS and _is_range(v.target):
@@ -503,6 +549,10 @@ async def _auto_approve_blocker(
             "other_user_agents": facts.impact["other_user_agents"],
             "login_users": facts.impact["login_users"],
         }
+    if proposer is ActionProposer.LLM and not settings.auto_approve_llm_proposals:
+        # Issue #194 (3): model output rests on attacker-influenced telemetry; a person decides unless the operator
+        # opted in with response.auto_approve_llm_proposals.
+        return "llm_proposal", {"proposed_by": proposer.value}
     return None
 
 
@@ -646,6 +696,74 @@ async def _low_trust_basis(alert_id: str | None, incident_id: str | None, eviden
             if labels.get(TRUST_LABEL) != TRUST_LOW:
                 return []
     return [r[0] for r in rows]
+
+
+def _canon_ip(value: object) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """An address as ``ipaddress`` object (IPv4-mapped IPv6 folded to IPv4); None when it is not an IP."""
+    if not isinstance(value, str):
+        return None
+    try:
+        ip = ipaddress.ip_address(value.strip())
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
+async def _unsupported_llm_target(v: ValidatedAction) -> tuple[str, list[str]] | None:
+    """``(incident_id, source IPs)`` when an LLM network target is not evidenced by its multi-source incident.
+
+    Only an incident-level proposal (``incident_id`` without ``alert_id``) in a multi-source incident (its alerts have
+    more than one distinct ``source_ip``) is checked; a single-source incident, an alert-scoped proposal and one without
+    an incident are left as they were. The
+    target (an IP, or a prefix such as a campaign's /24 or /64) is supported when at least one alert of the incident
+    has a ``source_ip`` inside it **and** stored evidence events that really originate from that address. Alerts
+    with no evidence, or whose evidence is gone, support nothing (fail closed). At most 500 alerts / 200 evidence
+    ids per alert are read, like :func:`_evidence`; TODO(verify): a larger incident can therefore drop a legitimate
+    proposal (fails closed), tune the caps if that is seen in practice.
+    """
+    from tokiwa.db.models.detection import AlertRow
+    from tokiwa.db.models.telemetry import EventRow
+
+    try:
+        net = ipaddress.ip_network(v.target, strict=False)
+    except ValueError:
+        return None  # validate_action only lets IPs / CIDRs through for network actions
+    if v.alert_id is not None or not v.incident_id:
+        # An alert-scoped proposal (triage's alert-level call) is founded on that one alert's own evidence, which is
+        # also all the model saw; the merged multi-IP context only exists for an incident-level proposal.
+        # TODO(verify): confirm no producer sends alert_id with a target taken from the wider incident.
+        return None
+    incident_id = v.incident_id
+    async with session_scope() as session:
+        alerts = (
+            await session.execute(
+                select(AlertRow.source_ip, AlertRow.evidence_event_ids)
+                .where(AlertRow.incident_id == incident_id)
+                .limit(500)
+            )
+        ).all()
+        sources = {ip for ip in (_canon_ip(a[0]) for a in alerts) if ip is not None}
+        if len(sources) <= 1:
+            return None
+        # alert source IP (inside the target) -> its evidence event ids
+        candidates: dict[ipaddress.IPv4Address | ipaddress.IPv6Address, set[str]] = {}
+        for src, ids in alerts:
+            ip = _canon_ip(src)
+            if ip is not None and ip in net:
+                candidates.setdefault(ip, set()).update(str(i) for i in (ids or [])[:200])
+        wanted = {i for ids in candidates.values() for i in ids}
+        if wanted:
+            found = await session.execute(
+                select(EventRow.id, EventRow.source_ip, EventRow.data).where(EventRow.id.in_(wanted))
+            )
+            for _eid, ev_ip, data in found.all():
+                nested = (data.get("source") or {}).get("ip") if isinstance(data, dict) else None
+                origin = _canon_ip(ev_ip) or _canon_ip(nested if isinstance(nested, str) else None)
+                if origin is not None and origin in candidates and str(_eid) in candidates[origin]:
+                    return None
+    return incident_id, sorted(str(ip) for ip in sources)[:20]
 
 
 def _is_range(target: str) -> bool:

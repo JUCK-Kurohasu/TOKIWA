@@ -165,7 +165,7 @@ API トークンで認証されるので、これらのパスは除外するか�
 
 ## バックアップとリストア
 
-SQLite 構成では `tokiwa backup create --out DIR` が、DB（オンラインバックアップ API による一貫したコピー）・`secret.key`・`deception.key`・（あれば）`gate-policy-signing.key`・マニフェスト（版・SHA-256）を 1 コマンドで取り、`integrity_check` とユーザー数を確かめます。`tokiwa backup verify DIR` で検証、`tokiwa backup restore DIR` で復元します（**サーバーを止めてから**。ユーザーのいる DB は `--force` なしでは上書きせず、上書きする場合も元のファイルは `*.before-restore-*` に残します）。詳細は [CLI](CLI) の「tokiwa backup」と `docs/deploy.md` §7。**このバックアップには JWT 署名鍵・デセプションの鍵リング・パスワードとトークンのハッシュが平文で入っています。** ファイルは 600・ディレクトリは 700 で作りますが TOKIWA は暗号化しないので、ホストの外へ出す前に暗号化してください。PostgreSQL 構成では DB は取らず（`--keys-only` を付けない限り拒否）、`pg_dump` を使います。以下は同じことを手で行う手順です。
+SQLite 構成では `tokiwa backup create --out DIR` が、DB（オンラインバックアップ API による一貫したコピー）・`secret.key`・`deception.key`・（あれば）`gate-policy-signing.key`・`gate-policy-signing-mldsa65.key`・`llm.key`・マニフェスト（版・SHA-256）を 1 コマンドで取り、`integrity_check` とユーザー数を確かめます。`tokiwa backup verify DIR` で検証、`tokiwa backup restore DIR` で復元します（**サーバーを止めてから**。ユーザーのいる DB は `--force` なしでは上書きせず、上書きする場合も元のファイルは `*.before-restore-*` に残します）。詳細は [CLI](CLI) の「tokiwa backup」と `docs/deploy.md` §7。**このバックアップには JWT 署名鍵・デセプションの鍵リング・パスワードとトークンのハッシュが平文で入っています。** ファイルは 600・ディレクトリは 700 で作りますが TOKIWA は暗号化しないので、ホストの外へ出す前に暗号化してください。PostgreSQL 構成では DB は取らず（`--keys-only` を付けない限り拒否）、`pg_dump` を使います。以下は同じことを手で行う手順です。
 
 保存すべきものは **DB** と **署名鍵 `secret.key`** の 2 つです（どちらも `/data`）。`secret.key` を失うと
 ログイン中のセッションが無効になります（API トークンは DB 内のハッシュなので影響しません）。

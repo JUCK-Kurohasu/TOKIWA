@@ -483,6 +483,11 @@ class ResponseSettings(BaseModel):
     # Safety: nothing is executed without human approval unless explicitly enabled per action type.
     auto_approve_enabled: bool = False
     auto_approve_actions: list[str] = Field(default_factory=list)
+    # Issue #194 (3): an LLM proposal (proposed_by=llm) is never auto-approved unless this is true. The model reads
+    # attacker-influenced telemetry and can be steered toward a third party's address; the other blockers
+    # (shared address, high impact, ...) are only heuristics. Default false: it waits for a person even when
+    # auto_approve_enabled lists its action type (a change from the earlier behaviour, where it did not).
+    auto_approve_llm_proposals: bool = False
     # Audit #63: after a human rejects or reverts an action, proposals for the same type and (overlapping)
     # target are never auto-approved for this many minutes (they still wait for a human). 0 = off.
     auto_approve_cooldown_minutes: int = 24 * 60
@@ -675,6 +680,9 @@ class GateSettings(BaseModel):
     # one. Unset: policies are accepted without verification (health / stats say `unverified`; startup warns).
     # policy_public_key_file: one key per line. A named file that is missing or holds no key refuses startup
     # (a typo must not quietly turn verification off).
+    # Issue #244 (hybrid): add ``mldsa65:<64 hex>`` (the SHA-256 of the server's ML-DSA-65 public key, printed by
+    # `tokiwa gate policy-key --mldsa`) next to the ed25519 key and the Gate accepts a policy only if BOTH signatures
+    # verify; it then asks the server for the envelope form. An mldsa65 pin without an ed25519 key refuses startup.
     policy_public_key: str | None = None
     policy_public_key_file: Path | None = None
     # Audit #190: when no policy has been confirmed by the server (200 / 304 that passed the checks) for this many

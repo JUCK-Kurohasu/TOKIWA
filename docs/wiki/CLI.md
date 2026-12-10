@@ -116,7 +116,7 @@ DB はスキーマの版を持ち、サーバーは古い版の DB では起動�
 
 ## tokiwa backup create / verify / restore
 
-`tokiwa backup create --out DIR [--keys-only]` は `DIR/tokiwa-backup-<UTC 時刻>/` に、SQLite の DB（オンラインバックアップ API。稼働中でも一貫。`-wal`/`-shm` なしの 1 ファイル）、`secret.key`、`deception.key`、あれば `gate-policy-signing.key`、`manifest.json`（作成時刻・バージョン・スキーマの版・ユーザー数・各ファイルの SHA-256）を作ります。作成後に `PRAGMA integrity_check` とユーザー数 > 0 を確認し、失敗したらバックアップを残しません。`tokiwa backup verify BACKUP_DIR` はマニフェストのハッシュ・`integrity_check`・ユーザー数を確かめるだけで何も変えません。`tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` は検証してから戻します。
+`tokiwa backup create --out DIR [--keys-only]` は `DIR/tokiwa-backup-<UTC 時刻>/` に、SQLite の DB（オンラインバックアップ API。稼働中でも一貫。`-wal`/`-shm` なしの 1 ファイル）、`secret.key`、`deception.key`、あれば `gate-policy-signing.key`・`gate-policy-signing-mldsa65.key`（#244 のハイブリッド署名）・`llm.key`、`manifest.json`（作成時刻・バージョン・スキーマの版・ユーザー数・各ファイルの SHA-256）を作ります。作成後に `PRAGMA integrity_check` とユーザー数 > 0 を確認し、失敗したらバックアップを残しません。`tokiwa backup verify BACKUP_DIR` はマニフェストのハッシュ・`integrity_check`・ユーザー数を確かめるだけで何も変えません。`tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` は検証してから戻します。
 
 - **秘密が平文で入ります**（JWT 署名鍵・デセプションの鍵リング・Gate のポリシー署名鍵・パスワードと API トークンのハッシュを含む DB）。ファイル 600・ディレクトリ 700 で作り、CLI は中身を表示しませんが、TOKIWA は暗号化しません。ホストの外へ出す前に暗号化してください。マニフェストのハッシュは事故（途中で切れたコピーなど）の検出用で、改ざんの検出ではありません。
 - 復元は **サーバーを止めてから**。復元先の DB にユーザーがいる、または `-shm`/`-wal` が隣にある（動いている・落ちた）ときは `--force` なしでは拒否（終了コード 2）。`--force` でも、置き換える前の DB・鍵は `*.before-restore-<時刻>` に残します。鍵ファイルは 600 に直します。復元した DB が古い版なら `tokiwa db status` / `db upgrade`。
@@ -141,9 +141,35 @@ LLM の記録は IP / セッション ID を語の境界つきで照合します
 
 保持期間による自動削除（[設定リファレンス](Configuration) の `retention.*`）の確認・手動実行用です。`tokiwa retention run --dry-run` は何件消えるかを表示するだけで何も変更しません（`--pressure` で容量逼迫時の短い保持での結果も確認できます）。`--dry-run` なしは起動後の待ち時間なしで今すぐ削除します（開いているインシデント・提案中や有効な対処・トリップの証拠・監査ログは削除しません。監査ログに actor `retention` で残ります）。`tokiwa retention status` は空き容量と最後の実行結果、`tokiwa retention vacuum --yes` は SQLite の領域を OS に返します（DB と同じ大きさの空きが必要で、実行中は書き込みをロックします。確認のみなら `--yes` なし）。定期ジョブの最初の削除はアップデート直後のために遅らせてあります。
 
+## tokiwa gate policy-key
+
+サーバーのポリシー署名の **公開鍵** を表示します（Gate にピン留めする値。サーバーのホスト / コンテナで実行。鍵がなければ作ります）。`--json` で JSON。
+
+```bash
+tokiwa gate policy-key [--json] [--mldsa]
+```
+
+`--mldsa` を付けると、ハイブリッド署名用の ML-DSA-65 鍵（`gate-policy-signing-mldsa65.key`、権限 600）も作り、`mldsa65:<指紋>` を表示します（付けない場合は、鍵があれば表示し、なければ作りません）。
+Gate には `ed25519:<鍵>,mldsa65:<指紋>` の両方を固定します。ML-DSA が使えない環境ではエラー終了します（Ed25519 の鍵は先に表示されます）。ML-DSA 鍵も `tokiwa backup` の対象です。詳細は [センサー](Sensors)。
+
 ## tokiwa gate derive-key
 
 `tokiwa gate derive-key` は `deception.gate_derive_key` 用の新しいランダム鍵（64 桁の 16 進）を表示します。`--fingerprint` を付けると、そのプロセスに設定済みの鍵の指紋（鍵の HMAC の先頭 8 桁。鍵そのものは出さない）を表示するので、サーバーと各 Gate で見比べられます（食い違うと Gate はデコイを配りません。[デセプション](Deception)）。
+
+## tokiwa gate spool status / purge
+
+Gate のディスク退避（サーバーが止まっている間のイベントの置き場。**平文**で、伏字にした後のイベントが入る）の確認と撤去用です。Gate と同じユーザーで実行します
+（Docker なら `docker compose --profile gate exec gate tokiwa gate spool status`）。
+
+```bash
+tokiwa gate spool status [--sensor-id ID] [--spool-dir DIR] [--json]
+tokiwa gate spool purge  [--scope others|own|all] [--sensor-id ID] [--spool-dir DIR] [--yes]
+```
+
+- `status` は読み取り専用で、セグメント数・未送信の件数（行数）・バイト数・最古の時刻・権限・所有者・空き容量、同じ場所のほかの `gate-spool-*`（別の `sensor_id` や前の運用の残骸）を表示します。**イベントの内容は出しません**。
+- `purge` は **`--yes` を付けるまで何も消さず**、消すものを表示するだけ（ドライラン）です。既定の `--scope others` は残骸だけ、`own` はこの Gate 自身の退避（Gate を止めてから）、`all` は両方。
+  消すのは `spool-<10 桁>.jsonl` の名前のファイルだけで、ほかのファイルがあればディレクトリは残ります。消したイベントはサーバーに届いていないので戻りません。
+- 置き場所・権限・撤去の手順は `docs/gate.md` §4（保存時の暗号化は未実装）。
 
 ## tokiwa gate run
 

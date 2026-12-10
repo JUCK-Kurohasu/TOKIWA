@@ -173,6 +173,7 @@ Consulte [Configuración de LLM y costos](LLM-es). Principales: `provider`, `ant
 | Clave | Por defecto | Descripción |
 |---|---|---|
 | `auto_approve_enabled` / `auto_approve_actions` | false / `[]` | Aprobación automática (requiere ambos ajustes) |
+| `auto_approve_llm_proposals` | false | Con `true`, las propuestas del LLM (`proposed_by=llm`) también pueden aprobarse automáticamente. Por defecto esperan a una persona |
 | `auto_approve_cooldown_minutes` | 1440 | Tras rechazar o revertir una persona una acción, el mismo tipo + objetivo no se aprueba automáticamente durante estos minutos (0 lo desactiva) |
 | `default_ttl_minutes` / `max_ttl_minutes` | 60 / 10080 | TTL por defecto y máximo |
 | `protected_cidrs` | `127.0.0.0/8`, `::1/128` | Rangos que nunca serán objetivo |
@@ -202,7 +203,7 @@ Consulte [Engaño (Mirage)](Deception-es) e [Inteligencia de vulnerabilidades](T
 | `gate.server_url` | `http://127.0.0.1:8788` | Servidor de TOKIWA |
 | `gate.server_ca_file` / `gate.verify_tls` | Ninguno / true | PEM de la CA que emitió el certificado del servidor (se confía solo en ella en lugar de en las CA públicas; Gate no lee `SSL_CERT_FILE`) / si se verifica el certificado (false solo para pruebas) |
 | `gate.server_client_cert` / `gate.server_client_key` | Ninguno | Certificado y clave de cliente para TLS mutuo (la clave puede omitirse si está en el mismo PEM) |
-| `gate.policy_public_key` / `gate.policy_public_key_file` | Ninguno | Fija la clave de firma de políticas del servidor (`ed25519:...`; varias separadas por comas, una clave por línea en el archivo). Si se define, se rechazan las políticas sin firma o con otra clave. Se obtiene con `tokiwa gate policy-key` |
+| `gate.policy_public_key` / `gate.policy_public_key_file` | Ninguno | Fija la clave de firma de políticas del servidor (`ed25519:...`; varias separadas por comas, una clave por línea en el archivo). Si se define, se rechazan las políticas sin firma o con otra clave. Se obtiene con `tokiwa gate policy-key`. Si añade `mldsa65:<huella>`, se exigen **las dos** firmas, Ed25519 y ML-DSA-65 (híbrido) |
 | `gate.allow_insecure_server` | false | Silencia la advertencia al iniciar por usar `http://` en texto plano hacia una dirección que no es loopback (o `verify_tls=false`) (con `TOKIWA_STRICT_CONFIG=1` normalmente no arranca). Solo si el trayecto es privado (red de compose, VPN) |
 | `gate.ingest_token` | Ninguno | Token de API (ámbito: ingest + gate) |
 | `gate.token_file` | Ninguno | Archivo con el token de API. Se relee cuando cambia y tras un 401 (sin reiniciar al rotar). Tiene prioridad sobre `ingest_token` si se puede leer |

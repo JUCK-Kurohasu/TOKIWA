@@ -108,6 +108,10 @@ The approver of an auto-approved response action is recorded as `policy`. Think 
 
 When **all** evidence events are low-trust (`ingest.trust=low`: `gate.*` / `deception.*` from a token without the gate scope), rule, LLM and policy proposals are not created at all (audit log `response.propose_dropped_low_trust`; an ordinary ingest token can write events with any source IP, #40). A person can still propose manually; such a proposal is never auto-approved.
 
+An LLM-proposed action stays pending even when auto-approval is on, unless you set `response.auto_approve_llm_proposals: true` (default false; audit log `response.auto_approve_withheld`, `reason: llm_proposal`). The model reads telemetry an attacker can influence, so by default it is not executed without a person.
+
+When an LLM proposes a block, rate limit or similar in an incident with several source IPs, the proposal is not created unless the target is supported by the incident's own evidence (an alert whose source is that IP, or lies inside the proposed range such as a /24 or /64, with evidence events that really come from it); audit log `response.propose_dropped_unsupported_target`. Single-source incidents and rule or person proposals are unchanged.
+
 If the only evidence is something a third party can make a browser trigger, the action stays pending even when auto-approval is on (audit log `response.auto_approve_withheld`). This covers deception trips that are "induced" (e.g. by an `<img>` on a third-party page) or "passive" (only values reachable through a link), and alerts whose evidence requests all look browser-induced (e.g. the sensitive-file probe raised by `<img src="…/.env">`).
 
 > "Two-person approval", which requires the proposer and the approver to be different people, is not yet enforced in v0.1 (planned as a setting in the next development phase). An action approved by the same user who proposed it in the UI is labelled "Self-approved", and what was approved (reason, target, TTL, etc.) is kept in the audit log and in the action's record.

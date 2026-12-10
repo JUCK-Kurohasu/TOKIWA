@@ -3,14 +3,52 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-09（前回の「要判断」4 件をユーザーの指示「推奨設定で実装ヨロシク」で推奨案どおり実装。ブランチ `claude/optimistic-lovelace-v7xlvq` を main `bd15a4b` から作り直した draft PR JUCK-Kurohasu/TOKIWA#255（下の最初の節、未マージ）。その前の HANDOFF 更新 PR JUCK-Kurohasu/TOKIWA#254、監査残タスク 15 件の PR JUCK-Kurohasu/TOKIWA#253 は 2026-12-09 に **main へマージ済み**。後片付けの PR JUCK-Kurohasu/TOKIWA#252 は 2026-12-08、P3・P4・P5 の PR JUCK-Kurohasu/TOKIWA#251 は 2026-12-07 にマージ済み。それ以前の PR もすべて main にマージ済み）
+最終更新: 2026-12-10（判断なしで振れる Issue の続き。#234 の一部は PR JUCK-Kurohasu/TOKIWA#256 で 2026-12-10 に **main へマージ済み**（`d493026`）、#247・#194・#245（A・B・D）・#244（署名側）は draft PR JUCK-Kurohasu/TOKIWA#257（下の最初の節、未マージ）。前回の「要判断」4 件の PR JUCK-Kurohasu/TOKIWA#255 は 2026-12-10 に **main へマージ済み**（`d81edcc`）。HANDOFF 更新 PR JUCK-Kurohasu/TOKIWA#254、監査残タスク 15 件の PR JUCK-Kurohasu/TOKIWA#253 は 2026-12-09、後片付けの PR JUCK-Kurohasu/TOKIWA#252 は 2026-12-08、P3・P4・P5 の PR JUCK-Kurohasu/TOKIWA#251 は 2026-12-07 にマージ済み。それ以前の PR もすべて main にマージ済み）
 状態: **第 1 波はすべて main にマージ済み**。GitHub Actions の CI 全ジョブ緑（#242 の head で確認）。
 **第 2 波の仕様**（`docs/tasks/wave2-*.md`）は一部が古い（Alembic は #162 で導入済み、retention は #80、web_spray は #75、scoring-tuning は
 下の P7、live-llm-eval は実 LLM 群と重なる）。第 2 波を別の山として扱わず、**監査の残りを下の作業パッケージで進める**。§0 は経緯として残す。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
 
-## 要判断 4 件の実装（2026-12-09、ブランチ `claude/optimistic-lovelace-v7xlvq` を main `bd15a4b` から作り直し、draft PR JUCK-Kurohasu/TOKIWA#255）
+## 判断なしで振れる Issue の続き（2026-12-10、ブランチ `claude/optimistic-lovelace-v7xlvq`。#234 は PR JUCK-Kurohasu/TOKIWA#256 で main へマージ済み、残りは draft PR JUCK-Kurohasu/TOKIWA#257）
+
+- **ユーザーの指示（2026-12-10）**: 「他の解決できそうなissueを進めつつ、それが完了したらHANDOFFも修正で」。開いている Issue のうち、
+  本文に推奨案があって判断の要らない部分だけを選んだ。3 レーン（Sonnet・worktree）で作り、統合者（メインのセッション）が 1 本ずつ `--no-ff` で統合。
+  各レーンの作業ログは `docs/handoff/2026-12-10-l1-respond.md`・`-l2-sensors.md`・`-l3-gate.md`。
+- **PR の経緯**: #234 の 1 コミットだけの時点でユーザーが #256 をマージ（2026-12-10 02:35Z、main `d493026`）。ブランチを main から作り直し
+  （早送り）、残りを #257 に載せた。L3 は #244 の実装・試験・文書を終えたところでサブエージェントの利用上限（5 時間枠）で止まったので、
+  統合者が差分をレビューしてコミットし、`tokiwa backup` への取り込みを足した。
+- **訂正**: 前回の引継ぎメモで #255 のマージコミットを `d81eddc` と書いたが、正しくは **`d81edcc`**（GitHub の PR で確認）。レーンの作業ログも直した。
+- **実装したもの**（Issue → 要点）:
+  | Issue | 要点 |
+  |---|---|
+  | #234（一部、#256 でマージ済み） | `GET /api/v1/copilot/access`（`enabled`・`allowed`・`min_role`・`messages_per_day`・`messages_today`）。サイドバーは `navAccess` を持つページについてこれを問い合わせ、`allowed=false` と取得中は項目を隠す（エラー時は表示。隠すのは見た目だけで、API 側の 403 が本体）。`copilot.messages_per_day`（既定 0 = 無制限）: 保存済みのユーザーメッセージから数えるのでワーカー・再起動をまたいで効く。超過は 429 + `Retry-After`（UTC 0 時まで）、分単位のレートより先に判定（拒否で分の枠を消費しない） |
+  | #247（案 A） | `mask_argv` にプログラム名ごとの規則: ldap* の `-w`、`ldappasswd -w/-a/-s`、`rdesktop -p`、`psexec`/`psexec64 -p`、`docker login -p`（サブコマンド判定。`-H` などのグローバルオプションは読み飛ばす）、`lftp -u user,PASS`、keytool/jarsigner の `-storepass` など、xfreerdp の `/p:` `/gp:` `/pth:`、`htpasswd -b` の位置引数、`sqlplus user/PASS@db`、`net use \\host\share PASS`、impacket の `user:PASS@host`。シェルの区切り（`&&` `\|\|` `\|` `;` `&`）でそのプログラムの規則を終える |
+  | #194 (2)(3) | LLM が提案したネットワーク対処（block_ip・rate_limit・tarpit・nftables_block）が **インシデント単位**（`alert_id` なし）で、インシデントのアラートの送信元が 2 種類以上のとき、対象 IP（または対象 CIDR が含む送信元）に **その IP 自身の証拠イベント** が無ければ保存しない（ログ + 監査 `response.propose_dropped_unsupported_target`）。`response.auto_approve_llm_proposals`（既定 false）: LLM の提案は自動承認しない（理由 `llm_proposal`。既存の理由の順序は変えず最後に追加） |
+  | #245（A・B・D） | Gate 起動時の spool 点検（所有者・権限・空き容量・7 日超のセグメント・他の `gate-spool-*`。ログと運用者向け `/__tokiwa/health` の `spool_check` に件数・大きさだけを出し、中身は出さない。起動は止めない）。`tokiwa gate spool status [--json]`、`tokiwa gate spool purge [--scope others\|own\|all] [--yes]`（`--yes` なしは表示だけ。既定 scope は他の残骸だけ。セグメント名の通常ファイルだけを消し、再帰しない・symlink を辿らない）。docs/gate.md §4・Wiki に保存データの置き場所・権限・廃棄手順 |
+  | #244（署名側） | 任意の Ed25519 + ML-DSA-65 ハイブリッド署名。サーバーで `tokiwa gate policy-key --mldsa` → Gate に `ed25519:<鍵>,mldsa65:<指紋>`（指紋 = 公開鍵の SHA-256）を固定すると、**両方** が通ったポリシーだけ受け入れる。署名は応答ヘッダでなく封筒本文（`X-Tokiwa-Policy-Envelope: 1` を付けた Gate にだけ返す）。ML-DSA を固定した Gate はヘッダ形式へフォールバックしない（剥がし・別コンテキスト・指紋違い・旧形式の保存ファイルはすべて拒否）。ML-DSA 鍵も `tokiwa backup` の対象（統合者が追加）。`cryptography>=51` |
+- **既定動作が変わる点（アップデートで気づくもの）**:
+  - **LLM の提案は自動承認されなくなった**（`response.auto_approve_llm_proposals=false`）。自動承認が有効な型で LLM 提案の自動承認に頼っていた環境は承認待ちに変わる（true で従来どおり）。
+  - 複数送信元のインシデントで、証拠の無い第三者の IP への LLM の対処提案は保存されない（監査とログだけ）。
+  - コマンドラインの伏字が増えた（上の表）。その位置に置いたハニートークン値はコマンドラインでは照合されなくなる（DB ユーザー名の側は照合される。docs/deception.md）。シェルの区切りの後ろは前のプログラムの規則で伏字にならない。
+  - `copilot.min_role` 未満（既定では viewer）にはサイドバーに Copilot が出ない。
+  - Gate の起動ログに spool の警告が出ることがある（グループ・他人が読める、空きが少ない、古いセグメント、他の spool ディレクトリ）。
+  - `cryptography>=51` が必須（古い OpenSSL にリンクした配布パッケージの `cryptography` では依存解決が通らない）。ML-DSA を固定しない限り ML-DSA は使われない。
+  - `tokiwa backup` に `gate-policy-signing-mldsa65.key`（あれば）が増える。Wiki・deploy.md のバックアップ内容の一覧に、以前から入っていた `llm.key` も書き足した。
+- **状態**: バックエンド全体 3755 件通過・1 件スキップ（root では動かない spool の権限テスト）、ruff・format・mypy（既存の 4 件のみ）・`scripts/check_wiki.py` 通過、
+  フロント typecheck・lint・build・vitest（152 件）通過、評価ゲート（`sim generate --profile ci --seed 7` → `eval run`（mock）→ `check-tolerances`）`tolerances: ok`
+  （キャンペーン 203/203）。`tokiwa config server-env --write` で `deploy/compose.yaml` を再生成済み。
+- **残り・TODO(verify)**:
+  - #194: 実際の LLM が注入に従うか（needs-live-llm）は未確認。アラート 500 件・証拠 200 件の上限は「落とす」側に倒れる。`alert_id` 付きの LLM 提案は検証しない（triage のアラート単位の呼び出しは対象をそのアラートの証拠 IP に限るが、`load_context` の候補までは読んでいない）。
+  - #247: 表に無い追加（`/pth:` `/gp:`、`ldappasswd -a/-s`、keytool `-new`、jarsigner、`net1`）と docker のグローバルオプション・impacket のスクリプト名は記憶ベース。Windows エージェントが実際にこの形で送るかも未確認。
+  - #245: lab の compose は Gate に `/data` を割り当てていない（イメージの `VOLUME` で匿名ボリュームになるはず。Docker が無く未確認）。
+  - #244: Gate → サーバーの TLS で実際に使われる鍵交換グループ（X25519MLKEM768 か）は未確認（Docker と OpenSSL 3.5 以降が要る）。ML-DSA が入った最初の `cryptography` の版も未確認。
+- **見送った Issue と理由**: #246・#248・#236・#223 は選択肢の判断が要る。#250 はデータソースが決まっていない。#220・#221 は外部ネットワークと一次資料が要る。
+  ADR が先に要るもの（P7・P9・P12: #219・#209・#210・#225・#203・#192・#183・#197・#195 ほか）。#185・#188・#191・#201 は残りが設計作業。
+- **マージ後の Issue の扱い（提案）**: #247・#194 は閉じてよい。#245（C 保存時の暗号化）・#244（TLS 側の確認）・#234（同時会話数の上限、分単位レートがワーカーごと）は残りを書いて開けたまま。
+- **次の一手（ユーザーの指示待ち）**: #257 のレビュー・マージ → 上の Issue へのコメント・クローズ。その後は要判断の Issue（上の「見送った」）と P7・P9・P10・P12 の ADR。
+
+## 要判断 4 件の実装（2026-12-09、ブランチ `claude/optimistic-lovelace-v7xlvq` を main `bd15a4b` から作り直し、PR JUCK-Kurohasu/TOKIWA#255 は 2026-12-10 01:39Z に main へマージ済み（`d81edcc`））
 
 - **ユーザーの決定（2026-12-09）**: 前回の「要判断」4 件に選択肢を出し、「推奨設定で実装ヨロシク」で推奨案に決まった（1⇒D・2⇒B・3⇒B・4⇒C）。
 - **訂正（私の誤り）**: 前回の要判断 2 は「派生鍵（#233）・LLM キー暗号化（#228）の鍵を `secret.key` から分けるか」と書いたが、
@@ -40,7 +78,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   - DNS リバインディング（検査と接続で別々に名前解決）は未対策のまま（`llm/endpoints.py`）。接続先の固定は `llm/gateway.py` の中で。
   - `llm.key` は `secret.key` と同じ `data_dir` にあるので、ディスクを丸ごと取られる脅威に対しては第 2 の壁にならない（ローテーションの独立だけ）。
   - キャンペーンの p90 上限は、同じ seed での複数回の実行・別マシンでのばらつきを測ってから再検討。
-- **次の一手（ユーザーの指示待ち）**: P7・P9・P10・P12 の ADR、開いている Issue（#222 公開事例での検証、#239 実 LLM 評価ほか）。
+- **次の一手（当時）**: P7・P9・P10・P12 の ADR、開いている Issue（#222 公開事例での検証、#239 実 LLM 評価ほか）。→ 2026-12-10 に判断の要らない Issue を進めた（上の節）。
 
 ## 判断なしで振れる監査残タスク（2026-12-08〜09、ブランチ `claude/optimistic-lovelace-v7xlvq`、PR JUCK-Kurohasu/TOKIWA#253 は 2026-12-09 に main へマージ済み）
 

@@ -141,12 +141,25 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   1 秒に 10 件の要求なら約 6 時間、50 件なら約 77 分、監査で測った Gate 単体の上限（650 件）でも約 6 分です。メモリだけ（`--spool-max-mb 0`）なら
   10,000 件ぶん（50 件/秒で約 3 分）です。サーバーの保守・再起動は吸収できますが、長時間の停止には冗長化が要ります。
   ディスクに空きがあることと、退避先を他のユーザーに読ませないことを確認してください（数値は計算上の目安）。
+- **ディスク退避の保存データ（平文）**: 退避ファイルには、Gate が伏字にした**後**のイベント（パス・クエリ・ヘッダ・ボディの先頭と末尾・送信元 IP）が
+  **暗号化なしで** 入ります。伏字の取りこぼしがあればそのまま残ります。**共有ディスク・バックアップ・同期の対象に置かず**、Gate 専用のローカルな場所
+  （Docker では永続ボリューム。`deploy/compose.yaml` は `gate-state` を `/data` に使います。ラボの compose には `/data` の指定が無く、匿名ボリュームになるはず — 実機は未確認）に置いてください。
+  Gate は起動時にディレクトリの所有者・権限・ディスクの空き・古いセグメント・別の `sensor_id` の残骸を見て、問題があればログに警告します（内容は出しません。
+  `/__tokiwa/health` に要約も出ます）。残っている量は `tokiwa gate spool status`、撤去は `tokiwa gate spool purge`（`--yes` を付けるまでは表示だけ）で。
+  **保存時の暗号化は未実装** です（Issue #245 の C）。ディスク全体の暗号化と置き場所・権限・撤去で手当てしてください。詳細は `docs/gate.md` §4。
 - **ポリシーの署名**: サーバーはポリシーを Ed25519 鍵で署名して返します（鍵は `data_dir/gate-policy-signing.key`、権限 600、初回に自動作成。バックアップ対象）。
   Gate に公開鍵をピン留めすると、署名のない・違う鍵の・改ざんされたポリシー（保存ファイルも）を拒否し、最後の正しいポリシーを使い続けます。
   公開鍵はサーバーで `tokiwa gate policy-key`（Docker なら `docker compose exec tokiwa tokiwa gate policy-key`）か、管理者の
   `GET /api/v1/gate/policy-key` で取り、**サーバーのコンソールなど信頼できる経路で** Gate の `TOKIWA_GATE__POLICY_PUBLIC_KEY` に設定します。
   設定しない Gate は従来どおり受け入れますが、ヘルスの `policy.policy_signature` は `unverified` になります。鍵を入れ替えるときは、先に新しい鍵を
   Gate のピン留めに足し（旧鍵も残す）、サーバーの鍵ファイルを削除し、全 Gate が新鍵を持ってから旧鍵を外します。
+- **ポリシー署名のハイブリッド化（Ed25519 + ML-DSA-65）**: 量子計算機が現実になったときに、長く使う公開鍵から秘密鍵を求められて偽のポリシーに署名される事態に備える、任意の追加です。
+  サーバーで `tokiwa gate policy-key --mldsa` を実行すると ML-DSA-65 の鍵（`gate-policy-signing-mldsa65.key`、権限 600。`tokiwa backup` の対象。Ed25519 の鍵と同じく DB と組で保管します）ができ、
+  `mldsa65:<指紋>`（公開鍵の SHA-256）が表示されます。Gate のピン留めに `ed25519:<鍵>,mldsa65:<指紋>` と **両方** を書くと、その Gate は **両方の署名が通ったときだけ** ポリシーを受け入れます
+  （片方だけ・ML-DSA を剥がした応答・従来のヘッダ形式の応答・別の文脈で作られた署名・指紋の合わない公開鍵はすべて拒否し、最後の正しいポリシーを使い続けます）。
+  ML-DSA の署名は約 4.4 KB で応答ヘッダに入らないため、ML-DSA を固定した Gate だけが `X-Tokiwa-Policy-Envelope: 1` を付けて要求し、本文に署名を同梱した形式で受け取ります。
+  **ピン留めのない Gate・Ed25519 だけの Gate は何も変わらず動きます**。ML-DSA を使えない環境（古い OpenSSL にリンクした配布パッケージの `cryptography` など）では、ML-DSA を固定した Gate は起動時に分かるエラーで止まります。
+  Gate → サーバーの TLS の鍵交換が耐量子（ハイブリッド）かどうかは未確認です。詳細は `docs/gate.md` §5。
 - **サーバーと繋がらないとき・ポリシーの異常**: サーバーがポリシーを確認しない状態が 2 分（`gate.server_degraded_after_minutes`）続くと、
   `/__tokiwa/health` の本文が `degraded` になります（運用者向けの本文だけ。HTTP は 200 のまま）。サーバーが戻ると、ポリシーなし・保存ファイル・
   最後のポリシーで動いた時間を報告します。署名の検証失敗・古いポリシーへの巻き戻り・遮断やデコイの一括消失も報告し、サーバーでは
@@ -200,11 +213,20 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   コマンドライン中のハニートークンの照合、調査画面で使うなら `TOKIWA_AGENT__SEND_CMDLINE=true` にします。送る場合、待ち受け・接続の
   プロセスのコマンドラインは送信前にエージェント側で秘密を伏字にします
   （`--password X`・`--api-key X` など名前で分かる引数、`mysql -pX`・`redis-cli -a X`・`sshpass -p X`・`curl -u user:X`・
-  `smbclient -U user%X` など代表的なツールのオプション、`*_KEY=X` などの環境変数代入、URL 中の資格情報、署名付き URL の署名（`sig=`・`Signature=`・`X-Amz-Signature=`・`X-Goog-Signature=` の値））。プログラム名・
-  オプション名・パスは残します。位置引数で渡したパスワードや `?key=` の値など、伏字にならないものがあります。
+  `smbclient -U user%X` など代表的なツールのオプション、`*_KEY=X` などの環境変数代入、URL 中の資格情報、署名付き URL の署名（`sig=`・`Signature=`・`X-Amz-Signature=`・`X-Goog-Signature=` の値））。
+  位置引数や独自形式でパスワードを渡す次の形も、**そのプログラム名のときだけ**伏字にします（`-p` / `-w` がポートや秒数の
+  プログラムには影響しません）: `ldapsearch -w X`（`ldap*` 系）・`rdesktop -p X`・`psexec -p X`・`docker login -p X`
+  （`login` サブコマンドのときだけ。`docker run -p 8080:80` は伏字にしません）・`lftp -u user,X`・
+  `keytool -storepass X`（`-keypass` なども。`jarsigner` も）・`xfreerdp /p:X`（`/gp:`・`/pth:` も）・`htpasswd -b` / `-nb`
+  （最後の位置引数）・`sqlplus user/X@db`・Windows の `net use \\host\share X`・impacket 系スクリプト
+  （`secretsdump.py`・`psexec.py`・`wmiexec.py`・`impacket-secretsdump` など決まった名前）の `user:X@host`。
+  Windows のエージェントがこの形のコマンドラインを実際に送るかは未確認です。プログラム名・
+  オプション名・パスは残します。上記以外のプログラムの位置引数のパスワード、`podman login`・`helm registry login`、Java の `-Dxxx.password=X`、
+  引用符の中に空白を含む引数、`?key=` の値など、伏字にならないものがあります。
   コマンドライン中のハニートークンは、`send_cmdline=false`（既定）の間は一切照合されません。送る場合も、照合はこの伏字のあとに
-  残った値にだけ掛かります（既定の伏字設定での例で、網羅ではありません）。位置引数・独自ヘッダ（`-H "X-Custom: 値"`）・URL の
-  パス・`ref=` のような中立な名前のクエリ（`key=`・`code=` も伏字にしないので照合されます）・DB ユーザー名・AWS アクセスキー ID は照合されます。秘密を表す名前のオプション・ヘッダ・
+  残った値にだけ掛かります（既定の伏字設定での例で、網羅ではありません）。位置引数（上に挙げたプログラム固有の形は伏字なので除く）・独自ヘッダ（`-H "X-Custom: 値"`）・URL の
+  パス・`ref=` のような中立な名前のクエリ（`key=`・`code=` も伏字にしないので照合されます）・DB ユーザー名（`htpasswd -b` や `sqlplus user/X@db` のように、
+  パスワードだけが伏字になる形でもユーザー名は残ります）・AWS アクセスキー ID は照合されます。秘密を表す名前のオプション・ヘッダ・
   環境変数・クエリ（`--token`・`Authorization`・`AWS_SECRET_ACCESS_KEY=`・`?token=`・`?api_key=` など）の値、URL 中の資格情報
   （`user:pass@` はユーザー名ごと伏字）、署名付き URL の署名は照合されません。
   照合は新しい接続・新しい待ち受けを記録したとき（ホストの初回スナップショットを含む）に掛かります。ただし

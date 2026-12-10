@@ -134,12 +134,25 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
   每秒 10 个请求时约 6 小时，50 个时约 77 分钟，即使按审计中测得的 Gate 单体上限（650 个）也约 6 分钟。仅用内存（`--spool-max-mb 0`）时为
   10,000 条（每秒 50 个时约 3 分钟）。可以吸收服务器的维护和重启，但长时间停机需要冗余。
   请确认磁盘有空余，并且不让其他用户读取退避位置（数值为计算得出的参考值）。
+- **磁盘退避中保存的数据（明文）**：退避文件保存的是 Gate 做过脱敏 **之后** 的事件（路径、查询、请求头、请求体的开头和结尾、来源 IP），**没有加密**。
+  脱敏遗漏的内容会原样留在磁盘上。**不要把退避目录放在共享磁盘、会被备份或同步的位置**，请放在 Gate 专用的本地位置
+  （Docker 中用持久卷：`deploy/compose.yaml` 把 `gate-state` 挂到 `/data`；实验环境的 compose 没有 `/data` 的配置，应该会成为匿名卷——尚未在真实环境确认）。
+  Gate 启动时会检查目录的所有者和权限、磁盘剩余空间、旧的分段以及其他 `sensor_id` 的残留，有问题就在日志中警告（不输出内容；
+  `/__tokiwa/health` 中也有摘要）。用 `tokiwa gate spool status` 查看剩余量，用 `tokiwa gate spool purge` 清除（不加 `--yes` 只显示不删除）。
+  **尚未实现静态加密**（Issue #245 的 C）。请用整盘加密，并配合存放位置、权限和下线时的清理来降低风险。详见 `docs/gate.md` 第 4 节。
 - **策略签名**：服务器用 Ed25519 密钥对返回的策略签名（密钥为 `data_dir/gate-policy-signing.key`，权限 600，首次时自动创建；属于备份对象）。
   在 Gate 上固定公钥后，没有签名、密钥不同或被篡改的策略（包括保存的文件）会被拒绝，并继续使用最后一次正确的策略。
   公钥在服务器上用 `tokiwa gate policy-key`（Docker 中为 `docker compose exec tokiwa tokiwa gate policy-key`）或管理员的
   `GET /api/v1/gate/policy-key` 获取，并 **通过服务器控制台等可信途径** 设置到 Gate 的 `TOKIWA_GATE__POLICY_PUBLIC_KEY`。
   未设置的 Gate 照旧接受策略，但健康状态中的 `policy.policy_signature` 为 `unverified`。更换密钥时，先把新密钥加入
   Gate 的固定设置（同时保留旧密钥），删除服务器的密钥文件，待所有 Gate 都持有新密钥后再去掉旧密钥。
+- **策略签名的混合化（Ed25519 + ML-DSA-65）**：这是一项可选增强，用于应对量子计算机成熟后，攻击者从长期使用的固定公钥推出私钥并为伪造策略签名的情形。
+  在服务器上运行 `tokiwa gate policy-key --mldsa` 会生成 ML-DSA-65 密钥（`gate-policy-signing-mldsa65.key`，权限 600；`tokiwa backup` 会包含它；与 Ed25519 密钥一样，和数据库一起保管），
+  并显示 `mldsa65:<指纹>`（公钥的 SHA-256）。在 Gate 的固定（pin）中 **同时** 写上 `ed25519:<密钥>,mldsa65:<指纹>`，该 Gate 就 **只有在两个签名都通过时** 才接受策略
+  （只有其中一个、被去掉 ML-DSA 部分的应答、旧的仅请求头形式的应答、为其他上下文生成的签名、指纹不匹配的公钥，全部拒绝，并继续使用最后一份正确的策略）。
+  ML-DSA 签名约 4.4 KB，放不进响应头，因此只有固定了 ML-DSA 的 Gate 才会带上 `X-Tokiwa-Policy-Envelope: 1` 请求，并在响应正文中收到签名。
+  **没有固定公钥的 Gate、只固定 Ed25519 的 Gate 完全照旧工作。** 在无法使用 ML-DSA 的环境（例如链接了旧版 OpenSSL 的发行版 `cryptography`），固定了 ML-DSA 的 Gate 会在启动时报出明确的错误并停止。
+  Gate 到服务器的 TLS 密钥交换是否为抗量子（混合）尚未确认。详见 `docs/gate.md` 第 5 节。
 - **与服务器断开时、策略异常**：服务器在 2 分钟（`gate.server_degraded_after_minutes`）内没有确认策略时，
   `/__tokiwa/health` 的正文会变为 `degraded`（仅限面向运维人员的正文，HTTP 仍为 200）。服务器恢复后，Gate 会报告在没有策略、使用保存的文件、
   使用最后一次策略的状态下运行了多长时间。签名验证失败、回退到旧策略、封禁或诱饵一次性消失也会报告，并在服务器上成为
@@ -191,9 +204,15 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   可执行文件和用户。若要使用自编的 Sigma 规则（`process.cmdline` / `CommandLine`）、命令行中蜜罐令牌的匹配或调查界面，
   请设置 `TOKIWA_AGENT__SEND_CMDLINE=true`。发送时，监听／连接所属进程的命令行在发送前由代理遮盖其中的机密（`--password X`・`--api-key X` 等名称表明是机密的参数、
   `mysql -pX`・`redis-cli -a X`・`sshpass -p X`・`curl -u user:X`・`smbclient -U user%X` 等常见工具的选项、`*_KEY=X` 等环境变量赋值、
-  URL 中的凭据、签名 URL 的签名（`sig=`・`Signature=`・`X-Amz-Signature=`・`X-Goog-Signature=` 的值））。程序名、选项名和路径会保留。作为位置参数传入的密码、`?key=` 的值等可能不会被遮盖。
+  URL 中的凭据、签名 URL 的签名（`sig=`・`Signature=`・`X-Amz-Signature=`・`X-Goog-Signature=` 的值））。
+  以位置参数或工具专有格式传入的密码，**仅对下列程序名**也会遮盖（`-p` / `-w` 表示端口或超时的程序不受影响）：`ldapsearch -w X`（`ldap*` 系列）、
+  `rdesktop -p X`、`psexec -p X`、`docker login -p X`（仅在 `login` 子命令之后；`docker run -p 8080:80` 不会遮盖）、`lftp -u user,X`、
+  `keytool -storepass X`（`-keypass` 等亦同；`jarsigner` 也一样）、`xfreerdp /p:X`（`/gp:`・`/pth:` 亦同）、`htpasswd -b` / `-nb`（最后一个位置参数）、
+  `sqlplus user/X@db`、Windows 的 `net use \\host\share X`，以及 impacket 系脚本（`secretsdump.py`・`psexec.py`・`wmiexec.py`・`impacket-secretsdump` 等固定名称）的
+  `user:X@host`。Windows 代理是否真的以这种形式上报命令行尚未确认。程序名、选项名和路径会保留。其他程序的位置参数密码、`podman login`・`helm registry login`、
+  Java 的 `-Dxxx.password=X`、引号内含空格的参数、`?key=` 的值等可能不会被遮盖。
   在 `send_cmdline=false`（默认）期间，命令行中的蜜罐令牌完全不会被匹配。发送命令行时，也只有经过上述遮盖后仍保留的值才会被匹配
-  （以下是默认遮盖设置下的示例，并非完整列表）。位置参数、自定义头（`-H "X-Custom: 值"`）、URL 的路径、`ref=` 这类中性名称的查询（`key=`、`code=` 也不会被遮盖，因此会被匹配）、DB 用户名、
+  （以下是默认遮盖设置下的示例，并非完整列表）。位置参数（上文列出的特定程序格式已被遮盖，除外）、自定义头（`-H "X-Custom: 值"`）、URL 的路径、`ref=` 这类中性名称的查询（`key=`、`code=` 也不会被遮盖，因此会被匹配）、DB 用户名（即使像 `htpasswd -b` 或 `sqlplus user/X@db` 那样只遮盖密码，用户名也会保留）、
   AWS 访问密钥 ID 会被匹配。名称表明是机密的选项、头、环境变量和查询（`--token`、`Authorization`、`AWS_SECRET_ACCESS_KEY=`、`?token=`、
   `?api_key=` 等）的值、URL 中的凭据
   （`user:pass@` 连同用户名一起遮盖）以及签名 URL 的签名不会被匹配。匹配发生在记录新连接或新监听时（包括主机的首次快照）。但在 `agent.ports_first_snapshot: learn` 时，代理启动时已在监听的进程不会被匹配。命令行中出现 AI 金丝雀的值时，
