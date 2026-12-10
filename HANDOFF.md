@@ -3,12 +3,46 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-10（判断なしで振れる Issue の続き。#234 の一部は PR JUCK-Kurohasu/TOKIWA#256 で 2026-12-10 に **main へマージ済み**（`d493026`）、#247・#194・#245（A・B・D）・#244（署名側）は PR JUCK-Kurohasu/TOKIWA#257 で 2026-12-10 に **main へマージ済み**（`98ad08e`。下の最初の節）。マージ後に #247・#194 を閉じ、#245・#244・#234 は残りをコメントして開けたまま。前回の「要判断」4 件の PR JUCK-Kurohasu/TOKIWA#255 は 2026-12-10 に **main へマージ済み**（`d81edcc`）。HANDOFF 更新 PR JUCK-Kurohasu/TOKIWA#254、監査残タスク 15 件の PR JUCK-Kurohasu/TOKIWA#253 は 2026-12-09、後片付けの PR JUCK-Kurohasu/TOKIWA#252 は 2026-12-08、P3・P4・P5 の PR JUCK-Kurohasu/TOKIWA#251 は 2026-12-07 にマージ済み。それ以前の PR もすべて main にマージ済み）
+最終更新: 2026-12-10（要判断 Issue 5 件の実装。#248 は PR JUCK-Kurohasu/TOKIWA#259 で 2026-12-10 に **main へマージ済み**（`0bf7977`）、#246・#223・#236・#250 は PR JUCK-Kurohasu/TOKIWA#260（下の最初の節）。その前の #234 の一部は PR JUCK-Kurohasu/TOKIWA#256（`d493026`）、#247・#194・#245（A・B・D）・#244（署名側）は PR JUCK-Kurohasu/TOKIWA#257（`98ad08e`）、HANDOFF 更新は PR JUCK-Kurohasu/TOKIWA#258（`3a54457`）で、いずれも 2026-12-10 に main へマージ済み。前回の「要判断」4 件の PR JUCK-Kurohasu/TOKIWA#255 も 2026-12-10 にマージ済み（`d81edcc`）。それ以前の PR もすべて main にマージ済み）
 状態: **第 1 波はすべて main にマージ済み**。GitHub Actions の CI 全ジョブ緑（#242 の head で確認）。
 **第 2 波の仕様**（`docs/tasks/wave2-*.md`）は一部が古い（Alembic は #162 で導入済み、retention は #80、web_spray は #75、scoring-tuning は
 下の P7、live-llm-eval は実 LLM 群と重なる）。第 2 波を別の山として扱わず、**監査の残りを下の作業パッケージで進める**。§0 は経緯として残す。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
+
+## 要判断 Issue 5 件の実装（2026-12-10、ブランチ `claude/optimistic-lovelace-v7xlvq`。#248 の文書は PR JUCK-Kurohasu/TOKIWA#259 で 2026-12-10 15:20Z に main へマージ済み（`0bf7977`）、残りは PR JUCK-Kurohasu/TOKIWA#260）
+
+- **ユーザーの決定（2026-12-10「全部推奨で進めて」）**: #246⇒C、#248⇒D、#236⇒(1) 監査の HMAC 化 (2) purge / export の範囲拡大 (3) 表示時の仮名化は P10 へ、#223⇒(1) プレビュー bot を passive (2) 注入の経路単位の除外、#250⇒運用者が置く IP2Location LITE ASN の CSV・表示専用。
+- **進め方**: 3 レーン（Sonnet・worktree）。R1 = #246・#223 (2)、R2 = #223 (1)・#250、R3 = #236。3 本とも 1 回ずつサブエージェントの利用上限（5 時間枠）で止まり、
+  リセット後に同じエージェントを再開して完了。統合者が差分をレビューし `--no-ff` で統合（衝突は Wiki Configuration の表の行だけ、両方残した）。
+  作業ログは `docs/handoff/2026-12-10-r2-gate.md`・`-r2-deception-asn.md`・`-r2-data.md`。#248 は統合者が直接（文書の追記と Issue コメント）。
+- **PR の経緯**: #248 の文書 1 コミットだけの時点でユーザーが #259 をマージ（15:20Z、#248 は `Closes` で自動的に閉じた）。ブランチを main から作り直し（早送り）、残りを新しい PR に載せた。
+- **実装したもの**（Issue → 要点）:
+  | Issue | 要点 |
+  |---|---|
+  | #248（D） | 2 つめの穴（同じ名前のまま引数だけ変えて 1 周期以内に再起動し、同じポートを開き直す）を docs/deception.md §3 と Wiki Sensors（4 言語）に追記。Issue に判断・理由・再開条件（`send_cmdline` を既定 on に戻す／実例が出る）をコメントし、#259 のマージで閉じた |
+  | #246（C） | `gate.not_found_status`（200 または 400〜499）・`not_found_body_file`（64 KiB まで、起動時に 1 回読む）・`not_found_content_type`・`not_found_headers`。守るパスと deceive の汎用 404（`gate:decoy_generic`）が同じ応答を返す。使えない値（ファイルが無い・空・大きすぎる、3xx、CR/LF/NUL、`Set-Cookie`・hop-by-hop・`Content-Length`・`Content-Type`・`Content-Encoding`・`Date`・`Cache-Control` 系）は **起動拒否**。設定した `server` ヘッダは上流から学んだものを置き換える。運用者向け `/__tokiwa/health` に `not_found: generic\|configured`（本文・パスは出さない）。新規 `gate/notfound.py`。compose の gate サービスに `TOKIWA_GATE__NOT_FOUND_*` を追加 |
+  | #223 (2) | `deception.html_injection_exclude_paths`（パスの接頭辞、`/` で始まり `*?#`・空白なし、`/` だけは拒否、最大 200 件）。`GatePolicy.html_injection_exclude_paths`（既定 `[]`、旧 Gate は無視）で Gate に届き、Gate の正規化済みパス（デコイ・`protected_paths` と同じ照合器）で判定。除外ページは書き換え・バッファ・Accept-Encoding の絞り込みをせず素通し（タグ `gate:inject_excluded`）。空ならポリシーの版は変わらない。UA で飛ばす機能は作らない（Googlebot を名乗れば全カナリアを避けられる。検証済みクローラーの判定は P8） |
+  | #223 (1) | `deception.link_preview_passive`（既定 true）: GET / HEAD・`Sec-Fetch-*` なし・UA が既知のリンクプレビュー bot（`LINK_PREVIEW_BOT_TOKENS`、部分一致・先頭 512 文字・正規表現なし）で、根拠がすべて URL で運べる欄（`http.path`・`http.query`・`http.host`・`message`・`raw`・`deception.token`）にあるデコイパス・迷路・ハニートークンのトリップを `passive`（medium・AI 帰属なし・自動承認の根拠にしない・ルール判定は提案しない）。カナリアヘッダや Authorization の値は direct のまま。`details.link_preview_bot` に一致したトークン |
+  | #236 (1) | `tokiwa data purge`・`--dry-run`・`export` の監査に対象 IP / CIDR / セッションを平文で残さず、`HMAC-SHA256(key, "<kind>:<正規形>")` の先頭 32 hex（`selector.subject`）。鍵は `<data_dir>/audit-subject.key`（初回に 0600 で作成、`secret.key` と別、`tokiwa backup` に含む）。`--out` のパスも記録しない（対象名を含みがち）。`tokiwa data audit-lookup --ip\|--cidr\|--session` で照合（旧形式の平文エントリも「平文」と表示して見つける）。既存の監査ログは書き換えない（`retention.audit_days` で寿命を決める） |
+  | #236 (2) | purge / export の対象を拡大: incidents（`source_ips` から該当を削除、title・summary・triage・tags の該当を `[purged]`）、alerts（自身の送信元が対象なら `source_ip` を NULL・`details={"purged": true}`、entities の該当を削除、title・description・triage・tags を置換）、Copilot（会話のタイトル・context、メッセージ本文・ツール結果）、access_log（`filters`・`target`。接続元アドレスの列は無い）、llm_calls（同じ照合器で `::ffff:` や `ip:port` も）。`--cidr` を追加。IP は `ipaddress` で値として比較（`10.0.0.1` と `10.0.0.10` は別）。export は同じ行を、文章の表は該当する欄だけを出す。新規 `data_subject.py`・`data_scrub.py` |
+  | #236 (3) | 表示時の IP 仮名化は実装しない（P10 の ADR 待ち）と docs に明記。llm_calls 本文の短期保持は `retention.llm_calls_body_days`（既定 7）で実装済みと明記 |
+  | #250 | `detection.asn_csv_files`（運用者が置く IP2Location LITE ASN の CSV。同梱・ダウンロードしない）・`detection.asn_attribution`（UI に出すクレジット）。エンリッチャ `enrich/asn.py` が `source.asn` / `asn_org` を埋める（送信側の値は常に破棄）。起動時にスレッドで読み込み、60 秒ごとに (mtime, size) を見て再読み込み、`array` 列 + `bisect`。読めないときは fail-open（ERROR ログ、直前に読めた表を維持）。**表示専用**: 相関キー・インシデントの統合・対処提案には使わない（テストで保証）。`GET /api/v1/incidents/{id}/asn-groups` とインシデント詳細の ASN カード。統合者がログイン済み `/health` の `checks.asn` を追加（読み込み失敗で degraded） |
+- **既定動作が変わる点（アップデートで気づくもの）**:
+  - **プレビュー bot を名乗る取得の、URL だけが根拠のデコイ / ハニートークンのトリップは critical でなく medium**（`deception.link_preview_passive=false` で従来どおり）。UA は自己申告なので、bot を名乗る相手は重大度を下げられる（アラートは残り、自動承認されない）。
+  - `tokiwa data purge|export` の監査の中身が変わる（平文の IP・セッション・`--out` のパスが消え、HMAC と `fields` が入る）。初回実行で `audit-subject.key` ができ、バックアップに入る。鍵ファイルが壊れていると purge / export は何も変えずに止まる。
+  - purge がインシデント・アラートの文章・Copilot の会話・アクセスログまで書き換える。dry run の件数の行に `incidents`・`copilot_conversations`・`copilot_messages`・`access_log` と `fields:` が増える。
+  - ASN を設定すると、`asn_org`（AS 登録者が決める自由文）が triage の証拠として LLM に渡る（以前から `triage/evidence._endpoint()` が渡す作りで、非信頼データの封筒の中）。
+  - #246 と #223 (2) は設定しない限り何も変わらない。
+- **状態**: バックエンド全体 3941 件通過・1 件スキップ、ruff・format・mypy（既存の 4 件のみ）・`scripts/check_wiki.py` 通過、
+  フロント typecheck・lint・build・vitest（155 件）通過、評価ゲート `tolerances: ok`（キャンペーン 203/203）。`tokiwa config server-env --write` で差分なし。
+- **残り・TODO(verify)**:
+  - #246: Gate が上流へ往復しないことによる **応答時間の差** は残る（未測定）。`not_found_status=200` にすると状態コードだけを見る検知器（`ai_adaptive_mutation` の `status < 400` など）が「成功」と見る影響は未測定。本文ファイルをコンテナへマウントするのは運用者。
+  - #223: `LINK_PREVIEW_BOT_TOKENS` の綴り・各社が `Sec-Fetch-*` を送らない前提・Teams の UA は記憶ベース（P8 で一次資料）。`message` / `raw` も「URL で運べる欄」に数えるため、リクエストヘッダを `raw` にしか入れないログ取り込み元では、ヘッダ由来のハニートークンも medium になりうる（Gate の事象は `raw` を持たない。コードを読んだ判断で未テスト）。隠し文字の注入が検索順位に与える影響は未確認。運用後に `details.link_preview_bot` 付きアラートの件数を見て、UA 偽装の兆候を確認したい。
+  - #236: 数百万行の DB での走査時間は未測定。PostgreSQL での新しい経路（JSON の更新など）は未テスト（テストは SQLite）。`tokiwa data` をサーバーと別の OS ユーザーで実行すると `audit-subject.key` を `tokiwa backup` が読めないことがある。対象外: `response_actions`・`response_suppressions`（遮断・承認の記録を偽ることになる）、`notify_outbox`（短命）、`audit_log`、宛先 IP としてだけ現れる事象、`llm_calls.error`。表記ゆれ（16 進・10 進整数・URL エンコード等）は見つけない。
+  - #250: CSV の列構成・`-` の意味・ライセンス（CC BY-SA 4.0）・更新頻度は Issue のコメント（IP2Location 社員、開示あり）によるもので一次情報は未確認。数十万行の実ファイルでの読み込み時間・メモリは未測定。`asn_org` を LLM 向けの証拠から外すかは要判断。
+- **マージ後の Issue の扱い（提案。閉じる前にユーザーに確認）**: #246・#250 は実装と TODO(verify) をコメントして閉じる。#236 は (1)(2) 完了・(3) は P10 に移したと書いて閉じる。#223 は (1)(2) 完了・検証済みクローラーの判定は P8 に移したと書いて閉じる。
+- **次の一手（ユーザーの指示待ち）**: P7・P9・P10・P12 の ADR、開けたままの残り（#245 C・#244 TLS・#234）、上の TODO(verify) のうち一次資料が要るもの（P8）。#244 の TLS 確認と #245 の lab の `/data` は Docker のある環境で。
 
 ## 判断なしで振れる Issue の続き（2026-12-10、ブランチ `claude/optimistic-lovelace-v7xlvq`。#234 は PR JUCK-Kurohasu/TOKIWA#256、残りは PR JUCK-Kurohasu/TOKIWA#257 で 2026-12-10 03:24Z に main へマージ済み（`98ad08e`））
 
@@ -43,7 +77,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   - #247: 表に無い追加（`/pth:` `/gp:`、`ldappasswd -a/-s`、keytool `-new`、jarsigner、`net1`）と docker のグローバルオプション・impacket のスクリプト名は記憶ベース。Windows エージェントが実際にこの形で送るかも未確認。
   - #245: lab の compose は Gate に `/data` を割り当てていない（イメージの `VOLUME` で匿名ボリュームになるはず。Docker が無く未確認）。
   - #244: Gate → サーバーの TLS で実際に使われる鍵交換グループ（X25519MLKEM768 か）は未確認（Docker と OpenSSL 3.5 以降が要る）。ML-DSA が入った最初の `cryptography` の版も未確認。
-- **見送った Issue と理由**: #246・#248・#236・#223 は選択肢の判断が要る。#250 はデータソースが決まっていない。#220・#221 は外部ネットワークと一次資料が要る。
+- **見送った Issue と理由**: #246・#248・#236・#223 は選択肢の判断が要る。#250 はデータソースが決まっていない（→ この 5 件は 2026-12-10 に判断・実装した。上の節）。#220・#221 は外部ネットワークと一次資料が要る。
   ADR が先に要るもの（P7・P9・P12: #219・#209・#210・#225・#203・#192・#183・#197・#195 ほか）。#185・#188・#191・#201 は残りが設計作業。
 - **マージ後の Issue の扱い（2026-12-10、ユーザーの「推奨どおりで進めて」で実施）**: #247・#194 は実装内容と TODO(verify) をコメントして **閉じた**。#245（C 保存時の暗号化）・#244（TLS 側の確認）・#234（同時会話数の上限、分単位レートがワーカーごと）は残りをコメントして **開けたまま**。
   #247 で対象外にした形（Java の `-D...password=X`、PowerShell の `-Password X`、`psexec /p`、podman / nerdctl）は Issue にしていない（必要なら起票）。
