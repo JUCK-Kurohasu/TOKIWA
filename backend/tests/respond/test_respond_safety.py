@@ -76,7 +76,7 @@ async def test_nothing_executes_without_approval(spy, configure, policy) -> None
 
 @pytest.mark.usefixtures("db")
 async def test_auto_approve_only_for_listed_type(spy, configure) -> None:  # type: ignore[no-untyped-def]
-    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"])
+    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"], auto_approve_llm_proposals=True)
     rl = await propose_action(_proposal(ActionType.RATE_LIMIT))
     assert rl is not None and rl.status is ActionStatus.PROPOSED
     assert spy.applied == []

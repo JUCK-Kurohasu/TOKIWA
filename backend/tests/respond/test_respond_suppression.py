@@ -43,7 +43,7 @@ async def _audit(action: str) -> list[AuditRow]:
 
 
 async def _active_auto_block(spy, configure):  # type: ignore[no-untyped-def]
-    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"])
+    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"], auto_approve_llm_proposals=True)
     first = await propose_action(_llm())
     assert first is not None and first.status is ActionStatus.ACTIVE and first.approved_by == "policy"
     assert len(spy.applied) == 1
@@ -89,7 +89,7 @@ async def test_reject_then_enabling_auto_approve_does_not_approve_it(spy, config
     assert proposed is not None and proposed.status is ActionStatus.PROPOSED
     rejected = await reject_action(proposed.id, actor="bob", reason="monitoring host")
     assert rejected.result["suppression_id"]
-    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"])
+    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"], auto_approve_llm_proposals=True)
     again = await propose_action(_llm())
     assert again is not None and again.status is ActionStatus.PROPOSED
     assert spy.applied == []
@@ -130,7 +130,7 @@ async def _insert(
 
 
 async def test_expired_and_lifted_suppressions_are_ignored(spy, configure) -> None:  # type: ignore[no-untyped-def]
-    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"])
+    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"], auto_approve_llm_proposals=True)
     await _insert(IP, expires_delta=timedelta(minutes=-1))
     await _insert(IP, lifted_at=utcnow(), lifted_by="bob")
     action = await propose_action(_llm())
@@ -138,7 +138,7 @@ async def test_expired_and_lifted_suppressions_are_ignored(spy, configure) -> No
 
 
 async def test_lift_restores_normal_behaviour(spy, configure) -> None:  # type: ignore[no-untyped-def]
-    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"])
+    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"], auto_approve_llm_proposals=True)
     held = await suppress.create_suppression(
         ResponseSuppressionIn(action_type=ActionType.BLOCK_IP, target=f"{IP}/32", suppress_permanent=True),
         actor="alice",
@@ -152,7 +152,11 @@ async def test_lift_restores_normal_behaviour(spy, configure) -> None:  # type: 
 
 
 async def test_matching_is_by_type_and_overlapping_network(spy, configure) -> None:  # type: ignore[no-untyped-def]
-    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip", "rate_limit"])
+    configure(
+        auto_approve_enabled=True,
+        auto_approve_actions=["block_ip", "rate_limit"],
+        auto_approve_llm_proposals=True,
+    )
     await _insert("203.0.113.0/24", expires_delta=timedelta(hours=1))
     assert await propose_action(_llm("203.0.113.77")) is None  # host inside the suppressed /24
     assert await propose_action(_llm("203.0.112.0/23")) is None  # broader CIDR would re-block it
@@ -163,7 +167,7 @@ async def test_matching_is_by_type_and_overlapping_network(spy, configure) -> No
 
 
 async def test_manual_only_does_not_drop_but_suppress_wins(spy, configure) -> None:  # type: ignore[no-untyped-def]
-    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"])
+    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"], auto_approve_llm_proposals=True)
     await _insert(IP, mode="manual_only", expires_delta=timedelta(hours=1))
     proposed = await propose_action(_llm())
     assert proposed is not None and proposed.status is ActionStatus.PROPOSED
@@ -172,7 +176,7 @@ async def test_manual_only_does_not_drop_but_suppress_wins(spy, configure) -> No
 
 
 async def test_human_proposal_under_suppression_is_created_but_never_auto_approved(spy, configure) -> None:  # type: ignore[no-untyped-def]
-    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"])
+    configure(auto_approve_enabled=True, auto_approve_actions=["block_ip"], auto_approve_llm_proposals=True)
     await _insert(IP, expires_delta=timedelta(hours=1))
     user = ActionProposal(
         action_type=ActionType.BLOCK_IP, target=IP, reason="I checked it", proposed_by=ActionProposer.USER

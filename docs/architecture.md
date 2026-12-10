@@ -110,7 +110,7 @@ TOKIWA/
 ### 4.4 対処（Respond）
 - 提案元: ルール / LLM（`recommended_actions`）/ ユーザー。`ActionType` の許可リストのみ。
 - `proposed` → 人間が承認 → executor 実行 → `active`（TTL）→ `expired`/`reverted`。
-- 自動承認は `response.auto_approve_enabled` かつ `auto_approve_actions` に含まれる型だけ（既定 OFF）。
+- 自動承認は `response.auto_approve_enabled` かつ `auto_approve_actions` に含まれる型だけ（既定 OFF）。LLM 提案は `auto_approve_llm_proposals`（既定 false）が無ければ自動承認しない。
 - **LLM の自由文は実行系に渡らない**。実行器が受け取るのは検証済みの型・IP/CIDR・TTL のみ。
 - Gate は `GET /api/v1/gate/policy` を定期取得し、block / rate-limit / tarpit / deceive を適用。
 

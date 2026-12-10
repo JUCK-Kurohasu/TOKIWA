@@ -483,6 +483,11 @@ class ResponseSettings(BaseModel):
     # Safety: nothing is executed without human approval unless explicitly enabled per action type.
     auto_approve_enabled: bool = False
     auto_approve_actions: list[str] = Field(default_factory=list)
+    # Issue #194 (3): an LLM proposal (proposed_by=llm) is never auto-approved unless this is true. The model reads
+    # attacker-influenced telemetry and can be steered toward a third party's address; the other blockers
+    # (shared address, high impact, ...) are only heuristics. Default false: it waits for a person even when
+    # auto_approve_enabled lists its action type (a change from the earlier behaviour, where it did not).
+    auto_approve_llm_proposals: bool = False
     # Audit #63: after a human rejects or reverts an action, proposals for the same type and (overlapping)
     # target are never auto-approved for this many minutes (they still wait for a human). 0 = off.
     auto_approve_cooldown_minutes: int = 24 * 60
