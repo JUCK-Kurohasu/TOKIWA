@@ -231,7 +231,9 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   `Authorization`, `AWS_SECRET_ACCESS_KEY=`, `?token=`, `?api_key=` and so on) credentials in URLs (`user:pass@` is masked
   including the user name) and signatures of signed URLs are not matched.
   Matching happens when a new connection or a new listener is recorded (including the host's first snapshot). With
-  `agent.ports_first_snapshot: learn`, however, processes already listening when the agent starts are not matched. An AI canary value in a
+  `agent.ports_first_snapshot: learn`, however, processes already listening when the agent starts are not matched. Nor is a process that
+  restarts under the same name with different arguments within one cycle and reopens the same port (both are known gaps; once a
+  connection reaches the listener, that connection event is matched). An AI canary value in a
   command line counts as "value observed", never as an AI that followed the instruction.
   TOKIWA's own processes (`tokiwa gate` / `agent` / `serve`, `python -m tokiwa`) are sent without any arguments, only the
   subcommand, e.g. `tokiwa gate run [arguments withheld]`, so an API token in their argv never reaches the DB, UI or LLM (#214).

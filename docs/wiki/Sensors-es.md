@@ -229,7 +229,9 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   `Authorization`, `AWS_SECRET_ACCESS_KEY=`, `?token=`, `?api_key=`, etc.)
   ni las credenciales en URL (`user:pass@` se enmascara junto con el nombre de usuario) ni las firmas de URL firmadas. La comparación ocurre cuando se registra
   una conexión nueva o un puerto en escucha nuevo (incluida la primera instantánea del host). Sin embargo, con
-  `agent.ports_first_snapshot: learn`, los procesos que ya escuchaban al iniciar el agente no se comparan. Un valor de canario de IA en una línea de comandos
+  `agent.ports_first_snapshot: learn`, los procesos que ya escuchaban al iniciar el agente no se comparan. Tampoco un proceso que se reinicia
+  con el mismo nombre y otros argumentos dentro de un ciclo y vuelve a abrir el mismo puerto (ambos son huecos conocidos; en cuanto una
+  conexión llega al puerto en escucha, esa conexión sí se compara). Un valor de canario de IA en una línea de comandos
   cuenta como «valor observado», nunca como una IA que siguió la instrucción.
   Los procesos del propio TOKIWA (`tokiwa gate` / `agent` / `serve`, `python -m tokiwa`) se envían sin ningún argumento, solo con
   el subcomando, p. ej. `tokiwa gate run [arguments withheld]`, para que un token de API en su argv no llegue a la BD, la UI ni el

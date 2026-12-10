@@ -230,7 +230,9 @@ uv run tokiwa agent run --server-url http://tokiwa.example.internal:8788 \
   環境変数・クエリ（`--token`・`Authorization`・`AWS_SECRET_ACCESS_KEY=`・`?token=`・`?api_key=` など）の値、URL 中の資格情報
   （`user:pass@` はユーザー名ごと伏字）、署名付き URL の署名は照合されません。
   照合は新しい接続・新しい待ち受けを記録したとき（ホストの初回スナップショットを含む）に掛かります。ただし
-  `agent.ports_first_snapshot: learn` のときは、エージェント起動時から待ち受けていたプロセスは照合されません。コマンドラインに AI カナリアの値が
+  `agent.ports_first_snapshot: learn` のときは、エージェント起動時から待ち受けていたプロセスは照合されません。同じ名前のプロセスが引数だけ変えて
+  1 周期以内に再起動し、同じポートを開き直した場合も照合されません（どちらも既知の穴。待ち受けに接続が来れば、その接続イベントで照合されます）。
+  コマンドラインに AI カナリアの値が
   あっても「値を観測」の扱いで、AI が指示に従ったとは断定しません。
   TOKIWA 自身のプロセス（`tokiwa gate` / `agent` / `serve`、`python -m tokiwa`）は引数を一切送らず、`tokiwa gate run [arguments withheld]`
   のようにサブコマンドだけを送ります（引数に API トークンが載っていても DB・UI・LLM に届かないように。#214）。
