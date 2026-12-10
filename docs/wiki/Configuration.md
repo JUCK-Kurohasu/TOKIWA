@@ -211,6 +211,7 @@ deception:
 | `gate.max_request_headers` | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431 を返す（0 で無効） |
 | `gate.forward_client_headers` | `[]` | 既定では除去する `X-Real-IP`・`Forwarded`・`CF-Connecting-IP`・`X-Original-URL` 等のうち、そのまま上流へ渡すもの（前段の信頼できるプロキシが付けるものだけ） |
 | `gate.protected_paths` | `[]` | 上流に実在するが配ってはいけないファイル（本物の `/.env`・`/.git/` など）。完全一致のパスか `*` で終わる接頭辞（`["/.env", "/.git/*"]`）。一致する要求とその表記ゆれに Gate 自身が 404 を返し（遮断・レート制限中の相手には他のパスと同じ 403 / 429）、上流へは転送しない。サーバーのポリシーとは無関係。全体に一致する `/`・`/*` は警告して無視（`TOKIWA_STRICT_CONFIG=1` なら起動拒否） |
+| `gate.not_found_status` / `not_found_body_file` / `not_found_content_type` / `not_found_headers` | `404` / 未設定 / 未設定 / `{}` | 守るパス（`protected_paths`）と deceive の汎用 404 に Gate が返す応答を運用者が決める（上流の 404 に合わせる用）。ステータスは 200 または 400〜499（3xx は不可）、本文ファイルは 64 KiB まで、ヘッダは `Set-Cookie`・hop-by-hop・`Content-Length`・`Content-Type`・`Content-Encoding`・`Date`・`Cache-Control` 系を除く。使えない値や無い／空／大きすぎるファイルは**起動拒否**。全部未設定なら従来の内蔵 404。Gate のローカル設定（サーバーのポリシーには載らない）。応答時間の差は残る（未測定） |
 | `gate.cdn_no_store` | false | Gate の前に CDN を置くとき用。Gate 自身が `Cache-Control: no-store` を付ける応答（遮断の 403、deceive の 404、デコイ、上流障害の 502 など）に `CDN-Cache-Control: no-store` と `Surrogate-Control: no-store` も付ける（CDN の設定が `Cache-Control` を上書きする場合向け）。デコイ自身が `Cache-Control` を持つときは付けない。CDN が無いとこれらのヘッダが利用者に届き、Gate の応答だと見分ける手掛かりになるので既定は false |
 | `gate.tarpit_max_concurrent` / `gate.tarpit_max_per_client` | 256 / 8 | tarpit で同時に保持する要求の上限（全体 / 同じ IP）。超えた要求は 429。0 で無制限 |
 | `gate.trusted_proxies` | `[]` | `X-Forwarded-For` を読む接続元（前段 LB / CDN の IP・CIDR）。空は従来動作（全接続元を信頼）で警告 |

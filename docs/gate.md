@@ -44,6 +44,10 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | max_request_headers | — | 100 | ヘッダ行がこれを超える要求は上流へ転送せず **431**（`gate:too_many_headers`）。0 で無効。Apache の `LimitRequestFields` と同じ既定 |
 | forward_client_headers | — | `[]` | 既定では除去する送信元 IP 系・ルーティング上書きヘッダ（§6）のうち、そのまま上流へ渡すもの。Gate の前段の信頼できるプロキシが付け、上流が読むものだけ（例: Cloudflare 配下で `["cf-connecting-ip"]`） |
 | protected_paths | — | `[]` | 上流に**実在する**が配ってはいけないファイル（Webroot の本物の `/.env`・`/.git/` など）。完全一致のパス、または `*` で終わる接頭辞（`["/.env", "/.git/*"]`。書式はデコイのパスと同じ）。一致する要求と**その表記ゆれすべて**に Gate 自身が **404** を返し、上流へは転送しない（仮想パッチ。§2 の 6）。環境変数は `TOKIWA_GATE__PROTECTED_PATHS`（JSON リスト）。サーバーのポリシーとは**無関係**（Gate のローカル設定）なので、最初のポリシーを取る前も、サーバーに繋がらない間も効く。全体に一致してしまう項目（`/`・`/*`・`/;x` など、キーが `/` になるもの）は警告して無視し、`TOKIWA_STRICT_CONFIG=1` なら起動拒否。無視した項目は `/__tokiwa/health`（運用者向け）の `degraded` に `protected_paths_rejected` として出る |
+| not_found_status | — | `404` | 守るパス（`protected_paths`）と deceive の汎用 404 に Gate が返すステータス。**200 または 400〜499** のみ（200 は「どのパスにも 200 でアプリの殻を返す」SPA 風の上流に合わせる用。3xx は出さない: 全ての探索に同じ `Location` を返すと、かえって目立つため）。範囲外は**起動拒否**。環境変数は `TOKIWA_GATE__NOT_FOUND_STATUS` |
+| not_found_body_file | — | 未設定 | 上のときに返す本文のファイル（**64 KiB まで**。バイト列のまま返す。要求されたパスを埋め込むことはしない）。上流の 404 ページを保存して指す想定。**無い・ディレクトリ・空・大きすぎるときは起動拒否**（黙って内蔵ページに戻さない）。起動時に 1 回だけ読むので、変えたら再起動。環境変数は `TOKIWA_GATE__NOT_FOUND_BODY_FILE` |
+| not_found_content_type | — | 未設定（`text/html; charset=utf-8`） | 上の `Content-Type`。CR / LF / NUL・Latin-1 外は起動拒否。環境変数は `TOKIWA_GATE__NOT_FOUND_CONTENT_TYPE` |
+| not_found_headers | — | `{}` | 上に足すヘッダ（`{"X-Powered-By": "Express", "Server": "nginx"}`。環境変数は `TOKIWA_GATE__NOT_FOUND_HEADERS` に JSON）。名前は大文字小文字を区別しない。**起動拒否になるもの**: 値の CR / LF / NUL・Latin-1 外、名前がトークンでない・重複、`Set-Cookie`（全員に同じセッションを配ってしまう）、hop-by-hop（`Connection`・`Transfer-Encoding` など）、`Content-Length`・`Content-Type`（専用の設定がある）・`Content-Encoding`・`Date`（Gate が付ける）、`Cache-Control`・`CDN-Cache-Control`・`Surrogate-Control`（応答は常に `no-store` のまま。deceive の 404 は 1 人向けの応答で、共有キャッシュに載せてはいけない。#148）。32 件・値 4096 文字まで。`Server` を書くと、上流から覚えた値の代わりにそれを使う |
 | cdn_no_store | — | false | Gate の前に CDN を置き、CDN の設定が `Cache-Control` を上書きする場合用。Gate 自身が `Cache-Control: no-store` を付ける応答に `CDN-Cache-Control: no-store` と `Surrogate-Control: no-store` も付ける（§2 の後の注意）。環境変数は `TOKIWA_GATE__CDN_NO_STORE` |
 | tarpit_max_concurrent | — | 256 | tarpit で同時に保持する要求の上限（全体）。超えた要求は **429**（`gate:tarpit_overflow`）。0 で無制限 |
 | tarpit_max_per_client | — | 8 | 同じ送信元 IP から同時に保持する要求の上限。超えた要求は 429。0 で無制限 |
@@ -87,7 +91,7 @@ Gate を再起動させると悪化するため）。インターネットから
    クライアントが切断したら、その時点でやめて上流へ転送しない（`gate:client_disconnect`, status 499。監査 #99: 以前は撃ちっ放しの
    要求でも 30 秒ずつ Gate の資源を保持し、攻撃者より防御側の負担になっていた）。切断の監視中に読んだ本文（64 KiB まで）は
    そのまま上流・捕捉に渡す
-6. パスが `gate.protected_paths` に一致 → **404**（全メソッド。アップストリームへは**一切転送しない**・要求ボディも渡さない。HTTP イベントは残る: status 404、タグ `gate:protected_path`、label `gate.action=protected_path` と `gate.protected_path`=一致した設定の項目）。**判定は遮断・レート制限・tarpit の後**（PR #243 レビューの判断 4B）: 遮断中の相手には他のパスと同じ **403**、レート制限の枠切れなら **429**（守るパスへの要求も枠を使う）、tarpit は同じだけ待たせてから 404。先に判定すると、遮断中の相手には守るパスだけ 404・他は 403 になり、守るファイルの一覧を外から数えられた（枠も使わず tarpit も効かない）。遮断・制限された要求はもともと上流へ渡らないので、配らないことは変わらない。判定はデコイ照合と**同じ正規化**（大文字小文字、`\` → `/`、`;` 以降、NTFS `::$DATA`、末尾の `.` / 空白、`%` の二重デコード、overlong UTF-8 `%c0%ae` / `%c0%af`）で、`X-Original-URL` 等の値が一致する場合も同じ。同じパスがデコイにも載っていれば**こちらが勝つ**（デコイは返さない。deceive 中の IP にも同じ 404）。応答は deceive の汎用 404 と同じ（`Server` ヘッダの模倣・`Cache-Control: no-store` 付き）
+6. パスが `gate.protected_paths` に一致 → **404**（全メソッド。アップストリームへは**一切転送しない**・要求ボディも渡さない。HTTP イベントは残る: status 404、タグ `gate:protected_path`、label `gate.action=protected_path` と `gate.protected_path`=一致した設定の項目）。**判定は遮断・レート制限・tarpit の後**（PR #243 レビューの判断 4B）: 遮断中の相手には他のパスと同じ **403**、レート制限の枠切れなら **429**（守るパスへの要求も枠を使う）、tarpit は同じだけ待たせてから 404。先に判定すると、遮断中の相手には守るパスだけ 404・他は 403 になり、守るファイルの一覧を外から数えられた（枠も使わず tarpit も効かない）。遮断・制限された要求はもともと上流へ渡らないので、配らないことは変わらない。判定はデコイ照合と**同じ正規化**（大文字小文字、`\` → `/`、`;` 以降、NTFS `::$DATA`、末尾の `.` / 空白、`%` の二重デコード、overlong UTF-8 `%c0%ae` / `%c0%af`）で、`X-Original-URL` 等の値が一致する場合も同じ。同じパスがデコイにも載っていれば**こちらが勝つ**（デコイは返さない。deceive 中の IP にも同じ 404）。応答は deceive の汎用 404 と同じ（`Server` ヘッダの模倣・`Cache-Control: no-store` 付き。内容は既定では内蔵の 404 ページで、`not_found_*` で運用者が決められる。下の「『見つからない』応答を運用者が決める」）
 7. パスが `DecoyRoute` に一致 → デコイを返す（**アップストリームへは一切転送しない**）。HTTP イベント（`gate:decoy`）+
    `kind=deception` イベント（`dataset=gate.deception`, `deception.asset_id/asset_kind`）を送る。`X-Original-URL` / `X-Rewrite-URL` /
    `X-Override-URL` の値がデコイに一致する場合も同じ（`gate:route_override`。監査 #147: 上流がこのヘッダでルーティングする構成では
@@ -107,6 +111,25 @@ Gate を再起動させると悪化するため）。インターネットから
 そのまま利用者に届き、Gate の応答の目印になる（#246）。`Vary: *` は付けない（リバースプロキシが自分の応答に生成してよいかを
 未確認のため。TODO(verify)）。どの CDN がどのヘッダに従い、利用者へ渡す前に外すかも未確認（TODO(verify)）。
 deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見比べると差になる（デコイを見破る手掛かりとしては小さい）。
+
+### 「見つからない」応答を運用者が決める（`not_found_*`、#246 の選択肢 C）
+
+守るパス（§2 の 6）と deceive の汎用 404（`gate:decoy_generic`、§2 の 8）は、**同じ 1 つの応答**を返す。既定（4 つとも未設定）は従来どおり
+内蔵の Apache 風 404 ページ。`not_found_status` / `not_found_body_file` / `not_found_content_type` / `not_found_headers` を設定すると、
+運用者が上流自身の 404（または SPA の 200 フォールバック）を真似て与えられる。起動時に 1 回検証し、使えない値は**起動拒否**
+（`ConfigError`。`policy_public_key_file` と同じ流儀で、名指しのファイルが無いのに内蔵ページへ黙って戻さない）。
+
+- 実行時に上流へ問い合わせて真似る方式（Issue の A・B）は採らなかった: 本文へのパス反映（XSS）、要求ごとのトークン、`Set-Cookie` の再生、
+  上流へ余計な要求が出る、といった実行時の危うさを避けるため。応答は固定・決定的で、要求の値は一切入らない。
+- 付くもの: `Content-Type`・`Content-Length`・`Date`・`Cache-Control: no-store`（`cdn_no_store` なら CDN 向けも）・設定したヘッダ・
+  上流から覚えた `Server`（設定のヘッダに `Server` があればそちら）。守るパスは今までどおり**上流へ渡さない**。
+- 設定するのは Gate のローカル設定で、サーバーのポリシーには載らない（最初のポリシーの前も、サーバー停止中も効く）。
+- `/__tokiwa/health`（運用者向け）に `not_found: "generic" | "configured"` が出る（本文・ファイル名・守るパスは出さない）。
+- ステータスを 200 にすると、守るパスの `gate.http` イベントも status 200 になる。タグ `gate:protected_path` / `gate:decoy_generic` と
+  label `gate.action` で Gate 自身の応答と分かる（「上流が配っている」確認 #226 はこれらのタグを除外している）。ただし status だけを見て
+  「成功」とみなす検知（例: `ai_adaptive_mutation` の成功判定）には 200 が成功に見える。TODO(verify): 200 にした運用での検知への影響は未測定。
+- **解決しないこと**: Gate は上流へ往復しないので、**応答時間の差は残る**（差の大きさは環境しだいで**未測定**）。ヘッダの順序・
+  接続の挙動（Keep-Alive の扱いなど）・上流が要求ごとに変える値（CSRF トークン、リクエスト ID）も真似られない。
 
 ## 3. 捕捉イベント（`gate.http`）
 
@@ -561,7 +584,7 @@ uv run python scripts/bench_gate.py [--duration 10 --concurrency 32 --inject --p
   インターネットに直接出すなら前段に nginx / LB を置く。ボディの低速送信は 408、同一 IP の同時要求超過は 429 で切る。
 - `max_requests_per_client`（64）は解決後の送信元 IP ごと。**LB / リバースプロキシの背後で `trust_forwarded_for` を有効にしていないと
   全利用者が LB の 1 アドレスに見え、サイト全体で同時 64 件までになる**。`trust_forwarded_for` + `trusted_proxies` を設定するか、0 で無効にする。
-- **`gate.protected_paths` の 404 は上流自身の 404 ページと見た目が違いうる**（本文・ヘッダの並び・`Server` 以外のヘッダ）。慎重な攻撃者は「同じ名前の存在しないパス」の 404 と見比べて、そのパスが特別（Gate が止めている）と推測できる。上流の 404 ページに合わせる機能は無い（JUCK-Kurohasu/TOKIWA#246）。遮断・レート制限・tarpit 中の相手には、守るパスも他のパスと同じ応答になる（§2 の 6）。実在するファイルは、可能なら上流側でも配らない（Webroot から外す・Web サーバーの拒否設定）のが本筋で、これは配ってはいけないファイルが実際に配られてしまうのを防ぐ仮想パッチ。
+- **`gate.protected_paths` の 404 は、既定では上流自身の 404 ページと見た目が違う**（内蔵の Apache 風ページ・ヘッダは 5 種類だけ）。慎重な攻撃者は「同じ名前の存在しないパス」の 404 と見比べて、そのパスが特別（Gate が止めている）と推測できる。`not_found_status` / `not_found_body_file` / `not_found_content_type` / `not_found_headers`（§2 の「『見つからない』応答を運用者が決める」）で上流の 404 に合わせられるが、**手作業**で、設定した固定の応答しか返せない（要求ごとに変わる値・ヘッダの順序は真似られない）。**応答時間の差**（Gate は上流へ往復しないぶん速い）は解決しておらず、差の大きさも未測定（推測）。deceive の汎用 404 も同じ応答なので、同じ限界がある。遮断・レート制限・tarpit 中の相手には、守るパスも他のパスと同じ応答になる（§2 の 6）。実在するファイルは、可能なら上流側でも配らない（Webroot から外す・Web サーバーの拒否設定）のが本筋で、これは配ってはいけないファイルが実際に配られてしまうのを防ぐ仮想パッチ。
 - `gate.protected_paths` はデコイ照合と同じ正規化を使う。上流の種類を問わず全表記ゆれを一度に畳むので、その上流では別のパスになる表記（大文字小文字を区別する上流での `/.ENV` など）も 404 にする（実害はなく、見落としが無い側に倒した設計）。接頭辞の書式はデコイと同じで、`/.env*`（`/` で終わらない）は文字列の前方一致になり `/.envrc` も止める。
 - `/__tokiwa/health` の詳細は RFC1918 等の「プライベート」判定（Python `ipaddress.is_private`）に依存。
   ドキュメント用アドレス帯（TEST-NET）もプライベート扱いになる。
