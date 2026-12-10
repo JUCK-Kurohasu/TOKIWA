@@ -306,6 +306,7 @@ TOKIWA 自身の不調（センサーの沈黙・LLM 予算・トリアージ滞
 | `copilot.max_tool_iterations` | 8 | 1 回の質問でツールを使う最大回数 |
 | `copilot.min_role` | `analyst` | 会話の作成・送信に必要な最低ロール（`viewer` / `analyst` / `admin`）。1 回の質問で deep ティアを最大 8 回呼び、日次予算は全体共通のため既定で viewer は不可 |
 | `copilot.messages_per_minute` | 6 | ユーザーごとの 1 分あたり送信数の上限（0 で無制限）。超えると 429 |
+| `copilot.messages_per_day` | 0 | ユーザーごとの 1 日（UTC の 0 時から）の送信数の上限（0 で無制限）。保存済みのメッセージから数えるので、複数ワーカー・再起動でも共通。超えると 429 |
 | `copilot.link_allowed_domains` | `.nvd.nist.gov` `.cve.org` `.cve.mitre.org` `.attack.mitre.org` `.cwe.mitre.org` `.capec.mitre.org` `.cisa.gov` `.jvn.jp` `.osv.dev` `.first.org` | 回答中の https リンクをクリックできるドメイン。`example.com` はそのホストだけ、`.example.com` はそのドメインと全サブドメイン（`notify.allowed_hosts` と同じ書式）。管理者はコパイロット画面から実行時に上書きできる（上書きが優先。「既定に戻す」でこの値に戻る） |
 | `copilot.block_tool_result_urls` | true | 同じ会話のツール結果（テレメトリ）に現れた URL へのリンクは、許可ドメイン上でもクリック不可にする |
 

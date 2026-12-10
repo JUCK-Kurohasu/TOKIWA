@@ -193,7 +193,7 @@ export TOKIWA_COPILOT__ENABLED=false           # コパイロットを止める
   `raw`・Gate 以外のセンサーのログ行・コマンドライン・LLM アプリのプロンプトを `[redacted: analyst role required]` に置き換えて返します。
   パスはそのまま見えます（パスに個人データが入るアプリでは注意）。
 - ※2 拒否されたチャットでは、一覧の `error` 欄にモデルの出力の先頭 500 文字が入ります。
-- ※3 既定は `copilot.min_role: analyst`。`viewer` に変えると viewer も使えます。送信は利用者ごとに `copilot.messages_per_minute`（既定 6）までです。
+- ※3 既定は `copilot.min_role: analyst`。`viewer` に変えると viewer も使えます。送信は利用者ごとに `copilot.messages_per_minute`（既定 6）までです。`copilot.messages_per_day` で 1 日の上限も設定できます（既定 0 = 無制限）。使えない利用者には、サイドバーに Copilot が表示されません。
 - リアルタイム配信（`GET /api/v1/stream`）は、ログインしている全員に、アラート（`details` を含む）・インシデント・対処の内容と、
   デセプションのトリップ（送信元 IP）を送ります。イベントは件数だけで、LLM 呼び出しの入力と応答は送りません。
 - **閲覧の記録**: イベント・AI セッション・アラート・インシデントの一覧と詳細、デセプションのトリップの一覧、LLM 呼び出しの詳細、コパイロットのツール実行は、

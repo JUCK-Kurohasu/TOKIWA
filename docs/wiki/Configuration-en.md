@@ -307,6 +307,7 @@ Problems of TOKIWA itself (a silent sensor, the LLM budget, a triage backlog) be
 | `copilot.max_tool_iterations` | 8 | Maximum number of tool uses per question |
 | `copilot.min_role` | `analyst` | Minimum role to create conversations and send messages (`viewer` / `analyst` / `admin`). One question can make up to 8 deep-tier calls against the shared daily budget, so viewers are excluded by default |
 | `copilot.messages_per_minute` | 6 | Per-user cap on messages per minute (0 = unlimited). Above it the API answers 429 |
+| `copilot.messages_per_day` | 0 | Per-user cap on messages per day (from 00:00 UTC; 0 = unlimited). Counted from the stored messages, so it holds across workers and restarts. Above it the API answers 429 |
 | `copilot.link_allowed_domains` | `.nvd.nist.gov` `.cve.org` `.cve.mitre.org` `.attack.mitre.org` `.cwe.mitre.org` `.capec.mitre.org` `.cisa.gov` `.jvn.jp` `.osv.dev` `.first.org` | Domains whose https links in answers can be clicked. `example.com` is that host only; `.example.com` is that domain and all its subdomains (same format as `notify.allowed_hosts`). An admin can override it at runtime from the Copilot screen (the override wins; "Reset to default" returns to this value) |
 | `copilot.block_tool_result_urls` | true | A link to a URL that appeared in a tool result (telemetry) of the same conversation cannot be clicked, even on an allowed domain |
 

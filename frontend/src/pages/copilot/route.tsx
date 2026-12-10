@@ -235,4 +235,6 @@ export const route: AppRoute = {
     section: "investigate",
     order: 25,
   },
+  // #234: hidden for users below copilot.min_role (default analyst), e.g. viewers.
+  navAccess: "/copilot/access",
 };

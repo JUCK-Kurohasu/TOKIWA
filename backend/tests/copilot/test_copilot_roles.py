@@ -104,3 +104,69 @@ def test_rate_limiter_window_and_unlimited() -> None:
     now[0] = 200.0
     lim.check("d", 5)  # over max_users: idle keys are forgotten
     assert set(lim._hits) == {"d"}
+
+
+async def test_access_endpoint_tells_the_ui_whether_to_show_copilot(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#234: the menu is hidden below copilot.min_role; the endpoint itself is open to every signed-in user."""
+    _, viewer = await _user("viewer")
+    _, analyst = await _user("analyst")
+    r = await client.get(f"{BASE}/access", headers=viewer)
+    assert r.status_code == 200
+    assert r.json() == {
+        "enabled": True,
+        "allowed": False,
+        "min_role": "analyst",
+        "messages_per_day": 0,
+        "messages_today": 0,
+    }
+    assert (await client.get(f"{BASE}/access", headers=analyst)).json()["allowed"] is True
+    monkeypatch.setenv("TOKIWA_COPILOT__MIN_ROLE", "viewer")
+    reset_settings_cache()
+    assert (await client.get(f"{BASE}/access", headers=viewer)).json()["allowed"] is True
+    monkeypatch.setenv("TOKIWA_COPILOT__ENABLED", "false")
+    reset_settings_cache()
+    assert (await client.get(f"{BASE}/access", headers=viewer)).json()["allowed"] is False
+    assert (await client.get(f"{BASE}/access")).status_code == 401
+
+
+async def test_messages_per_day_counts_stored_messages(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#234: the daily cap is counted from the DB (all of the user's conversations), off by default."""
+    from datetime import timedelta
+
+    from tokiwa.db.models.llm import CopilotMessageRow
+
+    monkeypatch.setenv("TOKIWA_COPILOT__MESSAGES_PER_DAY", "2")
+    monkeypatch.setenv("TOKIWA_COPILOT__MESSAGES_PER_MINUTE", "0")
+    reset_settings_cache()
+    _, alice = await _user("analyst")
+    _, bob = await _user("analyst")
+    conv_a = (await client.post(f"{BASE}/conversations", json={}, headers=alice)).json()["id"]
+    conv_b = (await client.post(f"{BASE}/conversations", json={}, headers=alice)).json()["id"]
+    now = utcnow()
+    async with session_scope() as s:
+        for conv, when in ((conv_a, now), (conv_b, now), (conv_a, now - timedelta(days=1, minutes=1))):
+            s.add(
+                CopilotMessageRow(
+                    id=new_id(), conversation_id=conv, role="user", content="q", created_at=when
+                )
+            )
+        s.add(
+            CopilotMessageRow(
+                id=new_id(), conversation_id=conv_a, role="assistant", content="a", created_at=now
+            )
+        )
+    access = (await client.get(f"{BASE}/access", headers=alice)).json()
+    assert (
+        access["messages_per_day"] == 2 and access["messages_today"] == 2
+    )  # yesterday and replies not counted
+    r = await client.post(f"{BASE}/conversations/{conv_a}/messages", json={"content": "hi"}, headers=alice)
+    assert r.status_code == 429 and "daily" in r.json()["detail"]
+    assert 0 < int(r.headers["Retry-After"]) <= 86_400
+    # another user is not affected
+    conv_bob = (await client.post(f"{BASE}/conversations", json={}, headers=bob)).json()["id"]
+    ok = await client.post(f"{BASE}/conversations/{conv_bob}/messages", json={"content": "hi"}, headers=bob)
+    assert ok.status_code == 200

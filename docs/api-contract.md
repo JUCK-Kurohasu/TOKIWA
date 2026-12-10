@@ -182,8 +182,9 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
 - `effort_*` は `low|medium|high|xhigh|max`。`output_language` は `ja|en`。
 
 ## コパイロット（`routes/copilot.py`）
-会話の作成・メッセージ送信は `copilot.min_role`（既定 analyst）以上。送信はユーザーごとに `copilot.messages_per_minute`（既定 6/分、0=無制限）を超えると 429 + `Retry-After`（監査 #164）。
+会話の作成・メッセージ送信は `copilot.min_role`（既定 analyst）以上。送信はユーザーごとに `copilot.messages_per_minute`（既定 6/分、0=無制限）を超えると 429 + `Retry-After`（監査 #164。ワーカーごとの窓）。`copilot.messages_per_day`（既定 0=無制限）を設定すると、UTC の 0 時からの送信数を DB から数え、超えると 429 + `Retry-After`（翌 0 時まで。複数ワーカー・再起動でも共通、#234）。
 
+| GET | /copilot/access | user | → `{enabled, allowed, min_role, messages_per_day, messages_today}`。`allowed=false`（`min_role` 未満、または無効）の利用者には UI がサイドバーの Copilot を表示しない（#234） |
 | GET | /copilot/conversations | user | `?all=true`(admin のみ全ユーザー分) → `[{id,title,owner,context,created_at,updated_at}]` |
 | POST | /copilot/conversations | `copilot.min_role`（既定 analyst。未満は 403） | `{title?, context?:{incident_id?,alert_id?,session_id?,source_ip?,vuln_id?,asset_id?}}` → conversation (201) |
 | GET | /copilot/conversations/{id} | owner/admin | → `{conversation, messages:[{id, role, content, created_at, tool_calls?, tool_results?, llm_call_id?}]}` |

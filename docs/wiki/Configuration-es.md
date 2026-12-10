@@ -308,6 +308,7 @@ Los problemas del propio TOKIWA (un sensor callado, el presupuesto del LLM, una 
 | `copilot.max_tool_iterations` | 8 | Número máximo de usos de herramientas por pregunta |
 | `copilot.min_role` | `analyst` | Rol mínimo para crear conversaciones y enviar mensajes (`viewer` / `analyst` / `admin`). Una pregunta puede hacer hasta 8 llamadas de nivel deep contra el presupuesto diario común, así que por defecto se excluye a viewer |
 | `copilot.messages_per_minute` | 6 | Límite de mensajes por minuto y usuario (0 = sin límite). Al superarlo, la API responde 429 |
+| `copilot.messages_per_day` | 0 | Límite de mensajes por día y usuario (desde las 00:00 UTC; 0 = sin límite). Se cuenta a partir de los mensajes guardados, así que vale entre workers y reinicios. Al superarlo, la API responde 429 |
 | `copilot.link_allowed_domains` | `.nvd.nist.gov` `.cve.org` `.cve.mitre.org` `.attack.mitre.org` `.cwe.mitre.org` `.capec.mitre.org` `.cisa.gov` `.jvn.jp` `.osv.dev` `.first.org` | Dominios cuyos enlaces https en las respuestas se pueden pulsar. `example.com` es solo ese host; `.example.com` es ese dominio y todos sus subdominios (mismo formato que `notify.allowed_hosts`). Un administrador puede sobrescribirlo en tiempo de ejecución desde la pantalla del Copiloto (la sobrescritura tiene prioridad; «Restablecer valores por defecto» vuelve a este valor) |
 | `copilot.block_tool_result_urls` | true | Un enlace a una URL que apareció en un resultado de herramienta (telemetría) de la misma conversación no se puede pulsar, aunque esté en un dominio permitido |
 

@@ -176,6 +176,15 @@ export const LLM_PURPOSES = [
 export const LLM_CALL_STATUSES = ["ok", "refused", "error", "budget_exceeded", "invalid_output"] as const;
 
 // ---------- copilot ----------
+/** GET /copilot/access (#234): the sidebar hides Copilot when `allowed` is false. */
+export interface CopilotAccess {
+  enabled: boolean;
+  allowed: boolean;
+  min_role: "viewer" | "analyst" | "admin";
+  /** 0 = no daily cap */
+  messages_per_day: number;
+  messages_today: number;
+}
 export interface CopilotConversation {
   id: string;
   title: string;

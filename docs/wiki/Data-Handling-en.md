@@ -192,7 +192,7 @@ decided by the API permissions below (items the UI does not show can still be fe
   the Referrer, `raw`, log lines from sensors other than the Gate, command lines and LLM-app prompts are replaced with
   `[redacted: analyst role required]`. Paths stay visible (take care if your application puts personal data in paths).
 - ² For a refused chat, the list's `error` field holds the first 500 characters of the model output.
-- ³ The default is `copilot.min_role: analyst`; set it to `viewer` to let viewers use it. Each user can send up to `copilot.messages_per_minute` messages per minute (default 6).
+- ³ The default is `copilot.min_role: analyst`; set it to `viewer` to let viewers use it. Each user can send up to `copilot.messages_per_minute` messages per minute (default 6); `copilot.messages_per_day` adds a daily cap (default 0 = unlimited). Users who may not use it do not see Copilot in the sidebar.
 - The live stream (`GET /api/v1/stream`) sends every signed-in user the content of alerts (including `details`), incidents and response actions,
   and deception trips (source IP). Events are sent only as counts; LLM prompts and responses are not sent.
 - **Read access log**: lists and details of events, AI sessions, alerts and incidents, lists of deception trips, LLM call details and copilot tool runs are recorded in `access_log`

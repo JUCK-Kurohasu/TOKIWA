@@ -911,6 +911,9 @@ class CopilotSettings(BaseModel):
     min_role: Literal["viewer", "analyst", "admin"] = "analyst"
     # Per-user messages per minute (0 = unlimited).
     messages_per_minute: int = 6
+    # Audit #234: per-user messages per UTC day, counted from the stored messages so it holds across workers and
+    # restarts (unlike the per-minute limit). 0 = unlimited (default: the right number depends on the budget).
+    messages_per_day: int = Field(default=0, ge=0)
     # --- links in answers (audit #97 / #237) ---
     # External domains whose https links an answer may make clickable ("example.com" = that host only,
     # ".example.com" = the domain and every subdomain; same format as notify.allowed_hosts). Admins can override the

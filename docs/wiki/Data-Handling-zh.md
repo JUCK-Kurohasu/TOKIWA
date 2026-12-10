@@ -190,7 +190,7 @@ export TOKIWA_COPILOT__ENABLED=false           # 停用 Copilot
   `raw`、Gate 以外传感器的日志行、命令行和 LLM 应用的提示词会被替换为 `[redacted: analyst role required]`。
   路径仍然可见（如果应用会把个人数据放进路径，请注意）。
 - ² 对被拒绝的对话，列表的 `error` 字段会包含模型输出的前 500 个字符。
-- ³ 默认 `copilot.min_role: analyst`；改为 `viewer` 后 viewer 也可使用。每个用户每分钟最多发送 `copilot.messages_per_minute` 条（默认 6）。
+- ³ 默认 `copilot.min_role: analyst`；改为 `viewer` 后 viewer 也可使用。每个用户每分钟最多发送 `copilot.messages_per_minute` 条（默认 6）；`copilot.messages_per_day` 还可设置每日上限（默认 0 = 不限）。无权使用的用户在侧边栏中看不到 Copilot。
 - 实时推送（`GET /api/v1/stream`）会向所有已登录用户发送告警（含 `details`）、事件单和处置的内容，
   以及欺骗触发（来源 IP）。事件只发送数量，不发送 LLM 调用的输入和响应。
 - **读取访问记录**：事件、AI 会话、告警和事件单的列表与详情，欺骗触发的列表，LLM 调用详情，Copilot 工具执行会记录到 `access_log`

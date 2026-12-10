@@ -22,6 +22,12 @@ export interface AppRoute {
   };
   /** Minimum role. Default: any authenticated user. */
   role?: "admin" | "analyst";
+  /**
+   * API path (GET) answering `{ allowed: boolean }` when a server setting decides who may use the page
+   * (e.g. `copilot.min_role`). The sidebar hides the entry while it loads and when `allowed` is false; on an error it
+   * shows the entry (the page itself still enforces access).
+   */
+  navAccess?: string;
 }
 
 const modules = import.meta.glob<{ route?: AppRoute; routes?: AppRoute[] }>("./pages/*/route.tsx", {
