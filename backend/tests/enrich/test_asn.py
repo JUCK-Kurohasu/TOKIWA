@@ -174,6 +174,20 @@ async def test_enrich_never_loads_by_itself(
 # ------------------------------------------------------------------------------------------- failure / reload
 
 
+async def test_health_check_shows_a_failed_load_without_paths(
+    settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tokiwa.api.routes.health import system_checks
+
+    assert system_checks(admin=True)["asn"] == {"status": "not_configured"}  # not degraded when unused
+    missing = tmp_path / "secret-name-asn.csv"
+    _configure(monkeypatch, missing)
+    await asn._load_at_startup()
+    check = system_checks(admin=True)["asn"]
+    assert check["status"] == "degraded" and check["reason"] == "load_failed"
+    assert "secret-name-asn" not in json.dumps(check)  # counts only, never a path
+
+
 async def test_missing_file_fails_open_with_an_error_in_the_log(
     settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

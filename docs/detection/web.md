@@ -246,7 +246,7 @@ OWASP API Top 10 の上位（BOLA・プロパティ認可・認証）は、イ�
   原子的に（別の場所に書いて `mv`）。
 - ファイルが無い・読めない場合は **起動を止めず**（表示専用の機能で監視を止めるほうが害が大きいため）、ERROR を起動時と変更のたびに 1 回ログに出し、
   ASN は空のまま、`asn-groups` は `available=false, reason=load_failed` を返す。再読み込みに失敗しても、直前に読めたテーブルは残す。
-  `tokiwa.enrich.asn.status()` が件数と状態を返す（`/health` の `checks` への接続は共有ファイルの変更になるため未実施。HANDOFF の依頼を参照）。
+  `tokiwa.enrich.asn.status()` が件数と状態を返し、ログイン済みの `/health` の `checks.asn` に出る（設定したファイルが読めないと `degraded`。未設定・読み込み中は degraded にしない。パスや行の中身は出さない）。
 - **表示専用（2026-12-10 の判断）**: ASN は相関キー（`correlate`）にならず、インシデントを統合せず、対処提案（`ActionType` の対象）にも使わない。
   1 つの ASN には無関係な利用者が数百万いる。`GET /api/v1/incidents/{id}/asn-groups` と、インシデント詳細の「ASN ごとの送信元」カードが
   同じ ASN のアドレスを並べるだけ（/24 をまたぐ回転を目で追えるようにする）。注意: `triage.evidence` はすでに `asn_org` を

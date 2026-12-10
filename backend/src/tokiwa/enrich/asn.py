@@ -38,7 +38,7 @@ Loading
   server still starts: a monitoring server that refuses to boot over a display-only enrichment is worse than one
   without ASN labels. If a *reload* of a previously good table fails, the last good table is kept (stale beats blind).
   Replace a file atomically (write elsewhere, then ``mv``): a half-written file is read as whatever rows it holds.
-  :func:`status` is what a health check should call (not wired into ``/health`` here: shared file, see the work log).
+  :func:`status` feeds ``checks.asn`` of the signed-in ``/health`` (``degraded`` when a configured file failed).
 """
 
 from __future__ import annotations
