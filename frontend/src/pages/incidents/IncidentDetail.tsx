@@ -57,6 +57,7 @@ import { dateTimeTitle, pct, timeAgo } from "@/lib/format";
 import { useLabel, useLocal, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/stores/auth";
+import { AsnGroupsCard } from "./AsnGroupsCard";
 
 const strings = {
   ja: {
@@ -423,6 +424,8 @@ export function IncidentDetailPage() {
           </span>
         </MetaItem>
       </div>
+
+      <AsnGroupsCard incidentId={inc.id} />
 
       <Card>
         <CardBody className="space-y-4">
