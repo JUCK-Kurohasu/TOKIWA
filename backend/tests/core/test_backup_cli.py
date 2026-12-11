@@ -301,6 +301,27 @@ def test_llm_key_is_backed_up_and_restored_when_present(install: Settings, tmp_p
     assert llm_value not in result.output
 
 
+def test_audit_subject_key_is_backed_up_and_restored_when_present(install: Settings, tmp_path: Path) -> None:
+    """audit-subject.key (#236) makes the subject hashes of the audit log matchable: it belongs with the database."""
+    data = Path(install.server.data_dir)
+    value = "34" * 32
+    create_private_file(data / "audit-subject.key", value + "\n")
+    dest = _make_backup(tmp_path)
+    manifest = json.loads((dest / "manifest.json").read_text())
+    assert "audit-subject.key" in manifest["files"] and _mode(dest / "audit-subject.key") == 0o600
+    (data / "audit-subject.key").unlink()
+    result = _run("restore", "--force", "--keys-only", str(dest))
+    assert result.exit_code == 0, result.output
+    assert (data / "audit-subject.key").read_text().strip() == value
+    assert _mode(data / "audit-subject.key") == 0o600 and value not in result.output
+
+
+def test_missing_audit_subject_key_is_only_a_note(install: Settings, tmp_path: Path) -> None:
+    dest = _make_backup(tmp_path)
+    manifest = json.loads((dest / "manifest.json").read_text())
+    assert "audit-subject.key" not in manifest["files"]
+
+
 def test_ml_dsa_policy_key_is_backed_up_and_restored_when_present(install: Settings, tmp_path: Path) -> None:
     """Issue #244: losing the ML-DSA-65 key makes every Gate with an mldsa65 pin refuse the server, like the Ed25519 one."""
     from tokiwa.policy_signing import MLDSA_KEY_FILE_NAME, load_mldsa_signing_key, mldsa_pin_text

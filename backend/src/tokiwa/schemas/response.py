@@ -105,6 +105,11 @@ class GatePolicy(BaseModel):
     # (before the last </body>). None = ["body_end"] (servers before audit #41). Plain strings so a gate ignores
     # positions it does not know instead of rejecting the whole policy.
     html_injection_positions: list[str] | None = None
+    # Audit #223 / #133: path prefixes (``deception.html_injection_exclude_paths``) whose HTML responses the Gate passes
+    # through untouched. Matched against the Gate-normalised request path (same normalisation as decoys and
+    # ``gate.protected_paths``). Empty = inject everywhere, which is also what a Gate from before this field does with
+    # a policy that carries it (pydantic ignores the unknown key) and what a new Gate does with an older server's policy.
+    html_injection_exclude_paths: list[str] = Field(default_factory=list)
     # Audit #233: set when ``decoys[].path`` / ``decoys[].body`` / ``html_injection`` hold ``{{HONEY:<slot>:<asset id>}}``
     # placeholders instead of honeytoken / canary values. The Gate derives the values itself with a key that never
     # travels through this API (``deception.gate_derive_key``), so a stolen ``gate``-scoped token does not reveal them.

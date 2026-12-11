@@ -121,6 +121,7 @@ deception:
 | `llm_app_paths` | `/api/chat`, `/v1/chat/completions`, `/chat` | プロンプトインジェクションの監視対象とする HTTP パス |
 | `session_idle_timeout_seconds` | 1800 | この時間アクセスがなければ別セッションとみなす |
 | `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | 同じ接頭辞・同じ宛先ホスト・同じ種類のクライアントのアクセスを 1 つのキャンペーンにまとめる（ADR-0008）。Web アラートの重複排除・インシデントの相関・対処提案の集約に使い、AI 判定には使わない |
+| `asn_csv_files` / `asn_attribution` | 未設定 / 空 | ASN の表示（Issue #250）。運用者が置いた IP→ASN の CSV（IP2Location LITE ASN 形式）のパスの一覧と、UI がデータの横に出すクレジット行。TOKIWA は ASN データを同梱もダウンロードもしません。データのライセンスは運用者の責任です。読み込めないときは起動を止めずにログへ ERROR を出し、ASN は空のままです。ASN は表示専用で、相関・インシデントの統合・対処の根拠には使いません |
 | `prefix_rotation_enabled` / `prefix_rotation_window_seconds` / `prefix_rotation_min_addresses` | true / 600 / 16 | 同じ IPv6 /64 の異なるアドレスが窓の中にこの数以上あれば、アドレスを回している（自動化の兆候）として検知 `net.prefix_rotation`（有効にした場合は low、4 倍で medium。既定は観察モードで info、次の行）。多数のホストが入る /64（社内 LAN・共有ホスティング）では誤検知しうるので、しきい値を上げるか許可リストに入れる。イベントの `source.ip_prefix`（IPv4 /24・IPv6 /64）はサーバー側で付け、送信側の値は破棄する |
 | `prefix_rotation_observe_only` | true | 観察モード。しきい値は実測ではないので、既定では `net.prefix_rotation` のアラートはすべて info（インシデントを作らず、提案も LLM トリアージも走らない。アラート自体は残る）。`details.severity_if_enforced` に「有効なら low / medium」を残し、タグ `observe_only` が付く。数値が合うと分かったら `false`（low / medium）にする |
 | `ai_agent_threshold` | 0.7 | AI エージェントと判定する AI スコアのしきい値 |
@@ -191,6 +192,8 @@ deception:
 |---|---|---|
 | `deception.gate_derive_key` | 未設定 | 設定すると Gate ポリシーからハニートークン・カナリアの値が外れ、Gate が派生させる（監査 #233）。16 バイト以上の 16 進。**サーバーと全 Gate の両方**に同じ値を、環境変数か `TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE` で渡す。未設定のあいだは起動ログと `/api/v1/health` が警告 |
 | `deception.gate_derive_old_keys` | 未設定 | 旧鍵（カンマ・空白区切り）。サーバー側のみ。ローテーション前に配った値を検知し続ける |
+| `deception.html_injection_exclude_paths` | `[]` | 隠し指示を注入しないパスの接頭辞（`/docs/` はディレクトリ、`/feed` は前方一致。`/` で始め、`*`・`?`・`#`・空白は不可、`/` だけも不可）。Gate が正規化した要求パスで照合し、一致したページは加工もバッファもしない。「検索クローラだけ除外」は意図的に無い（UA は自己申告）。環境変数は `TOKIWA_DECEPTION__HTML_INJECTION_EXCLUDE_PATHS`（JSON リスト） |
+| `deception.link_preview_passive` | true | URL（パス・クエリ）だけが根拠のデコイ / ハニートークン / 迷路のトリップを、`Sec-Fetch-*` 無しでリンクプレビュー bot を名乗る UA が取得した場合に「受動」（medium、AI と断定しない）にする。UA は自己申告なので critical を medium に下げられる。false で従来どおり（critical） |
 
 ### Gate（`gate.*`）・Agent（`agent.*`）
 
@@ -211,6 +214,7 @@ deception:
 | `gate.max_request_headers` | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431 を返す（0 で無効） |
 | `gate.forward_client_headers` | `[]` | 既定では除去する `X-Real-IP`・`Forwarded`・`CF-Connecting-IP`・`X-Original-URL` 等のうち、そのまま上流へ渡すもの（前段の信頼できるプロキシが付けるものだけ） |
 | `gate.protected_paths` | `[]` | 上流に実在するが配ってはいけないファイル（本物の `/.env`・`/.git/` など）。完全一致のパスか `*` で終わる接頭辞（`["/.env", "/.git/*"]`）。一致する要求とその表記ゆれに Gate 自身が 404 を返し（遮断・レート制限中の相手には他のパスと同じ 403 / 429）、上流へは転送しない。サーバーのポリシーとは無関係。全体に一致する `/`・`/*` は警告して無視（`TOKIWA_STRICT_CONFIG=1` なら起動拒否） |
+| `gate.not_found_status` / `not_found_body_file` / `not_found_content_type` / `not_found_headers` | `404` / 未設定 / 未設定 / `{}` | 守るパス（`protected_paths`）と deceive の汎用 404 に Gate が返す応答を運用者が決める（上流の 404 に合わせる用）。ステータスは 200 または 400〜499（3xx は不可）、本文ファイルは 64 KiB まで、ヘッダは `Set-Cookie`・hop-by-hop・`Content-Length`・`Content-Type`・`Content-Encoding`・`Date`・`Cache-Control` 系を除く。使えない値や無い／空／大きすぎるファイルは**起動拒否**。全部未設定なら従来の内蔵 404。Gate のローカル設定（サーバーのポリシーには載らない）。応答時間の差は残る（未測定） |
 | `gate.cdn_no_store` | false | Gate の前に CDN を置くとき用。Gate 自身が `Cache-Control: no-store` を付ける応答（遮断の 403、deceive の 404、デコイ、上流障害の 502 など）に `CDN-Cache-Control: no-store` と `Surrogate-Control: no-store` も付ける（CDN の設定が `Cache-Control` を上書きする場合向け）。デコイ自身が `Cache-Control` を持つときは付けない。CDN が無いとこれらのヘッダが利用者に届き、Gate の応答だと見分ける手掛かりになるので既定は false |
 | `gate.tarpit_max_concurrent` / `gate.tarpit_max_per_client` | 256 / 8 | tarpit で同時に保持する要求の上限（全体 / 同じ IP）。超えた要求は 429。0 で無制限 |
 | `gate.trusted_proxies` | `[]` | `X-Forwarded-For` を読む接続元（前段 LB / CDN の IP・CIDR）。空は従来動作（全接続元を信頼）で警告 |

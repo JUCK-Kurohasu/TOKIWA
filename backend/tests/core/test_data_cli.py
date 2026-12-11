@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from tokiwa import cli
 from tokiwa.config import Settings
+from tokiwa.data_subject import canonical_cidr, canonical_ip, subject_hmac
 from tokiwa.db import session as dbsession
 from tokiwa.db.models.core import AuditRow
 from tokiwa.db.models.deception import DeceptionTripRow
@@ -128,6 +129,7 @@ def test_purge_by_ip_is_dry_run_by_default_then_scrubs_every_table(settings: Set
     actions = [(a, act) for a, act, _ in st["audit"]]
     assert actions == [("cli", "data.purge.dry_run"), ("cli", "data.purge")]
     assert st["audit"][1][2]["counts"]["events"] == 2
+    assert SUBJECT not in json.dumps(st["audit"])  # #236: the audit log keeps no plaintext subject
 
 
 def test_purge_by_session_and_before(settings: Settings) -> None:
@@ -156,3 +158,133 @@ def test_selector_validation(settings: Settings) -> None:
     for args in ([], ["--ip", "not-an-ip"], ["--before", "yesterday"]):
         result = CliRunner().invoke(cli.app, ["data", "purge", *args])
         assert result.exit_code != 0, args
+
+
+# -- audit log: keyed hash instead of the plaintext subject (#236) --------------------------------------------
+
+
+def _audit_rows() -> list[tuple[str, dict[str, Any]]]:
+    return [(action, details) for _a, action, details in asyncio.run(_state())["audit"]]
+
+
+def _key_hmac(kind: str, canonical: str, settings: Settings) -> str:
+    key = bytes.fromhex((Path(settings.server.data_dir) / "audit-subject.key").read_text().strip())
+    return subject_hmac(key, kind, canonical)  # type: ignore[arg-type]
+
+
+def test_audit_details_hold_hmac_not_subject_for_purge_dry_run_and_export(
+    settings: Settings, tmp_path: Path
+) -> None:
+    asyncio.run(_seed())
+    out = tmp_path / f"{SUBJECT}.jsonl"
+    _run("purge", "--ip", SUBJECT, "--session", "sess-subj")  # dry run
+    _run("purge", "--ip", SUBJECT, "--session", "sess-subj", "--yes")
+    result = CliRunner().invoke(cli.app, ["data", "export", "--ip", SUBJECT, "--out", str(out)])
+    assert result.exit_code == 0, result.output
+    rows = _audit_rows()
+    assert [a for a, _ in rows] == ["data.purge.dry_run", "data.purge", "data.export"]
+    blob = json.dumps(rows)
+    assert SUBJECT not in blob and "sess-subj" not in blob and SUBJECT in out.name and out.name not in blob
+    ip_hash = _key_hmac("ip", SUBJECT, settings)
+    session_hash = _key_hmac("session", "sess-subj", settings)
+    for action, details in rows[:2]:
+        assert details["selector"]["subject"] == [
+            {"kind": "ip", "hmac": ip_hash},
+            {"kind": "session", "hmac": session_hash},
+        ], action
+        assert details["out"] == "stdout"
+    assert rows[2][1]["selector"]["subject"] == [{"kind": "ip", "hmac": ip_hash}]
+    assert rows[2][1]["out"] == "file" and len(ip_hash) == 32
+    assert rows[1][1]["counts"]["events"] == 2  # counts stay readable
+
+
+def test_same_subject_same_hash_and_spellings_are_canonical(settings: Settings) -> None:
+    key = bytes.fromhex("ab" * 32)
+    assert canonical_ip("::ffff:198.51.100.1") == canonical_ip("198.51.100.1") == SUBJECT
+    assert (
+        canonical_ip("2001:0DB8:0000:0000:0000:0000:0000:0001")
+        == canonical_ip("2001:db8::1")
+        == "2001:db8::1"
+    )
+    assert canonical_ip("fe80::1%eth0") == "fe80::1"
+    assert (
+        canonical_cidr("198.51.100.77/24") == canonical_cidr("::ffff:198.51.100.0/120") == "198.51.100.0/24"
+    )
+    assert subject_hmac(key, "ip", SUBJECT) == subject_hmac(key, "ip", canonical_ip("::ffff:198.51.100.1"))
+    assert subject_hmac(key, "ip", SUBJECT) != subject_hmac(bytes(32), "ip", SUBJECT)  # keyed
+    assert subject_hmac(key, "ip", SUBJECT) != subject_hmac(key, "session", SUBJECT)  # kinds are separated
+    asyncio.run(_seed())
+    _run("purge", "--ip", "::ffff:198.51.100.1")
+    _run("export", "--ip", SUBJECT)
+    (_, a), (_, b) = _audit_rows()
+    assert a["selector"]["subject"] == b["selector"]["subject"]
+
+
+def test_key_file_is_created_private_once_and_reused(settings: Settings) -> None:
+    path = Path(settings.server.data_dir) / "audit-subject.key"
+    assert not path.exists()
+    asyncio.run(_seed())
+    _run("purge", "--ip", SUBJECT)
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    first = path.read_text()
+    assert len(bytes.fromhex(first.strip())) == 32
+    _run("export", "--ip", SUBJECT)
+    assert path.read_text() == first
+    rows = _audit_rows()
+    assert rows[0][1]["selector"] == rows[1][1]["selector"]  # same key -> same hash
+    assert first.strip() not in json.dumps(rows)
+
+
+def test_broken_key_file_refuses_to_run(settings: Settings) -> None:
+    asyncio.run(_seed())
+    path = Path(settings.server.data_dir) / "audit-subject.key"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("not hex\n")
+    result = CliRunner().invoke(cli.app, ["data", "purge", "--ip", SUBJECT, "--yes"])
+    assert result.exit_code == 1 and "audit-subject.key" in result.output
+    assert len(asyncio.run(_state())["events"]) == 3 and _audit_rows() == []  # nothing purged, nothing logged
+
+
+def test_audit_lookup_finds_runs_without_the_log_storing_the_subject(settings: Settings) -> None:
+    asyncio.run(_seed())
+    _run("purge", "--ip", SUBJECT, "--yes")
+    _run("export", "--session", "sess-other")
+    out = _run("audit-lookup", "--ip", "::ffff:198.51.100.1")
+    lines = [ln for ln in out.splitlines() if ln.strip()]
+    assert len(lines) == 1 and "data.purge" in lines[0] and "events=2" in lines[0]
+    assert SUBJECT not in out and "plaintext" not in out
+    assert "data.export" in _run("audit-lookup", "--session", "sess-other")
+    assert "no matching" in _run("audit-lookup", "--ip", NEIGHBOUR)
+    assert "no matching" in _run("audit-lookup", "--cidr", "198.51.100.0/24")  # a CIDR is looked up as itself
+    for args in ([], ["--ip", SUBJECT, "--session", "x"], ["--ip", "nope"]):
+        assert CliRunner().invoke(cli.app, ["data", "audit-lookup", *args]).exit_code != 0, args
+
+
+def test_audit_lookup_without_key_file_says_so_and_does_not_create_it(settings: Settings) -> None:
+    path = Path(settings.server.data_dir) / "audit-subject.key"
+    result = CliRunner().invoke(cli.app, ["data", "audit-lookup", "--ip", SUBJECT])
+    assert result.exit_code == 0 and "no matching" in result.output and "audit-subject.key" in result.output
+    assert not path.exists()
+
+
+def test_audit_lookup_still_finds_entries_written_before_236(settings: Settings) -> None:
+    asyncio.run(_seed())
+
+    async def legacy() -> None:
+        dbsession.init_engine()
+        try:
+            async with dbsession.session_scope() as s:
+                s.add(
+                    AuditRow(
+                        id="legacy-1", created_at=utcnow(), actor="cli", action="data.purge", target=None,
+                        details={"selector": {"ip": SUBJECT}, "counts": {"events": 4}, "out": None},
+                    )
+                )  # fmt: skip
+        finally:
+            await dbsession.dispose_engine()
+
+    asyncio.run(legacy())
+    out = _run("audit-lookup", "--ip", SUBJECT)
+    assert "events=4" in out and "plaintext entry from before" in out
+    rows = _audit_rows()
+    assert rows[0][1]["selector"]["ip"] == SUBJECT  # the audit log is not rewritten

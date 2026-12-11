@@ -65,6 +65,13 @@
 
 - **被动（passive，medium）**：金丝雀的值只出现在路径、查询、正文、Referer 中（例如仅访问了 `/api/internal/<值>/`），
   因为链接和链接预览也会造成这种情况。如果同一来源还产生了攻击类告警，事件的严重级别会因那些告警而提高。
+- **被动（passive，medium），链接预览机器人**：诱饵路径、迷宫页面或蜜标，仅以 URL（路径、查询）为证据，
+  由不发送 `Sec-Fetch-*`、且在 User-Agent 中自称链接预览机器人（Slackbot、Twitterbot、facebookexternalhit、Discordbot 等）的客户端获取。
+  只要把 URL 贴进聊天，机器人就会“触发”它。不会断定为 AI，也不作为封禁建议的依据。
+  只有客户端自己才能设置的请求头中的值（如金丝雀请求头）无论 User-Agent 是什么，仍然是决定性的。
+  User-Agent 是自我声明，客户端可以自称机器人把 critical 降为 medium（告警仍会保留，但绝不会被自动批准）。
+  禁用 `link_preview_passive` 即恢复原有行为（critical）。机器人列表是 `deception/provenance.py` 中的 `LINK_PREVIEW_BOT_TOKENS`，
+  其中 User-Agent 的写法凭记忆写成，尚未核实。
 - **诱发（induced，low）**：浏览器表明该请求是“来自其他网站”或“作为图片、脚本等页面部件”发送的
   （`Sec-Fetch-Site: cross-site`、`Sec-Fetch-Dest: image` 等，或其他主机的 `Origin` / `Referer`）。诱饵路径和蜜标也同样处理。
 
@@ -100,9 +107,11 @@
 | `decoy_paths` | 上述 5 个路径 | 默认创建的诱饵 |
 | `html_injection` | true | 在要保护的应用的 HTML 响应中插入隐藏指令 |
 | `html_injection_positions` | `[body_start, body_end]` | 插入位置：`body_start`（`<body>` 之后）、`body_end`（`</body>` 之前）、`head`（`<head>` 之后，仅 HTML 注释）。AI 工具往往只读取页面开头，因此默认也会插入到靠前的位置 |
+| `html_injection_exclude_paths` | `[]` | 永不插入的路径前缀。`/docs/` 表示目录（也包含单独的 `/docs`），`/feed` 为字符串前缀（也包含 `/feed.xml`）。必须以 `/` 开头，不能含 `*`、`?`、`#` 或空白，单独的 `/` 会被拒绝。按 Gate 规范化后的请求路径匹配；匹配的页面原样透传，不改写也不缓冲 |
 | `canary_header` | `X-Debug-Auth` | 隐藏指令要求发送的请求头名称。如果将其加入 `llm.redaction.sensitive_headers`，将无法检测 |
 | `canary_language` | `both` | 隐藏指令的语言（`ja` / `en` / `both`） |
 | `downgrade_browser_induced` | true | 将浏览器从其他网站或作为页面部件发送的触发视为“诱发”（low，不断定为 AI） |
+| `link_preview_passive` | true | 当仅以 URL（路径、查询）为证据的诱饵 / 蜜标 / 迷宫触发，由不带 `Sec-Fetch-*` 且 User-Agent 自称链接预览机器人的客户端获取时，视为“被动”（medium，不断定为 AI）。User-Agent 是自我声明，客户端可借此把 critical 降为 medium。false 为原有行为（critical） |
 | `labyrinth_enabled` | false | 迷宫 |
 | `labyrinth_prefix` / `labyrinth_max_depth` | `/archive/` / 8 | 迷宫的位置和深度 |
 | `upstream_check_enabled` | true | 在创建诱饵、更改路径、启用之前以及创建默认项之前，确认上游没有在同一路径上返回 2xx / 3xx。设为 false 则不确认 |
@@ -110,6 +119,8 @@
 | `upstream_check_max_events` | 5000 | 一次确认读取的事件数上限（100–100000）。超过时结果为“至少 N 条” |
 
 如果应用具有将页面 DOM 回传给服务器的机制（如会话回放等），请禁用 `html_injection`。
+
+若希望某些页面不被注入（希望被搜索引擎收录的文章或文档、订阅源等），请把它们的路径前缀写入 `html_injection_exclude_paths`。**刻意没有**“对搜索爬虫跳过”的设置：User-Agent 只是自我声明，任何自称 Googlebot 的智能体都能绕过所有金丝雀（验证爬虫需要一手资料，暂缓）。隐藏文本是否影响搜索排名尚未确认。
 
 ## 使用注意事项
 

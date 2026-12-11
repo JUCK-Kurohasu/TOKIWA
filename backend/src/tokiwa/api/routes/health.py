@@ -22,7 +22,8 @@ def system_checks(*, admin: bool) -> dict[str, dict[str, Any]]:
     ``sigma``: a missing rule directory or a directory without valid rules leaves Sigma detecting nothing while
     the process is otherwise healthy (the old CWD-relative default did this silently). Directory paths are
     shown to admins only. ``deception_policy`` (audit #233): ``warning`` while the Gate policy carries the honeytoken
-    values (no ``deception.gate_derive_key``), ``degraded`` when the key is set but unusable.
+    values (no ``deception.gate_derive_key``), ``degraded`` when the key is set but unusable. ``asn`` (#250):
+    ``degraded`` when ``detection.asn_csv_files`` is set but could not be loaded.
     """
     try:
         from tokiwa.detect.engine import get_detection_engine
@@ -42,7 +43,16 @@ def system_checks(*, admin: bool) -> dict[str, dict[str, Any]]:
     except Exception:
         log.exception("health: deception policy check failed")
         deception_policy = {"status": "unknown"}
-    return {"sigma": sigma, "deception_policy": deception_policy}
+    try:
+        from tokiwa.enrich.asn import status as asn_status
+
+        # #250: a configured ASN file that failed to load is ``degraded`` (display only, the server keeps running);
+        # ``not_configured`` / ``loading`` are not. Counts only, never a path or a row.
+        asn = asn_status()
+    except Exception:
+        log.exception("health: asn check failed")
+        asn = {"status": "unknown"}
+    return {"sigma": sigma, "deception_policy": deception_policy, "asn": asn}
 
 
 @router.get("/health")

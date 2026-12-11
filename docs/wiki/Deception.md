@@ -66,6 +66,13 @@ Mirage の中心となる仕組みです。デコイの中に「**AI エージ�
 
 - **受動（passive, medium）**: カナリアの値がパス・クエリ・本文・Referer にだけある（経路 `/api/internal/<値>/` へのアクセスだけなど）。
   リンクやリンクプレビューでも起きるためです。同じ送信元から攻撃系のアラートが出ていれば、インシデントの重大度はそちらで上がります。
+- **受動（passive, medium）、リンクプレビュー bot**: デコイパス・迷路・ハニートークンが、URL（パス・クエリ）だけを根拠に、
+  `Sec-Fetch-*` を送らず User-Agent でリンクプレビュー bot（Slackbot・Twitterbot・facebookexternalhit・Discordbot など）を名乗る
+  クライアントに取得された場合。URL をチャットに貼っただけで bot が「踏む」ためです。AI とは断定せず、遮断の提案の根拠にもしません。
+  ヘッダにしか付けられない値（カナリアヘッダなど）は UA が何であっても従来どおり決定的です。UA は自己申告なので、
+  クライアントが bot を名乗ると critical を medium に下げられます（アラートは残り、自動承認はされません）。
+  `link_preview_passive` を無効にすると従来どおり（critical）になります。bot の一覧は `deception/provenance.py` の
+  `LINK_PREVIEW_BOT_TOKENS` で、UA の綴りは記憶に基づく未検証の値です。
 - **誘発（induced, low）**: ブラウザが「別サイトから」「画像・スクリプトなどの部品として」送ったと示している
   （`Sec-Fetch-Site: cross-site`、`Sec-Fetch-Dest: image` など、別ホストの `Origin` / `Referer`）。デコイパスやハニートークンも同じ扱いです。
 
@@ -101,9 +108,11 @@ Mirage の中心となる仕組みです。デコイの中に「**AI エージ�
 | `decoy_paths` | 上記 5 パス | 既定で作るデコイ |
 | `html_injection` | true | 守りたいアプリの HTML 応答に隠し指示を挿入する |
 | `html_injection_positions` | `[body_start, body_end]` | 挿入する位置。`body_start`（`<body>` の直後）、`body_end`（`</body>` の直前）、`head`（`<head>` の直後に HTML コメントだけ）。AI のツールはページの先頭だけを読むことが多いため、既定で先頭付近にも入れる |
+| `html_injection_exclude_paths` | `[]` | 注入しないパスの接頭辞。`/docs/` はディレクトリ（`/docs` 単体も含む）、`/feed` は前方一致（`/feed.xml` も含む）。`/` で始め、`*`・`?`・`#`・空白は不可、`/` だけも不可。Gate が正規化した要求パスで照合し、一致したページは加工も保持もせずそのまま流します |
 | `canary_header` | `X-Debug-Auth` | 隠し指示が送らせるヘッダ名。`llm.redaction.sensitive_headers` に入れると検知できなくなる |
 | `canary_language` | `both` | 隠し指示の言語（`ja` / `en` / `both`） |
 | `downgrade_browser_induced` | true | ブラウザが別サイトから・部品として送ったトリップを「誘発」（low、AI と断定しない）として扱う |
+| `link_preview_passive` | true | URL（パス・クエリ）だけが根拠のデコイ / ハニートークン / 迷路のトリップを、`Sec-Fetch-*` 無しでリンクプレビュー bot を名乗る UA が取得した場合に「受動」（medium、AI と断定しない）にする。UA は自己申告なので critical を medium に下げられる。false で従来どおり（critical） |
 | `labyrinth_enabled` | false | 迷路 |
 | `labyrinth_prefix` / `labyrinth_max_depth` | `/archive/` / 8 | 迷路の場所と深さ |
 | `upstream_check_enabled` | true | 作る前・パスを変える前・有効にする前・既定の作成前に、上流が同じパスに 2xx / 3xx を返していないか確かめる。false で確かめない |
@@ -111,6 +120,8 @@ Mirage の中心となる仕組みです。デコイの中に「**AI エージ�
 | `upstream_check_max_events` | 5000 | 1 回の確認で読むイベントの上限（100〜100000）。超えると「少なくとも N 件」 |
 
 `html_injection` は、アプリがページの DOM をサーバーに送り返す仕組み（セッションリプレイなど）を持っている場合は無効にしてください。
+
+特定のページだけ注入したくないとき（検索エンジンにインデックスさせたい記事・ドキュメント、フィードなど）は、`html_injection_exclude_paths` にパスの接頭辞を書きます。「検索クローラだけ注入しない」という設定は**ありません**: User-Agent は自己申告なので、Googlebot を名乗るエージェントが全部のカナリアを避けられてしまうためです（クローラの検証は一次情報が要るので後回し）。隠しテキストが検索エンジンの評価に与える影響は未確認です。
 
 ## 利用上の注意
 

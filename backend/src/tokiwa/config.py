@@ -361,6 +361,18 @@ class DetectionSettings(BaseModel):
     campaigns_enabled: bool = True
     campaign_prefix_v4: int = Field(default=24, ge=8, le=32)
     campaign_prefix_v6: int = Field(default=64, ge=32, le=128)
+    # Issue #250: ASN data for display. TOKIWA bundles no ASN data and downloads none: the operator places the file(s)
+    # and lists them here. First supported format: the IP2Location LITE ASN CSV (IPv4 and IPv6 files; quoted columns
+    # start int, end int, CIDR, ASN, AS name; "-" = unassigned). The enricher fills source.asn / source.asn_org (a
+    # sender-supplied value is discarded) and GET /api/v1/incidents/{id}/asn-groups groups an incident's source addresses
+    # by ASN. Display only: the ASN is never a correlation key, never merges incidents and never a basis for a response
+    # (an ASN can hold millions of unrelated users). Empty (default) = off, fields stay empty. A missing / unreadable
+    # file is an ERROR in the log and "load_failed" in that endpoint, never a refusal to start. The file is re-read when its
+    # modification time or size changes (checked about once a minute).
+    # The operator is responsible for the data's licence terms; asn_attribution is the credit line the UI shows next to
+    # ASN data when set (for example the credit the data's licence asks for).
+    asn_csv_files: list[Path] = Field(default_factory=list)
+    asn_attribution: str = Field(default="", max_length=300)
     # Audit #201 (detector net.prefix_rotation): an IPv6 /64 (campaign_prefix_v6) from which this many *different* addresses
     # reach the protected hosts within the window is rotating addresses, a sign of automation (one device normally uses one
     # or a few). Counts addresses seen in the last window; a shared /64 (a campus or office LAN with many hosts, a hosting
@@ -585,6 +597,17 @@ class DeceptionSettings(BaseModel):
     html_injection_positions: list[Literal["head", "body_start", "body_end"]] = Field(
         default=["body_start", "body_end"], min_length=1
     )
+    # Route-level opt-out of the injection (audit #223 / #133): path PREFIXES whose HTML responses the Gate passes
+    # through untouched - not rewritten, not buffered, and the client's Accept-Encoding is not narrowed either (the
+    # upstream's bytes arrive as they are). Each entry starts with "/" and has no "*" / "?" / "#" / whitespace; write
+    # "/docs/" for a directory (also matches the bare "/docs") or "/feed" for a plain string prefix (also "/feed.xml",
+    # "/feeds"). The Gate matches its normalised request path (case, ;params, %-encodings, backslash ... exactly as
+    # for decoys / gate.protected_paths), so "/Docs/x" and "/docs/x;a=b" are excluded too. "/" alone is refused (it would
+    # switch the injection off everywhere: use html_injection=false). Carried to the Gate in GatePolicy.html_injection_
+    # exclude_paths. NOT offered: skipping by User-Agent ("do not inject for search crawlers"): a UA string is
+    # claimed by the client, so any agent that says it is Googlebot would walk past every canary. Verifying crawlers
+    # (reverse DNS / the published IP ranges) needs primary sources and is deferred (work package P8, #223).
+    html_injection_exclude_paths: list[str] = Field(default_factory=list, max_length=200)
     # Header the AI-canary instruction asks agents to send. Must NOT be listed in
     # llm.redaction.sensitive_headers, otherwise its value is masked before detection can see it.
     canary_header: str = "X-Debug-Auth"
@@ -595,6 +618,14 @@ class DeceptionSettings(BaseModel):
     # no AI attribution, never a block basis - a third-party page can make any visitor send them (audit #133).
     # A client can claim these headers itself to lower its trips to low (still alerted); false = old behaviour.
     downgrade_browser_induced: bool = True
+    # A decoy-path / labyrinth / honeytoken trip whose evidence is only what a link can carry (path, query), fetched by
+    # a client that sends no Sec-Fetch-* headers and names a known link-preview bot in its User-Agent (Slackbot,
+    # Twitterbot, facebookexternalhit ...), is graded "passive": medium, no AI attribution, never a block basis
+    # (issue #223: pasting a decoy URL into a chat makes the preview bot "trip" it). Trade-off: the User-Agent is a
+    # claim, so a client can name itself a preview bot to lower such a trip from critical to medium (still alerted,
+    # never auto-approved). A value in a header only the client sets (the canary header ...) stays decisive. false =
+    # old behaviour (such a trip stays critical).
+    link_preview_passive: bool = True
     # ---- p9-decoy (audit #226): "does the upstream already serve this path?" check ------------------------------
     # Creating a decoy (or moving one to another path / enabling one) first looks for recent ``gate.http`` events of the
     # same path (Gate-normalised; a prefix decoy matches by prefix) that the *upstream* answered with 2xx/3xx
@@ -625,6 +656,33 @@ class DeceptionSettings(BaseModel):
     # Retired derivation keys (comma / whitespace separated hex), server side only: values derived with them keep
     # tripping after a rotation, like the old lines of data_dir/deception.key. Remove them when they should not.
     gate_derive_old_keys: SecretStr | None = None
+
+    @field_validator("html_injection_exclude_paths")
+    @classmethod
+    def _check_exclude_paths(cls, value: list[str]) -> list[str]:
+        """Refuse an entry that cannot mean what it says; a typo must not silently keep injecting (or stop everywhere)."""
+        out: list[str] = []
+        for raw in value:
+            p = raw.strip()
+            if not p.startswith("/"):
+                raise ValueError(f"html_injection_exclude_paths entry {raw!r} must start with '/'")
+            if len(p) > 512:
+                raise ValueError(
+                    f"html_injection_exclude_paths entry {raw[:40]!r}... is longer than 512 characters"
+                )
+            if p.strip("/") == "":
+                raise ValueError(
+                    "html_injection_exclude_paths: '/' would exclude every page (use deception.html_injection=false "
+                    "to switch the injection off)"
+                )
+            if any(c in p for c in "*?#") or any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in p):
+                raise ValueError(
+                    f"html_injection_exclude_paths entry {raw!r}: only a path prefix is allowed (no '*', '?', '#', "
+                    "whitespace or control characters)"
+                )
+            if p not in out:
+                out.append(p)
+        return out
 
 
 class GateSettings(BaseModel):
@@ -718,9 +776,27 @@ class GateSettings(BaseModel):
     # not list the protected files) and before decoys and the upstream. Syntax as decoy paths: an exact path, or a
     # prefix ending in * (["/.env", "/.git/*"]). Gate-local on purpose (not part of the server policy): it works
     # before the first policy and while the server is unreachable. A catch-all ("/", "/*") is refused: warned about
-    # and ignored, and TOKIWA_STRICT_CONFIG=1 refuses to start. The Gate's 404 page can differ from the upstream's
-    # own (docs/gate.md §8, #246).
+    # and ignored, and TOKIWA_STRICT_CONFIG=1 refuses to start. By default the Gate's 404 page differs from the
+    # upstream's own (docs/gate.md §8, #246): the four not_found_* settings below let the operator copy the upstream's.
     protected_paths: list[str] = Field(default_factory=list)
+    # The answer to a protected path AND the deceive generic 404 (``gate:decoy_generic``), chosen by the operator so it
+    # can look like the upstream's own "not found" (#246, decision C: nothing is fetched or learned at run time).
+    # All four unset (404, no file, no content type, no headers) = the built-in Apache-style page, as before.
+    # Checked when the Gate starts and refuses to start (ConfigError) instead of falling back quietly: a named
+    # not_found_body_file that is missing / a directory / empty / larger than 64 KiB; a status that is not 200 or
+    # 400-499 (200 = the SPA-style "every path answers 200" fallback; redirects are not offered: a 3xx answered for
+    # every probe would also reveal a Location); a content type or header with CR / LF / NUL / non-Latin-1; a header
+    # name that is not an HTTP token, appears twice (case-insensitive) or is one the Gate must own: set-cookie (it would
+    # hand one session to everybody), hop-by-hop headers, content-length / content-type (has its own setting) /
+    # content-encoding / date / cache-control / cdn-cache-control / surrogate-control (the answer stays no-store: the
+    # deceive 404 is meant for one client, #148). Headers are written as given (a ``server`` here replaces the one the
+    # Gate learned from the upstream). The body file is read once at start-up (restart to change it); it is sent
+    # byte for byte, never with the requested path in it. Not solved: the Gate answers without an upstream round
+    # trip, so the response time can still differ (unmeasured, docs/gate.md §8).
+    not_found_status: int = 404
+    not_found_body_file: Path | None = None
+    not_found_content_type: str | None = None
+    not_found_headers: dict[str, str] = Field(default_factory=dict)
     # Behind a CDN (audit #211): wherever the Gate sets Cache-Control: no-store on its own answers (403 / 429 /
     # decoys / the deceive 404 / 502 ...), also send CDN-Cache-Control: no-store (RFC 9213) and
     # Surrogate-Control: no-store, for CDN settings that override the origin's Cache-Control. A decoy's own

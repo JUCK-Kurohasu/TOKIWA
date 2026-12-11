@@ -119,6 +119,7 @@ deception:
 | `llm_app_paths` | `/api/chat`, `/v1/chat/completions`, `/chat` | 作为提示注入监控对象的 HTTP 路径 |
 | `session_idle_timeout_seconds` | 1800 | 在此时间内没有访问则视为另一个会话 |
 | `campaigns_enabled` / `campaign_prefix_v4` / `campaign_prefix_v6` | true / 24 / 64 | 将来自同一前缀、访问同一主机、同类客户端的流量归为一个活动（campaign，ADR-0008）。用于 Web 告警去重、安全事件关联和处置提案聚合，不用于 AI 判定 |
+| `asn_csv_files` / `asn_attribution` | 未设置 / 空 | ASN 显示（Issue #250）。您放置的 IP→ASN CSV 文件路径列表（IP2Location LITE ASN 格式），以及 UI 在数据旁显示的署名行。TOKIWA 既不内置也不下载 ASN 数据，数据的许可由运维方负责。无法读取时不会阻止启动，只在日志中记录 ERROR，ASN 保持为空。ASN 仅用于显示，不用于关联、合并事件或作为处置依据 |
 | `prefix_rotation_enabled` / `prefix_rotation_window_seconds` / `prefix_rotation_min_addresses` | true / 600 / 16 | 同一 IPv6 /64 中不同的地址在窗口内达到此数量及以上时，视为在轮换地址（自动化的迹象），触发检测 `net.prefix_rotation`（启用后为 low，达到 4 倍为 medium；默认是观察模式，为 info，见下一行）。在容纳大量主机的 /64（企业内网、共享主机托管）中可能误报，请调高阈值或加入许可列表。事件的 `source.ip_prefix`（IPv4 /24、IPv6 /64）由服务器端添加，发送端的值会被丢弃 |
 | `prefix_rotation_observe_only` | true | 观察模式。阈值并非实测值，因此默认情况下 `net.prefix_rotation` 的所有告警均为 info（不创建事件，不生成建议，也不进行 LLM 分诊；告警本身会保留）。`details.severity_if_enforced` 记录“若启用则为 low / medium”，并附加标签 `observe_only`。确认数值合适后设为 `false`（low / medium） |
 | `ai_agent_threshold` | 0.7 | 判定为 AI 智能体的 AI 评分阈值 |
@@ -189,6 +190,8 @@ deception:
 |---|---|---|
 | `deception.gate_derive_key` | 未设置 | 设置后，蜜罐令牌（honey token）和金丝雀的值会从 Gate 策略中移除，改由 Gate 自行派生（审计 #233）。至少 16 字节的十六进制。通过环境变量或 `TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE`，把同一个值同时交给 **服务器和所有 Gate**。未设置期间，启动日志和 `/api/v1/health` 会发出警告 |
 | `deception.gate_derive_old_keys` | 未设置 | 旧密钥（以逗号或空格分隔）。仅服务器端使用。轮换前已下发的值仍会被检测到 |
+| `deception.html_injection_exclude_paths` | `[]` | 不注入隐藏指令的路径前缀（`/docs/` 表示目录，`/feed` 为字符串前缀；以 `/` 开头，不能含 `*`、`?`、`#` 或空白，单独的 `/` 会被拒绝）。按 Gate 规范化后的请求路径匹配，匹配的页面既不改写也不缓冲。刻意不提供“仅排除搜索爬虫”（User-Agent 只是自我声明）。环境变量为 `TOKIWA_DECEPTION__HTML_INJECTION_EXCLUDE_PATHS`（JSON 列表） |
+| `deception.link_preview_passive` | true | 当仅以 URL（路径、查询）为证据的诱饵 / 蜜标 / 迷宫触发，由不带 `Sec-Fetch-*` 且 User-Agent 自称链接预览机器人的客户端获取时，视为“被动”（medium，不断定为 AI）。User-Agent 是自我声明，客户端可借此把 critical 降为 medium。false 为原有行为（critical） |
 
 ### Gate（`gate.*`）、Agent（`agent.*`）
 
@@ -209,6 +212,7 @@ deception:
 | `gate.max_request_headers` | 100 | 请求头行数超过此值的请求不转发给上游，返回 431（0 表示不限制） |
 | `gate.forward_client_headers` | `[]` | 默认会移除的 `X-Real-IP`、`Forwarded`、`CF-Connecting-IP`、`X-Original-URL` 等请求头中，要原样转发给上游的那些（仅限前置的可信代理所添加的） |
 | `gate.protected_paths` | `[]` | 上游上真实存在但绝不能被提供的文件（真实的 `/.env`、`/.git/` 等）。精确路径，或以 `*` 结尾的前缀（`["/.env", "/.git/*"]`）。对匹配的请求及其写法变体，Gate 自己返回 404（被封禁或限速的客户端得到与其他路径相同的 403 / 429），并且不会转发到上游。与服务器策略无关。`/`、`/*` 这类会匹配整个站点的条目会给出警告并被忽略（设置 `TOKIWA_STRICT_CONFIG=1` 时拒绝启动） |
+| `gate.not_found_status` / `not_found_body_file` / `not_found_content_type` / `not_found_headers` | `404` / 未设置 / 未设置 / `{}` | 由运维者决定受保护路径（`protected_paths`）和 deceive 通用 404 的响应（用来贴近上游自己的 404）。状态码为 200 或 400–499（不提供 3xx）；正文文件不超过 64 KiB；响应头不能是 `Set-Cookie`、逐跳头、`Content-Length`、`Content-Type`、`Content-Encoding`、`Date` 及 `Cache-Control` 系列。不可用的值或缺失／为空／过大的文件会**拒绝启动**。全部未设置则与以前一样使用内置 404。仅限 Gate 本地（不在服务器策略中）。响应时间的差异仍然存在（未测量） |
 | `gate.cdn_no_store` | false | 用于在 Gate 前面放置 CDN 的情形。对于 Gate 自己带有 `Cache-Control: no-store` 的响应（封禁的 403、deceive 的 404、诱饵、上游故障的 502 等），再附加 `CDN-Cache-Control: no-store` 和 `Surrogate-Control: no-store`（适用于 CDN 的设置会覆盖 `Cache-Control` 的情况）。诱饵自身带有 `Cache-Control` 时不附加。没有 CDN 时，这些响应头会到达用户，成为识别出这是 Gate 响应的线索，因此默认为 false |
 | `gate.tarpit_max_concurrent` / `gate.tarpit_max_per_client` | 256 / 8 | tarpit 同时挂起的请求上限（总计 / 同一 IP）。超出的请求返回 429。0 表示不限制 |
 | `gate.trusted_proxies` | `[]` | 读取其 `X-Forwarded-For` 的对端（前置 LB / CDN 的 IP / CIDR）。为空时保持旧行为（信任所有对端）并警告 |

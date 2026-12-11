@@ -12,7 +12,7 @@ Sub-command groups are provided by modules (created by their owners) and attache
     tokiwa intel sync ...        vulnerability intel                (tokiwa.intel.cli)
     tokiwa eval run ...          replay + metrics                   (tokiwa.eval.cli)
     tokiwa sim run ...           lab traffic simulator              (tokiwa.eval.sim_cli)
-    tokiwa data purge|export     subject-level delete / export      (tokiwa.data_cli)
+    tokiwa data purge|export|audit-lookup  subject-level delete / export (tokiwa.data_cli)
     tokiwa config show           effective settings, secrets masked (tokiwa.config_cli)
     tokiwa db status|upgrade     schema revision / migrations       (tokiwa.db_cli)
     tokiwa retention run|status|vacuum  retention purge / capacity   (tokiwa.retention.cli)

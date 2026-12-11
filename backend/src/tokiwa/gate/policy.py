@@ -362,6 +362,27 @@ class ProtectedPaths:
         return len(self.exact) + len(self.prefixes)
 
 
+def build_exclude_prefixes(entries: Iterable[str]) -> tuple[ProtectedPaths, list[str]]:
+    """``GatePolicy.html_injection_exclude_paths`` as a matcher; the second value lists the entries refused.
+
+    An entry is a path prefix: it is compiled as ``<entry>*`` (``/docs/`` = the directory, also the bare ``/docs``;
+    ``/feed`` = a string prefix, also ``/feed.xml``), so it goes through the very same normalisation and overlong-UTF-8
+    handling as decoy paths and ``gate.protected_paths``. A catch-all (``/``) or an entry that does not start with
+    ``/`` / holds a wildcard is refused here as well (the server validates its own setting, but a policy is data).
+    """
+    usable: list[str] = []
+    refused: list[str] = []
+    for raw in entries:
+        entry = raw.strip()
+        if not entry.startswith("/") or any(c in entry for c in "*?#") or entry.strip("/") == "":
+            refused.append(raw)
+            continue
+        usable.append(entry + "*")
+    matcher, bad = ProtectedPaths.build(usable)
+    refused += [b[:-1] for b in bad]
+    return matcher, refused
+
+
 @dataclass(frozen=True, slots=True)
 class CompiledPolicy:
     version: str | None
@@ -375,6 +396,8 @@ class CompiledPolicy:
     invalid_entries: tuple[str, ...] = ()
     # where html_injection goes (gate.proxy.inject_html); servers before audit #41 send none -> before </body>
     html_injection_positions: tuple[str, ...] = LEGACY_POSITIONS
+    # Pages the Gate leaves alone (``GatePolicy.html_injection_exclude_paths``, #223); empty = inject everywhere.
+    html_injection_exclude: ProtectedPaths = field(default_factory=ProtectedPaths)
 
     @classmethod
     def empty(cls) -> CompiledPolicy:
@@ -399,7 +422,15 @@ class CompiledPolicy:
         )
         deceive, bad4 = IpTable[bool].build((x, True) for x in policy.deceive)
         decoys, bad5 = DecoyMatcher.build(policy.decoys)
-        invalid = tuple(bad1 + bad2 + bad3 + bad4 + [f"decoy:{p}" for p in bad5])
+        exclude, bad6 = build_exclude_prefixes(policy.html_injection_exclude_paths)
+        invalid = tuple(
+            bad1
+            + bad2
+            + bad3
+            + bad4
+            + [f"decoy:{p}" for p in bad5]
+            + [f"html_injection_exclude:{p}" for p in bad6]
+        )
         if invalid:
             log.warning(
                 "gate policy %s: ignoring %d invalid entries (e.g. %s)",
@@ -418,6 +449,7 @@ class CompiledPolicy:
             html_injection=policy.html_injection or None,
             invalid_entries=invalid,
             html_injection_positions=tuple(policy.html_injection_positions or LEGACY_POSITIONS),
+            html_injection_exclude=exclude,
         )
 
     def summary(self) -> dict[str, object]:
@@ -430,6 +462,7 @@ class CompiledPolicy:
             "deceive": len(self.deceive),
             "decoys": len(self.decoys),
             "html_injection": self.html_injection is not None,
+            "html_injection_excluded_prefixes": len(self.html_injection_exclude),
             "invalid_entries": len(self.invalid_entries),
         }
 

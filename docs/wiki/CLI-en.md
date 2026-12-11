@@ -112,27 +112,35 @@ The database carries a schema revision and the server refuses to start on an old
 
 ## tokiwa backup create / verify / restore
 
-`tokiwa backup create --out DIR [--keys-only]` writes, into `DIR/tokiwa-backup-<UTC time>/`, the SQLite DB (via the online backup API, so it is consistent even while running; a single file with no `-wal`/`-shm`), `secret.key`, `deception.key`, `gate-policy-signing.key`, `gate-policy-signing-mldsa65.key` (hybrid signature, #244) and `llm.key` if present, and `manifest.json` (creation time, version, schema revision, user count, and the SHA-256 of each file). After creating it, it checks `PRAGMA integrity_check` and that the user count is > 0; on failure it leaves no backup behind. `tokiwa backup verify BACKUP_DIR` only checks the manifest hashes, `integrity_check` and the user count, and changes nothing. `tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` verifies first, then restores.
+`tokiwa backup create --out DIR [--keys-only]` writes, into `DIR/tokiwa-backup-<UTC time>/`, the SQLite DB (via the online backup API, so it is consistent even while running; a single file with no `-wal`/`-shm`), `secret.key`, `deception.key`, `gate-policy-signing.key`, `gate-policy-signing-mldsa65.key` (hybrid signature, #244) and `llm.key` and `audit-subject.key` (#236: the key behind the subject hashes in the audit log of `tokiwa data purge|export`; exists after the first purge / export) if present, and `manifest.json` (creation time, version, schema revision, user count, and the SHA-256 of each file). After creating it, it checks `PRAGMA integrity_check` and that the user count is > 0; on failure it leaves no backup behind. `tokiwa backup verify BACKUP_DIR` only checks the manifest hashes, `integrity_check` and the user count, and changes nothing. `tokiwa backup restore BACKUP_DIR [--force] [--keys-only]` verifies first, then restores.
 
 - **Secrets are included in plaintext** (the DB contains the JWT signing key, the Deception key ring, the Gate policy-signing key, and the password and API-token hashes). Files are created with mode 600 and directories with 700, and the CLI does not print their contents, but TOKIWA does not encrypt them. Encrypt the backup before it leaves the host. The manifest hashes are for detecting accidents (such as a truncated copy), not for detecting tampering.
 - Restore **only after stopping the server**. It refuses without `--force` (exit code 2) when the target DB has users, or when `-shm`/`-wal` sit next to it (running or crashed). Even with `--force`, the DB and keys being replaced are kept as `*.before-restore-<time>`. Key files are fixed to mode 600. If the restored DB is an older revision, run `tokiwa db status` / `db upgrade`.
 - With a PostgreSQL setup, no DB is taken, and `create` refuses unless you pass `--keys-only` (so a keys-only backup is not mistaken for a full one). Use `pg_dump` / `pg_restore` for the DB (`docs/deploy.md` §7). Restoring a SQLite backup into a PostgreSQL setup is also refused (`--keys-only` restores only the keys).
 - Exit codes: 0 success / 1 error (such as a failed verification) / 2 refused (`--force` required, PostgreSQL, or the server seems to be running).
 
-## tokiwa data purge / export
+## tokiwa data purge / export / audit-lookup
 
 ```bash
-tokiwa data purge  [--ip IP] [--session ID] [--before 2026-11-01] [--yes]   # default: counts only (dry run)
-tokiwa data export [--ip IP] [--session ID] [--before ...] [--out subject.jsonl]
+tokiwa data purge  [--ip IP | --cidr 203.0.113.0/24] [--session ID] [--before 2026-11-01] [--yes]   # default: counts only (dry run)
+tokiwa data export [--ip IP | --cidr CIDR] [--session ID] [--before ...] [--out subject.jsonl]
+tokiwa data audit-lookup --ip IP | --cidr CIDR | --session ID     # was this subject purged / exported before?
 ```
 
-Deletes or exports everything stored about a source IP, an actor session or a time range (data-subject access or deletion
-requests, customer data ingested by mistake). Selectors combine with AND. Covered: `events`, `actor_sessions` and
-`deception_trips` rows are deleted; `alerts` get their `details` cleared (the row stays, incidents refer to it); `llm_calls`
-lose only the prompt and response text (cost records stay). LLM records are matched on the IP / session id with word
-boundaries (`10.0.0.1` does not match `10.0.0.15`). `export` writes JSONL (one `{"table": ..., "row": {...}}` per line); an
-`--out` file gets mode 600. Both are recorded in the audit log with actor `cli`. Incident summaries, Copilot conversations
-and backups are not covered.
+Deletes or exports everything stored about a source IP (or a `--cidr` network), an actor session or a time range (data-subject access or deletion requests, customer data ingested by mistake). Selectors combine with AND (`--ip` and `--cidr` are alternatives). Covered (widened in #236):
+
+- `events`, `actor_sessions`, `deception_trips`: rows are deleted.
+- `alerts`: the row stays (incidents refer to it). When the source IP is the subject, `source_ip` becomes NULL and `details` is cleared. Matching `entities` entries are removed; the subject inside title, description, the LLM verdict (triage) and tags is replaced by `[purged]`.
+- `incidents`: matching `source_ips` entries are removed; the subject inside title, summary, the LLM analysis and tags is replaced by `[purged]` (the row stays).
+- Copilot conversations and messages: the subject inside the message text, tool results (`blocks`) and the conversation title is replaced by `[purged]`.
+- Access log (`access_log`): the subject inside `filters` (values typed into a filter) and `target` is replaced. The log stores no viewer client address (only the user name), so there is nothing else of the subject in it.
+- `llm_calls`: only the prompt and response text is cleared (cost records stay). Bodies also expire on their own after `retention.llm_calls_body_days` (default 7); the "short retention of bodies" item of #236 was already implemented.
+
+Free text is matched by parsing each IP-looking token with `ipaddress`: IPv4-mapped and expanded IPv6 spellings are the same address, and `10.0.0.1` does not match `10.0.0.10` (a port as in `1.2.3.4:8080` is handled). A session id is an exact whole-token match. **Not found**: an IP written in another notation (hex, integer, octal, URL-encoded), an IPv6 zone id (the `%eth0` of `fe80::1%eth0` stays), anything inside base64 or compressed data. A `--before`-only run has no subject to look for, so these text tables are left alone (retention ages them out). A dry run prints counts per table and per field and changes nothing. `export` lists the same rows (for the text tables only the fields that contain the subject) as JSONL (one `{"table": ..., "row": {...}}` per line); an `--out` file gets mode 600.
+
+**The audit log does not keep the subject in plaintext** (#236). `data.purge` / `data.export` entries (dry runs included; actor `cli`) hold only the kind of subject, the first 32 hex digits of `HMAC-SHA256(key, "<kind>:<canonical value>")`, and the counts. The key is `audit-subject.key` in the data directory (created with mode 600 on first use; separate from `secret.key`, so rotating the JWT key does not affect it; included in `tokiwa backup`). `tokiwa data audit-lookup` computes the same hash and lists the matching runs (time, action, counts). A CIDR is hashed as the exact string, so a run made with `--cidr` is not found by `--ip`. Without the key (lost, not restored from a backup) the entries can no longer be matched. Entries written in plaintext before #236 are not rewritten (the audit log is an integrity record); age them out with `retention.audit_days`. The `--out` path is not recorded either.
+
+**Not covered**: events where the subject appears only as the destination (`dest_ip`) or in another event's body, `response_actions` (the record of blocks and who approved them), queued notifications (`notify_outbox`), the audit log, and backups. Display-time IP pseudonymisation is not implemented (to be decided in the P10 policy ADR).
 
 ## tokiwa retention run / status / vacuum
 

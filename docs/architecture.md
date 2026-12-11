@@ -60,7 +60,7 @@ TOKIWA/
 │   │   ├── runtime.py     @on_startup / @periodic（定期ジョブ）
 │   │   ├── plugins.py     自動検出ユーティリティ
 │   │   ├── pipeline/      取り込みパイプライン
-│   │   ├── enrich/        エンリッチャ（自動検出）
+│   │   ├── enrich/        エンリッチャ（自動検出: sessionizer / ip_prefix / asn / campaign ほか）
 │   │   ├── detect/        検知エンジン + detectors/（自動検出）
 │   │   ├── correlate/     相関・インシデント化
 │   │   ├── triage/        LLM トリアージ

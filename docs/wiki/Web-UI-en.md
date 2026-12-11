@@ -125,6 +125,7 @@ Related alerts grouped by source, session, and entity.
   AI agent / scanner; an LLM verdict of "human" or "benign" does not change it)
 - Detail: attack stage (kill chain: reconnaissance → initial access → …), LLM triage (summary, rationale, recommended response actions),
   the "evidence of AI involvement" cited by the LLM, and related alerts. You can set the assignee and update the status.
+- "Sources by ASN" in the detail view: when ASN data is configured (`detection.asn_csv_files`), the incident's source addresses are listed per ASN. This is **display only**: one ASN holds many unrelated users, so it does not mean the same actor and is no basis for a response. When not configured, it says so.
 
 The server verifies that the evidence (event IDs) included in the LLM triage refers to events that actually exist.
 
