@@ -3,14 +3,14 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-10（要判断 Issue 5 件の実装。#248 は PR JUCK-Kurohasu/TOKIWA#259 で 2026-12-10 に **main へマージ済み**（`0bf7977`）、#246・#223・#236・#250 は PR JUCK-Kurohasu/TOKIWA#260（下の最初の節）。その前の #234 の一部は PR JUCK-Kurohasu/TOKIWA#256（`d493026`）、#247・#194・#245（A・B・D）・#244（署名側）は PR JUCK-Kurohasu/TOKIWA#257（`98ad08e`）、HANDOFF 更新は PR JUCK-Kurohasu/TOKIWA#258（`3a54457`）で、いずれも 2026-12-10 に main へマージ済み。前回の「要判断」4 件の PR JUCK-Kurohasu/TOKIWA#255 も 2026-12-10 にマージ済み（`d81edcc`）。それ以前の PR もすべて main にマージ済み）
+最終更新: 2026-12-11（要判断 Issue 5 件の実装と Issue の後始末。#248 は PR JUCK-Kurohasu/TOKIWA#259 で 2026-12-10 に **main へマージ済み**（`0bf7977`）、#246・#223・#236・#250 は PR JUCK-Kurohasu/TOKIWA#260 で 2026-12-11 に **main へマージ済み**（`f5091f9`。下の最初の節）。5 件とも Issue は閉じた。その前の #234 の一部は PR JUCK-Kurohasu/TOKIWA#256（`d493026`）、#247・#194・#245（A・B・D）・#244（署名側）は PR JUCK-Kurohasu/TOKIWA#257（`98ad08e`）、HANDOFF 更新は PR JUCK-Kurohasu/TOKIWA#258（`3a54457`）で、いずれも 2026-12-10 に main へマージ済み。前回の「要判断」4 件の PR JUCK-Kurohasu/TOKIWA#255 も 2026-12-10 にマージ済み（`d81edcc`）。それ以前の PR もすべて main にマージ済み）
 状態: **第 1 波はすべて main にマージ済み**。GitHub Actions の CI 全ジョブ緑（#242 の head で確認）。
 **第 2 波の仕様**（`docs/tasks/wave2-*.md`）は一部が古い（Alembic は #162 で導入済み、retention は #80、web_spray は #75、scoring-tuning は
 下の P7、live-llm-eval は実 LLM 群と重なる）。第 2 波を別の山として扱わず、**監査の残りを下の作業パッケージで進める**。§0 は経緯として残す。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
 
-## 要判断 Issue 5 件の実装（2026-12-10、ブランチ `claude/optimistic-lovelace-v7xlvq`。#248 の文書は PR JUCK-Kurohasu/TOKIWA#259 で 2026-12-10 15:20Z に main へマージ済み（`0bf7977`）、残りは PR JUCK-Kurohasu/TOKIWA#260）
+## 要判断 Issue 5 件の実装（2026-12-10、ブランチ `claude/optimistic-lovelace-v7xlvq`。#248 の文書は PR JUCK-Kurohasu/TOKIWA#259 で 2026-12-10 15:20Z に main へマージ済み（`0bf7977`）、残りは PR JUCK-Kurohasu/TOKIWA#260 で 2026-12-11 00:44Z に main へマージ済み（`f5091f9`））
 
 - **ユーザーの決定（2026-12-10「全部推奨で進めて」）**: #246⇒C、#248⇒D、#236⇒(1) 監査の HMAC 化 (2) purge / export の範囲拡大 (3) 表示時の仮名化は P10 へ、#223⇒(1) プレビュー bot を passive (2) 注入の経路単位の除外、#250⇒運用者が置く IP2Location LITE ASN の CSV・表示専用。
 - **進め方**: 3 レーン（Sonnet・worktree）。R1 = #246・#223 (2)、R2 = #223 (1)・#250、R3 = #236。3 本とも 1 回ずつサブエージェントの利用上限（5 時間枠）で止まり、
@@ -41,7 +41,7 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   - #223: `LINK_PREVIEW_BOT_TOKENS` の綴り・各社が `Sec-Fetch-*` を送らない前提・Teams の UA は記憶ベース（P8 で一次資料）。`message` / `raw` も「URL で運べる欄」に数えるため、リクエストヘッダを `raw` にしか入れないログ取り込み元では、ヘッダ由来のハニートークンも medium になりうる（Gate の事象は `raw` を持たない。コードを読んだ判断で未テスト）。隠し文字の注入が検索順位に与える影響は未確認。運用後に `details.link_preview_bot` 付きアラートの件数を見て、UA 偽装の兆候を確認したい。
   - #236: 数百万行の DB での走査時間は未測定。PostgreSQL での新しい経路（JSON の更新など）は未テスト（テストは SQLite。CI の PostgreSQL ジョブは `tests/core/test_data_cli*.py` と `tests/enrich` を実行しない。対象に足すかは要判断）。`tokiwa data` をサーバーと別の OS ユーザーで実行すると `audit-subject.key` を `tokiwa backup` が読めないことがある。対象外: `response_actions`・`response_suppressions`（遮断・承認の記録を偽ることになる）、`notify_outbox`（短命）、`audit_log`、宛先 IP としてだけ現れる事象、`llm_calls.error`。表記ゆれ（16 進・10 進整数・URL エンコード等）は見つけない。
   - #250: CSV の列構成・`-` の意味・ライセンス（CC BY-SA 4.0）・更新頻度は Issue のコメント（IP2Location 社員、開示あり）によるもので一次情報は未確認。数十万行の実ファイルでの読み込み時間・メモリは未測定。`asn_org` を LLM 向けの証拠から外すかは要判断。
-- **マージ後の Issue の扱い（提案。閉じる前にユーザーに確認）**: #246・#250 は実装と TODO(verify) をコメントして閉じる。#236 は (1)(2) 完了・(3) は P10 に移したと書いて閉じる。#223 は (1)(2) 完了・検証済みクローラーの判定は P8 に移したと書いて閉じる。
+- **マージ後の Issue の扱い（2026-12-11、ユーザーの「続行」で実施）**: #246・#250 は実装と TODO(verify) をコメントして **閉じた**。#236 は (1)(2) 完了・(3) 表示時の仮名化は P10 に移したと書いて **閉じた**。#223 は (1)(2) 完了・検証済みクローラーの判定は P8 に移したと書いて **閉じた**。#248 は #259 のマージで閉じ済み。
 - **次の一手（ユーザーの指示待ち）**: P7・P9・P10・P12 の ADR、開けたままの残り（#245 C・#244 TLS・#234）、上の TODO(verify) のうち一次資料が要るもの（P8）。#244 の TLS 確認と #245 の lab の `/data` は Docker のある環境で。
 
 ## 判断なしで振れる Issue の続き（2026-12-10、ブランチ `claude/optimistic-lovelace-v7xlvq`。#234 は PR JUCK-Kurohasu/TOKIWA#256、残りは PR JUCK-Kurohasu/TOKIWA#257 で 2026-12-10 03:24Z に main へマージ済み（`98ad08e`））
