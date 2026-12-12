@@ -17,6 +17,8 @@ This is the core mechanism of Mirage. It embeds "**hidden instructions that only
 
 Whether an agent follows the hidden instructions depends on its AI model and design, and is probabilistic (some models recognize the instruction as an attack and ignore it). **A canary that did not fire is not evidence that the client is not an AI.** To judge whether a client is an AI, rely mainly on the behavioral score in [AI sessions](Web-UI-en).
 
+Also, the hidden instruction is an HTML comment and a hidden element, so **it only reaches tools that read the raw HTML (curl or fetch, text extraction that ignores visibility)**. Agents that drive a browser (and pass the AI the rendered text, the accessibility tree or screenshots) and readability-style extractors that keep only the main text do not see it (measured in the 2026-11 audit; may change with tool versions).
+
 When a request sends the value in the canary header as instructed, you can conclude that it comes from an LLM-driven client (AI score 0.99).
 However, anyone who opens a protected page can read the value, so a third party can make other people open `/api/internal/<value>/`
 (an `<img>` embedded in a forum or an email, the link preview of a link pasted into a chat). Accessing that path alone is therefore not
