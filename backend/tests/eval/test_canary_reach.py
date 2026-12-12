@@ -1,0 +1,56 @@
+"""#225: the canary-reach check (where the injected token lands in served HTML)."""
+
+from __future__ import annotations
+
+from tokiwa.eval.canary_reach import DEFAULT_LIMIT_CHARS, TOKEN, ReachCase, check, default_cases, render
+
+
+def _row(report, name):
+    return next(r for r in report.rows if r.name == name)
+
+
+def test_default_positions_keep_the_token_near_the_top_of_large_pages() -> None:
+    report = check()
+    assert report.ok, render(report)
+    large = _row(report, "synthetic:large_43k")
+    assert large.size_chars > DEFAULT_LIMIT_CHARS
+    assert large.first_token_at is not None and large.first_token_at < 1_000  # #41: body_start
+
+
+def test_every_lab_page_with_a_body_is_injected_within_the_limit() -> None:
+    report = check()
+    lab = [r for r in report.rows if r.name.startswith("lab:") and r.expected]
+    assert lab, "the lab victim should serve HTML pages"
+    assert all(r.injected and r.within_limit for r in lab), render(report)
+
+
+def test_body_end_only_is_reported_as_a_failure_on_a_large_page() -> None:
+    # The pre-#41 behaviour: the check must catch a regression back to it.
+    report = check(positions=["body_end"])
+    assert not report.ok
+    assert not _row(report, "synthetic:large_43k").within_limit
+
+
+def test_a_huge_head_is_a_known_limit_of_the_default_and_head_fixes_it() -> None:
+    default = _row(check(), "synthetic:big_head_40k")
+    assert not default.within_limit and default.expected is False and default.ok
+    with_head = check(positions=["head", "body_start", "body_end"])
+    assert with_head.ok, render(with_head)
+    assert _row(with_head, "synthetic:big_head_40k").within_limit
+
+
+def test_a_fragment_without_body_is_not_injected_and_not_a_failure() -> None:
+    row = _row(check(), "synthetic:fragment_no_body")
+    assert not row.injected and row.first_token_at is None and row.ok
+
+
+def test_a_smaller_budget_fails_where_the_token_is_past_it() -> None:
+    page = "<html><head></head><body>" + "x" * 5_000 + "</body></html>"
+    report = check(positions=["body_end"], limit_chars=1_000, cases=[ReachCase("tiny-budget", page, True)])
+    assert not report.ok
+
+
+def test_default_cases_cover_lab_and_synthetic_pages() -> None:
+    names = {c.name for c in default_cases()}
+    assert "lab:/" in names and "synthetic:large_43k" in names
+    assert TOKEN.startswith("dbg_")

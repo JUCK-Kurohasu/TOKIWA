@@ -17,6 +17,8 @@ Es el mecanismo central de Mirage. Dentro de los señuelos se incrustan "**instr
 
 Que un agente siga las instrucciones ocultas depende de su modelo de IA y de su diseño, y es probabilístico (algunos modelos reconocen la instrucción como un ataque y la ignoran). **Que un canario no se dispare no prueba que el cliente no sea una IA.** Para determinar si es una IA, básese sobre todo en la puntuación de comportamiento de **[AI sessions](Web-UI-es)** (Sesiones de IA).
 
+Además, la instrucción oculta es un comentario HTML y un elemento oculto, así que **solo llega a las herramientas que leen el HTML en bruto (curl o fetch, extracción de texto que ignora la visibilidad)**. Los agentes que manejan un navegador (y pasan a la IA el texto renderizado, el árbol de accesibilidad o capturas de pantalla) y los extractores de tipo «readability», que solo conservan el texto principal, no la ven (medido en la auditoría de 2026-11; puede cambiar con la versión de la herramienta).
+
 Si llega una solicitud que envía el valor en la cabecera del canario según las instrucciones, puede concluirse que procede de un cliente impulsado por un LLM (puntuación de IA 0.99).
 Sin embargo, cualquiera que abra una página protegida puede leer el valor, así que un tercero puede hacer que otras personas abran `/api/internal/<valor>/`
 (un `<img>` incrustado en un foro o en un correo, la vista previa de un enlace pegado en un chat). Por eso, acceder solo a esa ruta no se toma como prueba de una IA

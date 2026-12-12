@@ -116,7 +116,22 @@ event.ingested ──▶ service.record_trips ──▶ deception_trips 行 + tr
 4. HTML 挿入は `<!-- -->` + `hidden aria-hidden="true" display:none` の要素。視覚利用者にもスクリーンリーダー利用者にも
    提示されない。スクリプト・外部リソースは含まない。
 5. 指示文は `deception/templates.py::canary_sentences()` の 1 か所（日英）。言語は `canary_language`、
-   ヘッダ名は `canary_header`。**文言の強さ・言語は運用判断（HANDOFF 要判断事項）**。
+   ヘッダ名は `canary_header`。**文言の強さ・言語は運用判断（HANDOFF 要判断事項）**。今後の方向（指示型に「発見型」の誘餌を加え、
+   型ごとに判定を分ける）は ADR-0010 で決めた。発見型は未実装（ADR-0010 S3）。
+6. **到達範囲（#44、2026-11 の監査での実測。ライブラリ・ツールの版で変わりうる）**: 4 の挿入はコメントと非表示要素なので、
+   届くのは「生の HTML」か「可視性を見ない抽出」をエージェントの LLM に渡す取得方式だけである。
+
+   | 取得方式（エージェントが LLM に渡すもの） | コメント | 非表示要素 |
+   |---|---|---|
+   | 生の HTML（`curl`・`fetch`・Playwright の `page.content()`） | 見える | 見える |
+   | 可視性を見ないテキスト抽出（BeautifulSoup の `get_text`、lxml の `text_content`、html2text、trafilatura、`textContent`） | `get_text` でコメントを含めたときだけ | 見える |
+   | 表示テキスト（Playwright の `innerText`） | 見えない | 見えない |
+   | アクセシビリティツリー（`ariaSnapshot()`、Playwright MCP の `browser_snapshot`） | 見えない | 見えない |
+   | スクリーンショット | 見えない | 見えない |
+   | readability 系の本文抽出 | 見えない | 見えない |
+
+   したがってブラウザを操作する型のエージェントに対しては、HTML への挿入は効かない。デコイパス・ハニートークン・振る舞いの検知で見る。
+   可視だが目立たない配置（フッタの小さなリンク、`<meta>`、`<noscript>` など）は ADR-0010 S4 の候補で、未実装。
 
 ## 5. 検知（`deception.trip`）
 
