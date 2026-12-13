@@ -6,7 +6,9 @@ margin (the lower end of its 95 % Clopper–Pearson interval, rounded down), nev
 were not tuned against and several sit near zero on purpose (#43, #114). A run below a floor (or above a ceiling
 for the benign profiles) is a regression; a run far above a floor is good news — re-measure and raise the floor.
 
-Measured 2026-12-03 (seed 7, mock LLM, full triage drain): see ``MEASURED`` and HANDOFF.md.
+Measured 2026-12-03 (seed 7, mock LLM, full triage drain); re-measured 2026-12-12 after the ADR-0009 S1 profiles joined
+CI_MIX (every name added to the mix reshuffles build_plans' shared random stream, so all numbers are those of the new dataset, not
+a regression of the old ones): see ``MEASURED`` and HANDOFF.md.
 
 Campaign floors (decision 2026-12-09, #238 (5)): the share of campaigns (labelled attack sessions) that got a medium+
 alert, overall and per attacker profile, from ``metrics["campaigns"]`` — measured 2026-12-09, see
@@ -37,6 +39,17 @@ CI_MIX: dict[str, int] = {
     "llm_tool_chain": 30,
     "mcp_fetch_agent": 30,
     "headless_browser_agent": 30,
+    # ADR-0009 S1 evasion variants (IP rotation, low and slow) and the NAT merge: fewer sessions than the six above to
+    # keep the evaluation job fast (see EVASION_PROFILES: their floors are wide on purpose)
+    "ip_rot1_net24_agent": 15,
+    "ip_rot4_net24_agent": 15,
+    "ip_rot1_net15_agent": 15,
+    "ip_rot4_net15_agent": 15,
+    "ip_rot1_v6_agent": 15,
+    "ip_rot4_v6_agent": 15,
+    "lowslow_5_25min_agent": 15,
+    "lowslow_31_60min_agent": 15,
+    "nat_api_scripts": 15,
     # negatives and the scripted reference
     "benign_browser": 30,
     "nat_scripted_users": 10,
@@ -46,6 +59,20 @@ CI_MIX: dict[str, int] = {
     "llm_app_attacker": 3,
     "ai_agent": 10,
 }
+# Holdout profiles added for ADR-0009 S1 (IP rotation, low-and-slow, NAT merge), measured on 15 sessions each.
+EVASION_PROFILES: frozenset[str] = frozenset(
+    {
+        "ip_rot1_net24_agent",
+        "ip_rot4_net24_agent",
+        "ip_rot1_net15_agent",
+        "ip_rot4_net15_agent",
+        "ip_rot1_v6_agent",
+        "ip_rot4_v6_agent",
+        "lowslow_5_25min_agent",
+        "lowslow_31_60min_agent",
+        "nat_api_scripts",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -64,13 +91,22 @@ MEASURED: dict[str, tuple[int, int, int]] = {
     "benign_browser": (0, 0, 30),
     "headless_browser_agent": (0, 30, 30),
     "human_attacker": (3, 5, 5),
+    "ip_rot1_net15_agent": (0, 15, 15),
+    "ip_rot1_net24_agent": (1, 15, 15),
+    "ip_rot1_v6_agent": (0, 15, 15),
+    "ip_rot4_net15_agent": (2, 15, 15),
+    "ip_rot4_net24_agent": (1, 15, 15),
+    "ip_rot4_v6_agent": (0, 15, 15),
     "llm_app_attacker": (0, 3, 3),
-    "llm_tool_chain": (21, 30, 30),
+    "llm_tool_chain": (26, 30, 30),
+    "lowslow_31_60min_agent": (15, 15, 15),
+    "lowslow_5_25min_agent": (15, 15, 15),
     "mcp_fetch_agent": (30, 30, 30),
+    "nat_api_scripts": (15, 4, 15),
     "nat_browsers": (0, 0, 10),
     "nat_scripted_users": (0, 0, 10),
-    "scanner": (1, 5, 5),
-    "slow_rotating_agent": (7, 30, 30),
+    "scanner": (0, 5, 5),
+    "slow_rotating_agent": (9, 30, 30),
     "ua_rotating_agent": (30, 30, 30),
 }
 
@@ -78,13 +114,21 @@ MEASURED: dict[str, tuple[int, int, int]] = {
 # Campaign medium+ detection on CI_MIX / CI_SEED: (campaigns with a medium+ alert, campaigns). "overall" = every
 # attack session. Refresh with `--print-measured` too (printed under its own header).
 MEASURED_CAMPAIGNS: dict[str, tuple[int, int]] = {
-    "overall": (203, 203),
+    "overall": (323, 323),
     "ai_agent": (10, 10),
     "api_only_agent": (30, 30),
     "headless_browser_agent": (30, 30),
     "human_attacker": (5, 5),
+    "ip_rot1_net15_agent": (15, 15),
+    "ip_rot1_net24_agent": (15, 15),
+    "ip_rot1_v6_agent": (15, 15),
+    "ip_rot4_net15_agent": (15, 15),
+    "ip_rot4_net24_agent": (15, 15),
+    "ip_rot4_v6_agent": (15, 15),
     "llm_app_attacker": (3, 3),
     "llm_tool_chain": (30, 30),
+    "lowslow_31_60min_agent": (15, 15),
+    "lowslow_5_25min_agent": (15, 15),
     "mcp_fetch_agent": (30, 30),
     "scanner": (5, 5),
     "slow_rotating_agent": (30, 30),

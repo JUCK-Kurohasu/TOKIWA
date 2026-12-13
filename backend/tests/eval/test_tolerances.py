@@ -14,6 +14,7 @@ from tokiwa.eval.sweep import default_params, parse_fixed, parse_value, point_kn
 from tokiwa.eval.tolerances import (
     CAMPAIGN_FLOORS,
     CI_MIX,
+    EVASION_PROFILES,
     MEASURED,
     MEASURED_CAMPAIGNS,
     TOLERANCES,
@@ -48,7 +49,7 @@ def _metrics(
 def test_ci_mix_has_30_sessions_per_ai_holdout_variant() -> None:
     ai_holdout = {p for p in HOLDOUT_PROFILES if PROFILES[p].actor == "ai_agent"}
     assert ai_holdout <= set(CI_MIX)
-    assert all(CI_MIX[p] >= 30 for p in ai_holdout)
+    assert all(CI_MIX[p] >= (15 if p in EVASION_PROFILES else 30) for p in ai_holdout)
     assert parse_mix("ci") == CI_MIX
 
 
@@ -90,17 +91,22 @@ def test_campaign_floors_cover_every_ci_attacker_profile() -> None:
 
 
 def test_the_overall_floor_is_a_tighter_miss_budget_than_the_profiles() -> None:
-    """4 misses spread over 4 profiles pass every per-profile floor; 5 fail the overall one."""
+    """The overall floor allows ``budget`` misses; one miss in each of ``budget`` profiles passes every per-profile
+    floor, one more miss fails the overall one."""
+    x, n = MEASURED_CAMPAIGNS["overall"]
+    floor = CAMPAIGN_FLOORS["overall"]
+    budget = max(k for k in range(n) if (n - k) / n >= floor)
+    profiles = sorted(p for p in MEASURED_CAMPAIGNS if p != "overall")
+    assert len(profiles) > budget
     spread = dict(MEASURED_CAMPAIGNS)
-    for profile in ("api_only_agent", "llm_tool_chain", "mcp_fetch_agent", "ua_rotating_agent"):
-        x, n = spread[profile]
-        spread[profile] = (x - 1, n)
-    x, n = spread["overall"]
-    assert check_campaigns(_metrics({}, {**spread, "overall": (x - 4, n)})) == []
-    x2, n2 = spread["slow_rotating_agent"]
-    five = {**spread, "slow_rotating_agent": (x2 - 1, n2), "overall": (x - 5, n)}
-    assert check_campaigns(_metrics({}, five)) == [
-        f"campaigns overall: medium+ detection rate {(x - 5) / n:.3f} below the floor {CAMPAIGN_FLOORS['overall']:.3f} (n={n})"
+    for profile in profiles[:budget]:
+        px, pn = spread[profile]
+        spread[profile] = (px - 1, pn)
+    assert check_campaigns(_metrics({}, {**spread, "overall": (x - budget, n)})) == []
+    px, pn = spread[profiles[budget]]
+    over = {**spread, profiles[budget]: (px - 1, pn), "overall": (x - budget - 1, n)}
+    assert check_campaigns(_metrics({}, over)) == [
+        f"campaigns overall: medium+ detection rate {(x - budget - 1) / n:.3f} below the floor {floor:.3f} (n={n})"
     ]
 
 
