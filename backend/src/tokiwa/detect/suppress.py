@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
@@ -38,7 +39,7 @@ from tokiwa.audit import record_audit
 from tokiwa.config import Settings
 from tokiwa.db.models.alert_suppression import AlertSuppressionRow
 from tokiwa.db.models.detection import AlertRow
-from tokiwa.detect.web_common import clean_path, path_key
+from tokiwa.detect.web_common import ALL_LOCATIONS, clean_path, path_key
 from tokiwa.schemas.alert_suppressions import (
     AlertSuppression,
     AlertSuppressionIn,
@@ -60,6 +61,10 @@ MIN_ALLOWLIST_PREFIX = {4: 8, 6: 32}
 
 Verdict = Literal["drop", "quiet"] | None
 
+DECEPTION_RULE_PREFIX = "deception."
+CANARY_MARK = "ai_canary"
+MAX_PARAM_CHARS = 200
+
 __all__ = [
     "ALLOWLISTED_TAG",
     "SuppressionError",
@@ -68,6 +73,7 @@ __all__ = [
     "apply",
     "create_from_alert",
     "create_suppression",
+    "is_deception_alert",
     "lift_for_alert",
     "lift_suppression",
     "list_suppressions",
@@ -106,6 +112,42 @@ def match_of(rule_id: str, details: dict[str, Any]) -> dict[str, Any]:
     if rule_id.startswith("sigma:") and isinstance(selections, list) and selections:
         return {"selections": sorted({str(s) for s in selections})[:MAX_MATCH_ITEMS]}
     return {}
+
+
+def is_deception_alert(
+    rule_id: str, tags: Iterable[str] = (), entities: Mapping[str, str] | None = None
+) -> bool:
+    """A decoy / honeytoken / AI-canary trip (same markers as ``correlate.scoring`` and ``triage.fallback``)."""
+    if rule_id.startswith(DECEPTION_RULE_PREFIX):
+        return True
+    if any(CANARY_MARK in str(t) for t in tags):
+        return True
+    return any(str(v) == CANARY_MARK for v in (entities or {}).values())
+
+
+def is_deception_rule_id(rule_id: str) -> bool:
+    return rule_id.startswith(DECEPTION_RULE_PREFIX) or CANARY_MARK in rule_id
+
+
+def _narrow_ok(match: dict[str, Any], details: dict[str, Any]) -> bool:
+    """Location / parameter narrowing of a route-level exception (``match`` keys ``location`` / ``param``).
+
+    The alert's top hit and every hit listed in ``details["matches"]`` (web detectors keep at most 5) must lie inside
+    the exception: a payload hidden in another parameter next to the excepted one must still raise the alert.
+    """
+    loc, param = match.get("location"), match.get("param")
+    if loc is None and param is None:
+        return True
+    hits: list[dict[str, Any]] = [{"location": details.get("location"), "param": details.get("param")}]
+    listed = details.get("matches")
+    if isinstance(listed, list):
+        hits += [m for m in listed if isinstance(m, dict)]
+    for h in hits:
+        if loc is not None and h.get("location") != loc:
+            return False
+        if param is not None and h.get("param") != param:
+            return False
+    return True
 
 
 def route_of(entities: dict[str, str]) -> str | None:
@@ -167,6 +209,10 @@ def row_matches(row: AlertSuppressionRow, d: AlertDraft) -> bool:
         return False
     if row.max_severity and Severity(d.severity).rank > Severity(row.max_severity).rank:
         return False
+    if row.kind == AlertSuppressionKind.ALLOWLIST.value:
+        if not row.source_cidr and is_deception_alert(d.rule_id, d.tags, d.entities):
+            return False  # a source-agnostic exception never silences a decoy / canary trip (ADR-0012)
+        return _narrow_ok(row.match or {}, d.details)
     return not row.match or _subset(match_of(d.rule_id, d.details), row.match)
 
 
@@ -304,15 +350,36 @@ async def create_suppression(
             raise SuppressionError(f"invalid source_cidr: {body.source_cidr!r}")
         cidr = str(net)
     rule_id = (body.rule_id or "").strip() or None
+    location = (body.location or "").strip().lower() or None
+    param = (body.param or "").strip()[:MAX_PARAM_CHARS] or None
+    match: dict[str, Any] = {}
     if body.kind == AlertSuppressionKind.ALLOWLIST:
         if cidr is None:
-            raise SuppressionError("an allowlist needs source_cidr")
-        allowed = ipaddress.ip_network(cidr)
-        if allowed.prefixlen < MIN_ALLOWLIST_PREFIX[allowed.version]:
-            raise SuppressionError(
-                f"source_cidr {cidr} is too wide (IPv{allowed.version} prefix must be at least "
-                f"/{MIN_ALLOWLIST_PREFIX[allowed.version]})"
-            )
+            # ADR-0012 S3: a route-level exception (no source): the rule and the route are both mandatory, so it can
+            # never silence a whole detector, and it is refused for decoy / canary trips (an attacker would use it).
+            if rule_id is None or not (body.path or "").strip():
+                raise SuppressionError(
+                    "an allowlist needs source_cidr, or rule_id and path together (a route-level exception)"
+                )
+            if is_deception_rule_id(rule_id):
+                raise SuppressionError(
+                    "a route-level exception (no source_cidr) cannot cover deception / canary rules"
+                )
+            if not (body.path or "").strip().startswith("/"):
+                raise SuppressionError("path must start with /")
+        else:
+            allowed = ipaddress.ip_network(cidr)
+            if allowed.prefixlen < MIN_ALLOWLIST_PREFIX[allowed.version]:
+                raise SuppressionError(
+                    f"source_cidr {cidr} is too wide (IPv{allowed.version} prefix must be at least "
+                    f"/{MIN_ALLOWLIST_PREFIX[allowed.version]})"
+                )
+        if location is not None:
+            if location not in ALL_LOCATIONS:
+                raise SuppressionError(f"location must be one of {', '.join(sorted(ALL_LOCATIONS))}")
+            match["location"] = location
+        if param is not None:
+            match["param"] = param
         if body.hours is None:
             raise SuppressionError("an allowlist needs hours (it always expires)")
         if body.hours > settings.detection.allowlist_max_hours:
@@ -323,6 +390,8 @@ async def create_suppression(
     else:
         if rule_id is None:
             raise SuppressionError("a false_positive suppression needs rule_id")
+        if location is not None or param is not None:
+            raise SuppressionError("location / param narrow an allowlist only")
         hours = body.hours if body.hours is not None else (settings.detection.fp_suppress_hours or None)
     route = path_key(clean_path(body.path.lower())) if body.path else None
     row = AlertSuppressionRow(
@@ -334,7 +403,7 @@ async def create_suppression(
         rule_id=rule_id,
         path_key=route,
         source_cidr=cidr,
-        match={},
+        match=match,
         max_severity=None,
         reason=body.reason.strip()[:MAX_REASON_CHARS],
         created_by=actor[:64],
@@ -353,6 +422,7 @@ async def create_suppression(
             "rule_id": rule_id,
             "path_key": route,
             "source_cidr": cidr,
+            "match": match,
             "expires_at": row.expires_at.isoformat() if row.expires_at else None,
         },
         session=session,

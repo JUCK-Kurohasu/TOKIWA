@@ -29,7 +29,8 @@ class AlertSuppressionMode(StrEnum):
 
 
 class AlertSuppressionIn(BaseModel):
-    """``POST /alert-suppressions``. Allowlists need ``source_cidr`` and ``hours``."""
+    """``POST /alert-suppressions``. Allowlists need ``hours`` and ``source_cidr`` - or, as a route-level exception
+    without a source, ``rule_id`` and ``path`` together (never for deception / canary rules)."""
 
     kind: AlertSuppressionKind = AlertSuppressionKind.ALLOWLIST
     mode: AlertSuppressionMode = AlertSuppressionMode.DOWNGRADE
@@ -40,6 +41,10 @@ class AlertSuppressionIn(BaseModel):
     )
     hours: float | None = Field(default=None, gt=0, le=MAX_ALERT_SUPPRESS_HOURS)
     reason: str = Field(default="", max_length=2000)
+    # Narrowing of an allowlist (ADR-0012 S3): where the payload sits (query / body / header / path / cookie ...) and the
+    # parameter or header name. Both optional; the alert must report them (web.* alerts do).
+    location: str | None = Field(default=None, max_length=32)
+    param: str | None = Field(default=None, max_length=200)
 
 
 class AlertSuppression(ORMModel):

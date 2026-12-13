@@ -35,31 +35,18 @@ from sqlalchemy import or_, select
 
 from tokiwa.db.models.detection import AlertRow
 from tokiwa.db.session import session_scope
-from tokiwa.detect.suppress import route_of
+from tokiwa.detect.suppress import is_deception_alert, route_of
 from tokiwa.schemas.alerts import AlertStatus
 from tokiwa.schemas.common import ActorType, Severity
 from tokiwa.util import utcnow
 
 log = logging.getLogger(__name__)
 
-DECEPTION_RULE_PREFIX = "deception."
-CANARY_MARK = "ai_canary"
 # ``details.provenance`` values of trips a third party can cause (tokiwa.deception.provenance): not corroboration.
 WEAK_PROVENANCE = frozenset({"passive", "induced"})
 SCANNER_OR_AI = frozenset({ActorType.AUTOMATED_SCANNER.value, ActorType.AI_AGENT.value})
 _MAX_ALERTS_READ = 2000
 MIN_ROUTES = 2
-
-
-def is_deception_alert(
-    rule_id: str, tags: Iterable[str] = (), entities: Mapping[str, str] | None = None
-) -> bool:
-    """A decoy / honeytoken / AI-canary trip (same markers as ``correlate.scoring`` and ``triage.fallback``)."""
-    if rule_id.startswith(DECEPTION_RULE_PREFIX):
-        return True
-    if any(CANARY_MARK in str(t) for t in tags):
-        return True
-    return any(str(v) == CANARY_MARK for v in (entities or {}).values())
 
 
 @dataclass(frozen=True)
