@@ -54,6 +54,12 @@ from tokiwa.schemas.events import Event
 from tokiwa.schemas.response import ActionProposal, ActionProposer
 from tokiwa.schemas.triage import ActionType, TriageRecord, TriageResult
 from tokiwa.triage.attribution import is_rule_based, llm_actor_tiebreak, previous_llm_verdict
+from tokiwa.triage.corroboration import (
+    append_note,
+    corroborate,
+    in_no_proposal_range,
+    no_corroboration_note,
+)
 from tokiwa.triage.evidence import (
     TriageContext,
     TriageSubject,
@@ -606,22 +612,54 @@ class TriageService:
                     act.action_type,
                 )
                 continue
+            # ADR-0012 / #210 (3): ranges that are detected and recorded but never get a proposal.
+            if cfg.triage.no_proposal_cidrs and in_no_proposal_range(target, cfg.triage.no_proposal_cidrs):
+                log.info(
+                    "triage: %s proposal for %s withheld (triage.no_proposal_cidrs)", act.action_type, target
+                )
+                continue
             reason = act.reason
+            action_type = act.action_type
+            group = campaigns.get(target)
+            # ADR-0012 S2 (#154): a block needs corroboration; without it the proposal is a rate limit. The same
+            # rule for the LLM's recommendation and the rule verdict (this is their common entry).
+            if action_type == ActionType.BLOCK_IP and cfg.triage.block_requires_corroboration:
+                evidence = await corroborate(
+                    ips=sorted(group[1]) if group else [target],
+                    incident_id=incident_id,
+                    window_hours=cfg.triage.corroboration_window_hours,
+                    subject_tags=subject.tags if subject else (),
+                    subject_entities=subject.entities if subject else None,
+                    actor_types=[subject.actor_type if subject else None, record.result.actor_type],
+                )
+                if not evidence.ok:
+                    action_type = ActionType.RATE_LIMIT
+                    reason = append_note(
+                        reason,
+                        no_corroboration_note(cfg.llm.output_language, len(evidence.routes)),
+                        _MAX_REASON_CHARS,
+                    )
+                    log.info("triage: block_ip for %s downgraded to rate_limit (no corroboration)", target)
+                else:
+                    log.debug("triage: block_ip for %s corroborated (%s)", target, evidence.basis)
             # ADR-0008 C (#24): an actor rotating addresses inside its prefix gets one proposal for the prefix,
             # derived here from the evidence (never from model text) and never auto-approved by respond.
-            group = campaigns.get(target)
             if (
-                act.action_type in _GATE_NETWORK_ACTIONS
+                action_type in _GATE_NETWORK_ACTIONS
                 and group
                 and len(group[1]) >= cfg.triage.campaign_min_ips
             ):
                 target = group[0]
                 reason = f"{reason} [campaign: {len(group[1])} addresses in {target}]"
-            if (act.action_type, target) in seen:
+                if cfg.triage.no_proposal_cidrs and in_no_proposal_range(
+                    target, cfg.triage.no_proposal_cidrs
+                ):
+                    continue
+            if (action_type, target) in seen:
                 continue
-            seen.add((act.action_type, target))
+            seen.add((action_type, target))
             proposal = ActionProposal(
-                action_type=act.action_type,
+                action_type=action_type,
                 target=target,
                 reason=reason[:_MAX_REASON_CHARS],
                 ttl_minutes=act.ttl_minutes,
