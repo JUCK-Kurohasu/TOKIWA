@@ -25,7 +25,9 @@ Bounds (memory is O(max_sessions * max_obs) small records):
   the back) and are evicted only when a bounded scan finds nothing cheaper. See :meth:`SessionTracker._pick_victim`;
 - at most ``max_obs`` request observations per session (sliding window — features describe recent behaviour,
   counters such as ``request_count`` are whole-session);
-- at most ``max_endpoints`` endpoints remembered for mutation analysis, 10k path hashes for ``unique_paths``.
+- at most ``max_endpoints`` endpoints remembered for mutation analysis, 10k path hashes for ``unique_paths``;
+- at most ``max_carry`` carry-over summaries of ended sessions (ADR-0009 S2, #219), each a handful of counters and
+  dropped ``carry_ttl_s`` of event time after the session ended (see :class:`CarrySummary`).
 
 Scores are recomputed once per touched session per batch (not per event). Large sessions receiving a trickle of
 events are rescored at most every ``RESCORE_MIN_INTERVAL_S`` and always before persistence.
@@ -65,6 +67,40 @@ MAX_SENSOR_CLOCKS = 256
 # score below which a one-request session is evicted without looking further.
 EVICT_SCAN = 128
 EVICT_CHEAP_MAX_SCORE = 0.35
+# Carry-over (ADR-0009 S2, #219): AI-related evidence counters of an ended session (idle end or eviction) that the next
+# session with the same key starts from. Features that feed the score (names as in ``compute_features``); each counter
+# is capped so a long-lived key cannot grow the summary or dominate a signal forever.
+CARRY_FEATURES = (
+    "spec_fetches",
+    "ai_ecosystem_probes",
+    "adaptive_mutations",
+    "attack_requests",
+    "nl_attack_payloads",
+)
+CARRY_COUNTER_CAP = 64
+# The inherited counters count only once the new session has this many requests of its own. A client that comes back
+# with one harmless request (a different user behind the same address and client fingerprint, #49) must not inherit
+# an AI verdict from the counters alone: measured on the unit test, 1 request + counters gave ai_score 0.89, 0.06 without.
+CARRY_MIN_OWN_REQUESTS = 3
+DEFAULT_CARRY_TTL_S = 4 * 3600.0
+
+
+@dataclass(slots=True)
+class CarrySummary:
+    """What a new session inherits from the ended session with the same key (``ip|fingerprint``).
+
+    Only evidence counters (``CARRY_FEATURES``, canary / decoy contact) and the peak score as information: the new
+    session's score is recomputed from its own requests plus these counters, never copied (a different user behind
+    the same address and client fingerprint must not inherit a verdict, #49). Timing features are not carried.
+    """
+
+    last_seen: float  # event time the ended session was last active
+    counts: dict[str, int]
+    canary_hits: int = 0
+    decoy_hits: int = 0
+    peak_score: float = 0.0
+    requests: int = 0
+    sessions: int = 1  # how many ended sessions the summary folds together
 
 
 @dataclass(slots=True)
@@ -95,6 +131,8 @@ class LiveSession:
     new_since_rescore: int = 0
     last_rescore_mono: float = 0.0
     sensor: str = ""  # sensor that observed the latest activity (its clock decides idle expiry)
+    carry: CarrySummary | None = None  # inherited from the previous session of the key (ADR-0009 S2)
+    window_counts: dict[str, int] = field(default_factory=dict)  # CARRY_FEATURES of this session's own window
 
     @property
     def unique_paths(self) -> int:
@@ -136,6 +174,22 @@ class SessionSnapshot:
         )
 
 
+def _apply_carry(feats: dict[str, Any], carry: CarrySummary) -> None:
+    """Add the inherited evidence counters to this session's own features (before scoring)."""
+    added = {}
+    for k in CARRY_FEATURES:
+        extra = carry.counts.get(k, 0)
+        if extra:
+            feats[k] = int(feats.get(k) or 0) + extra
+            added[k] = extra
+    feats["carried"] = {
+        **added,
+        "sessions": carry.sessions,
+        "requests": carry.requests,
+        "peak_score": carry.peak_score,
+    }
+
+
 class SessionTracker:
     def __init__(
         self,
@@ -146,6 +200,8 @@ class SessionTracker:
         max_obs: int = 256,
         max_endpoints: int = 128,
         max_future_skew_s: float = DEFAULT_MAX_FUTURE_SKEW_S,
+        carry_ttl_s: float = DEFAULT_CARRY_TTL_S,
+        max_carry: int | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.idle_timeout_s = float(idle_timeout_s)
@@ -154,11 +210,15 @@ class SessionTracker:
         self.max_obs = max_obs
         self.max_endpoints = max_endpoints
         self.max_future_skew_s = max(0.0, float(max_future_skew_s))
+        self.carry_ttl_s = max(0.0, float(carry_ttl_s))  # 0 = no carry-over
+        self.max_carry = max(0, max_sessions if max_carry is None else int(max_carry))
         self._clock = clock  # wall clock in epoch seconds (injectable for tests)
         self._by_key: OrderedDict[str, LiveSession] = OrderedDict()
         self._by_id: dict[str, LiveSession] = {}
         self._by_ip: dict[str, set[str]] = {}
         self._pending: dict[str, SessionSnapshot] = {}
+        # Summaries of ended sessions by session key, oldest first; consumed when the key opens a new session.
+        self._carry: OrderedDict[str, CarrySummary] = OrderedDict()
         # Reference "now" for idle expiry: max event time, capped at wall clock + skew; global and per sensor.
         self.max_event_ts = 0.0
         self._sensor_ts: OrderedDict[str, float] = OrderedDict()
@@ -171,6 +231,8 @@ class SessionTracker:
             "expired": 0,
             "rescored": 0,
             "future_capped": 0,
+            "carry_saved": 0,
+            "carry_applied": 0,
         }
 
     # ------------------------------------------------------------------ lookup
@@ -200,6 +262,7 @@ class SessionTracker:
             max_obs=self.max_obs,
         )
         s.obs = deque(maxlen=self.max_obs)
+        self._take_carry(s)
         self._by_key[key] = s
         self._by_id[s.id] = s
         self._by_ip.setdefault(ip, set()).add(key)
@@ -267,6 +330,7 @@ class SessionTracker:
             if s.stale or s.new_since_rescore:
                 self._rescore(s, force=True)
             self._pending[s.id] = SessionSnapshot.of(s)
+        self._save_carry(s)
         self._by_key.pop(s.key, None)
         self._by_id.pop(s.id, None)
         keys = self._by_ip.get(s.source_ip)
@@ -274,6 +338,59 @@ class SessionTracker:
             keys.discard(s.key)
             if not keys:
                 self._by_ip.pop(s.source_ip, None)
+
+    # ------------------------------------------------------------------ carry-over (ADR-0009 S2, #219)
+    def _save_carry(self, s: LiveSession) -> None:
+        """Keep a bounded summary of an ended session's AI-related evidence for its key's next session."""
+        if self.carry_ttl_s <= 0 or self.max_carry <= 0:
+            return
+        prev = s.carry
+        counts = {
+            k: min(CARRY_COUNTER_CAP, s.window_counts.get(k, 0) + (prev.counts.get(k, 0) if prev else 0))
+            for k in CARRY_FEATURES
+        }
+        canary, decoy = (
+            s.extras.canary_hits,
+            s.extras.decoy_hits,
+        )  # already include what the session inherited
+        if not (any(counts.values()) or canary or decoy):
+            self._carry.pop(s.key, None)
+            return
+        self._carry.pop(s.key, None)
+        self._carry[s.key] = CarrySummary(
+            last_seen=s.last_seen.timestamp(),
+            counts=counts,
+            canary_hits=canary,
+            decoy_hits=decoy,
+            peak_score=round(max(s.ai_score, prev.peak_score if prev else 0.0), 4),
+            requests=min(10_000_000, s.request_count + (prev.requests if prev else 0)),
+            sessions=min(1000, 1 + (prev.sessions if prev else 0)),
+        )
+        self.stats["carry_saved"] += 1
+        while len(self._carry) > self.max_carry:
+            self._carry.popitem(last=False)
+
+    def _take_carry(self, s: LiveSession) -> None:
+        """Seed a new session from the summary of the previous session with its key (consumed: one successor)."""
+        summary = self._carry.pop(s.key, None)
+        if summary is None or self.carry_ttl_s <= 0:
+            return
+        if s.first_seen.timestamp() - summary.last_seen > self.carry_ttl_s:
+            return
+        s.carry = summary
+        s.extras.canary_hits = summary.canary_hits
+        s.extras.decoy_hits = summary.decoy_hits
+        self.stats["carry_applied"] += 1
+
+    def _expire_carry(self) -> None:
+        if not self._carry:
+            return
+        cutoff = self.max_event_ts - self.carry_ttl_s
+        while self._carry:
+            key, summary = next(iter(self._carry.items()))
+            if summary.last_seen >= cutoff:
+                break
+            del self._carry[key]
 
     def _advance_clock(self, ts: float, ceiling: float, sensor: str) -> None:
         """Move the reference clocks forward, never past ``ceiling`` (wall clock + allowed future skew)."""
@@ -305,6 +422,7 @@ class SessionTracker:
         for s in expired:
             self._finalize(s)
         self.stats["expired"] += len(expired)
+        self._expire_carry()
         return len(expired)
 
     # ------------------------------------------------------------------ observation
@@ -481,6 +599,9 @@ class SessionTracker:
         s.extras.request_count_total = s.request_count
         s.extras.unique_paths_total = s.unique_paths
         feats = compute_features(list(s.obs), fp=s.fp, extras=s.extras)
+        s.window_counts = {k: int(feats.get(k) or 0) for k in CARRY_FEATURES}
+        if s.carry is not None and len(s.obs) >= CARRY_MIN_OWN_REQUESTS:
+            _apply_carry(feats, s.carry)
         res = score_features(feats, threshold=self.threshold)
         prev_cls = s.classification
         s.ai_score_current = res.ai_score
