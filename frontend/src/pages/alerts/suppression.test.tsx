@@ -87,7 +87,8 @@ describe("false-positive suppression options (#166)", () => {
 
 describe("allowlist form (#173)", () => {
   it("requires a CIDR and a duration", () => {
-    expect(allowlistBody(EMPTY_ALLOWLIST).error).toBe("cidr");
+    expect(allowlistBody(EMPTY_ALLOWLIST).error).toBe("scope"); // no CIDR and no rule + path
+    expect(allowlistBody({ ...EMPTY_ALLOWLIST, cidr: "host.example" }).error).toBe("cidr");
     expect(allowlistBody({ ...EMPTY_ALLOWLIST, cidr: "10.20.0.70/32", hours: "" }).error).toBe("hours");
     expect(allowlistBody({ ...EMPTY_ALLOWLIST, cidr: "10.20.0.70/32", hours: "0" }).error).toBe("hours");
     const { body, error } = allowlistBody({
@@ -107,6 +108,30 @@ describe("allowlist form (#173)", () => {
       rule_id: "web.request_flood",
       reason: "pentest",
     });
+  });
+
+  it("builds a route-level exception without a CIDR (ADR-0012 S3)", () => {
+    const route = { ...EMPTY_ALLOWLIST, ruleId: " web.xss ", path: " /admin/api/pages ", hours: "24" };
+    expect(allowlistBody(route).error).toBeNull();
+    expect(allowlistBody({ ...route, location: "body", param: " html ", reason: "CMS" }).body).toEqual({
+      kind: "allowlist",
+      mode: "downgrade",
+      hours: 24,
+      rule_id: "web.xss",
+      path: "/admin/api/pages",
+      location: "body",
+      param: "html",
+      reason: "CMS",
+    });
+    // never an all-rules or all-paths exception, never for deception / canary rules, always an expiry
+    expect(allowlistBody({ ...route, ruleId: "" }).error).toBe("scope");
+    expect(allowlistBody({ ...route, path: " " }).error).toBe("scope");
+    expect(allowlistBody({ ...route, ruleId: "deception.trip" }).error).toBe("deception");
+    expect(allowlistBody({ ...route, ruleId: "ai_canary_followed" }).error).toBe("deception");
+    expect(allowlistBody({ ...route, path: "admin" }).error).toBe("path");
+    expect(allowlistBody({ ...route, hours: "" }).error).toBe("hours");
+    // with a source CIDR a deception rule stays allowed (the scanner allowlist of #173)
+    expect(allowlistBody({ ...route, cidr: "10.20.0.70/32", ruleId: "deception.trip" }).error).toBeNull();
   });
 
   it("checks the CIDR shape (the server checks the size limits)", () => {
