@@ -132,6 +132,8 @@ jobs:
           fi
       - name: Per-profile tolerances
         run: uv run tokiwa eval check-tolerances "$RUNNER_TEMP/ci-run"
+      - name: Benign regression set (zero block_ip proposals, proposal cap; ADR-0012 S1)
+        run: uv run tokiwa eval benign-check
 
   frontend:
     name: frontend (typecheck + lint + build)
