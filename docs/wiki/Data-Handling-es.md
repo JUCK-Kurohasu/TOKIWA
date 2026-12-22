@@ -7,7 +7,7 @@ Se basa en el código y los valores por defecto de la v0.1.0. Lo que no se pudo 
 
 > ⚠️ **Puntos clave (con los valores por defecto)**
 > - Gate guarda hasta los primeros 4.096 bytes del cuerpo de las solicitudes. Los secretos, las direcciones de correo y los números de tarjeta se enmascaran, pero
->   **los nombres, números de teléfono, direcciones postales, fechas de nacimiento, ID de inicio de sesión y similares no**.
+>   **los nombres, direcciones postales, fechas de nacimiento, ID de inicio de sesión y similares no** (los teléfonos japoneses y el My Number sí, si su formato coincide).
 > - Una vez configurada una clave de API del LLM, las alertas e incidentes de gravedad `medium` o superior **se envían automáticamente al
 >   proveedor externo del LLM**, junto con extractos de sus eventos de evidencia.
 > - **El borrado automático está activado por defecto** (eventos 30 días, cuerpos del LLM 7 días, etc.; el registro de auditoría no se borra. Atención al primer borrado justo después de una actualización).
@@ -45,12 +45,15 @@ Los valores enmascarados se sustituyen por `[REDACTED:<tipo>]`.
 
 | Se enmascara | No se enmascara (ejemplos) |
 |---|---|
-| Claves privadas, JWT, formatos de claves de API / tokens de servicios principales (Anthropic, OpenAI, AWS, GitHub, Slack, Google y los `tkw_...` del propio TOKIWA), credenciales `Bearer` / `Basic` | Nombres, números de teléfono, direcciones postales, fechas de nacimiento |
-| Valores de 3 o más caracteres que siguen a `password=`, `token=`, `secret=`, `api_key=`, `auth=`, `session=` y similares (también se cubren los nombres con una palabra delimitada delante, como `access_token=`, `client_secret=` y `db_password=`; no se cubren los nombres que empiezan en mitad de una palabra sin delimitador, como `xtoken=`, ni `Your password: must ...` dentro de un texto corrido) | ID de inicio de sesión (valores de `username=` y similares), contraseñas de 2 caracteres o menos |
-| Credenciales incrustadas en URL (`https://user:pass@...`) | Direcciones de correo codificadas en URL (que contienen `%40`) |
-| Números de tarjeta que superan la comprobación de Luhn | Direcciones IPv6 (`mask_ips` solo cubre IPv4) |
-| Direcciones de correo electrónico (`mask_emails`, activado por defecto) | Los campos de IP de origen / destino de los eventos (no se cubren ni con `mask_ips` activado) |
+| Claves privadas, JWT, formatos de claves de API / tokens de servicios principales (Anthropic, OpenAI, AWS, GitHub, Slack, Google y los `tkw_...` del propio TOKIWA), credenciales `Bearer` / `Basic` | Nombres, direcciones postales, fechas de nacimiento, teléfonos de fuera de Japón, números gratuitos / navi-dial (0120, etc.) |
+| Valores de 3 o más caracteres que siguen a `password=`, `token=`, `secret=`, `api_key=`, `auth=`, `session=` y similares (igualmente `passphrase`, `otp`, `cvv`, `cvc`, `pin` (solo como nombre completo), `credential(s)`, `sessid`, `PHPSESSID`, `JSESSIONID`, `connect.sid`, `ASP.NET_SessionId`. Un valor entre comillas se enmascara entero, espacios incluidos, y uno cortado por truncamiento sin la comilla de cierre se enmascara hasta el final. `code` y `sig` son nombres genéricos y no se cubren; `X-Amz-Credential=` lleva un ID de clave y no se cubre. también se cubren los nombres con una palabra delimitada delante, como `access_token=`, `client_secret=` y `db_password=`; no se cubren los nombres que empiezan en mitad de una palabra sin delimitador, como `xtoken=`, ni `Your password: must ...` dentro de un texto corrido) | ID de inicio de sesión (valores de `username=` y similares), contraseñas de 2 caracteres o menos |
+| Credenciales incrustadas en URL (`https://user:pass@...`) | Tokens situados dentro de una ruta (`/reset/<token>`), claves de API de formato desconocido (Stripe, etc.) |
+| Números de tarjeta que superan la comprobación de Luhn (también separados por puntos, como `4111.1111.1111.1111`) | Direcciones IPv6 (`mask_ips` solo cubre IPv4) |
+| Direcciones de correo electrónico (`mask_emails`, activado por defecto; también escritas con `%40`, una `＠` de ancho completo, letras de ancho completo o un dominio IDN) | Los campos de IP de origen / destino de los eventos (no se cubren ni con `mask_ips` activado) |
 | Direcciones IPv4 dentro de cadenas (`mask_ips`, desactivado por defecto) | |
+| Teléfonos japoneses (fijos, móviles 070/080/090, telefonía IP 050, con o sin guiones, formas `+81`; `mask_phones`, activado por defecto). No se cubren los números dentro de una ruta (`/users/0312345678`) ni los ID que empiezan por 0 | |
+| My Number (12 dígitos cuyo dígito de control coincide; `mask_my_number`, activado por defecto; aproximadamente 1 de cada 11 ID de 12 dígitos distintos también se enmascara) | |
+| Una clave privada cuya línea `END` quedó cortada (se enmascara desde `BEGIN` hasta el final de la cadena) | |
 
 ### Dónde se copian los datos dentro del servidor
 

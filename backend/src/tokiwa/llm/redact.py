@@ -36,11 +36,34 @@ _GLUED_PREFIXES = (
     "jwt",
     "db",
 )
-_SECRET_PARAM = re.compile(
-    r"(?i)((?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z]))|"
+# Keyword part of a parameter name (#36 adds passphrase, OTP, CVV/CVC, credential(s), sessid and the framework session
+# cookie names; ``code`` and ``sig`` / ``signature`` are deliberately NOT here: generic names, ADR-0011, docs/deception.md
+# section 3). ``phpsessid`` / ``jsessionid`` are listed whole because ``sessid`` / ``sessionid`` after ``php`` / ``j`` is
+# not at a name boundary. ``X-Amz-Credential=<access key id>/<date>/...`` (SigV4 presigned URL) is the one ``credential``
+# that is not masked: it carries the key *id* (an identifier, not the secret), and a decoy AWS key used that way is a
+# documented trip position (docs/deception.md section 3).
+_KEYWORDS = (
+    r"(?:password|passwd|pwd|passphrase|pass|secret|token|api[_-]?key|access[_-]?key|o?auth|session(?:id)?|sessid"
+    r"|[th]?otp|cv[vc]2?|(?<!amz-)(?<!amz_)credentials?|phpsessid|jsessionid|connect\.sid|asp\.net_sessionid)"
+)
+# ``pin`` is a four-letter word that ends ``spin`` / ``opin`` ... and appears in compounds (``map_pin``): it only counts
+# as a whole name, so it does NOT go through the shared left-edge rule above (no glued prefix, no camelCase, no
+# ``_`` ``-`` ``.`` ``/`` ``[`` in front).
+_PIN = r"(?<![A-Za-z0-9_.\-/\[])pin"
+_NAME_START = (
+    r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z]))|"
     + "|".join(f"(?<={p})" for p in _GLUED_PREFIXES)
-    + r")(?:password|passwd|pwd|pass|secret|token|api[_-]?key|access[_-]?key|o?auth|session(?:id)?)"
-    r"[\"']?\s*[=:]\s*[\"']?)([^&\s\"',;}{]{3,})"
+    + r")"
+)
+# After "name<sep>": a double-quoted value (escapes allowed), a single-quoted value, or a plain run (#36). Quoted values
+# are masked across spaces. Linear on any input: the character classes of the alternatives are disjoint and the
+# repetition is possessive, so there is nothing to backtrack into; a value cut by truncation (no closing quote, a line
+# end or the end of the string) is masked to there instead of falling back to "first word only".
+_SECRET_PARAM = re.compile(
+    r"(?i)(?P<pre>(?:" + _NAME_START + _KEYWORDS + "|" + _PIN + r")[\"']?\s*[=:]\s*)"
+    r"(?:\"(?P<dq>(?:[^\"\\\r\n]|\\[^\r\n]|\\)*+)(?:\"|(?=[\r\n])|\Z)"
+    r"|'(?P<sq>[^'\r\n]*+)(?:'|(?=[\r\n])|\Z)"
+    r"|(?P<raw>[^&\s\"',;}{]{3,}))"
 )
 
 # Prose guard (#184): "Your password: must be at least 8 characters" is a sentence, not a credential. A match is let
@@ -93,9 +116,14 @@ _PROSE_VALUES = frozenset(
 _PROSE_KEY_TAIL = re.compile(r"[A-Za-z]:[ \t]+$")  # name, colon, spaces; no quote on either side
 
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    # A key cut by truncation (the Gate keeps 4096 bytes of a body, triage 512 characters) has no END line: from BEGIN to
+    # the end of the string is masked then (#36). Linear: one match per BEGIN, which consumes up to the END line or to
+    # the end of the text, so a later BEGIN can only start after it.
     (
         "private_key",
-        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
+        re.compile(
+            r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----(?:.*?-----END [A-Z ]{0,40}PRIVATE KEY-----|.*\Z)", re.S
+        ),
     ),
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
     ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{16,}\b")),
@@ -111,12 +139,111 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("bearer", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{12,}")),
     ("basic_auth", re.compile(r"(?i)\bbasic\s+[A-Za-z0-9+/=]{12,}")),
     ("secret_param", _SECRET_PARAM),
-    ("url_credentials", re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^/\s:@]+):([^/\s@]+)@")),
+    # scheme length bounded (#36): "a.a.a.a. ..." made every start position scan to the end of the text (quadratic)
+    ("url_credentials", re.compile(r"(?i)\b([a-z][a-z0-9+.-]{0,31}://)([^/\s:@]+):([^/\s@]+)@")),
 ]
 
-_EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+# E-mail (#36). The same text is matched, not a decoded copy, so the replaced span is always the span in the original:
+# the "@" may be written ``%40`` / ``%2540`` (an address in a URL or a form body), full-width ``＠`` or the small ``﹫``
+# (NFKC folds both to "@"), and the local part / domain may use full-width letters and the NFKC-equivalent dots
+# ``．`` ``。`` ``｡`` ``﹒``; the domain may be an IDN (any Unicode letter or digit). Every part is bounded, so no input is
+# quadratic: the local part is at most 64 characters (RFC 5321), a label 63, 16 labels.
+_AT = r"(?:@|%(?:25)?40|＠|﹫)"
+_LOCAL = r"[A-Za-z0-9._%+\-０-９Ａ-Ｚａ-ｚ．。｡﹒＋－＿％]{1,64}"
+_DOT = r"[.．。｡﹒]"
+_LABEL = r"[^\W_](?:[\w\-]{0,61}[^\W_])?"
+_TLD = r"(?:xn--[A-Za-z0-9\-]{2,59}|[^\W\d_]{2,24})"
+_EMAIL = re.compile(_LOCAL + _AT + r"(?:" + _LABEL + _DOT + r"){1,16}" + _TLD)
+_EMAIL_HINT = re.compile(r"@|＠|﹫|%(?:25)?40")  # cheap pre-check: most text holds no address at all
 _CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
+# Dots as separators (``4111.1111.1111.1111``): only in groups of four (an IPv4 address has at most 3 digits per part).
+_CARD_DOT = re.compile(r"\b\d{4}\.\d{4}\.\d{4}\.\d{1,7}\b")
 _IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+# Japanese phone numbers (#36). TODO(verify): the formats below are written from memory of the number plan (総務省
+# 電気通信番号計画), not checked against the primary source: fixed lines are 10 digits starting 0 + area code
+# (``03-1234-5678``, ``06-``, ``011-``, ``0123-45-6789``), mobile 070 / 080 / 090 and "IP phone" 050 are 11 digits; the
+# international form is ``+81`` followed by the number without its leading 0 (``+81 90-1234-5678``, ``+81-3-1234-5678``,
+# ``+81 (0)90 ...``). Toll-free / navi-dial numbers (0120, 0800, 0570) are business lines and are not masked.
+# The neighbours matter for the honeytokens and for IDs: a number must not touch a word character ("dbg_0312345678abc"),
+# nor ``-`` / ``+`` / ``.`` / ``/`` in front (``/users/0312345678`` is an object id, not a phone), and without any
+# separator it must start with ``0`` + a non-zero digit (a ``00`` run is a zero-padded id).
+_SEP = r"[-‐‑−－ ]"
+_PHONE_L = r"(?<![\w+\-./])"
+_PHONE_R = r"(?!\w)(?!-\d)"
+_PHONE_DOMESTIC = (
+    _PHONE_L
+    + r"(?:0[1-9]\d{0,3}"
+    + _SEP
+    + r"\d{1,4}"
+    + _SEP
+    + r"\d{4}"  # hyphenated / spaced groups
+    + r"|\(0[1-9]\d{0,3}\)"
+    + _SEP
+    + r"?\d{1,4}"
+    + _SEP
+    + r"?\d{4}"  # (03) 1234-5678
+    + r"|0[1-9]\d{8,9})"  # 0312345678 / 09012345678
+    + _PHONE_R
+)
+_PHONE_INTL = (
+    r"(?<![\w+])\+\s?81"
+    + _SEP
+    + r"?(?:\(0\)"
+    + _SEP
+    + r"?)?[1-9]\d{0,3}(?:"
+    + _SEP
+    + r"?\d{1,4}){1,3}"
+    + _PHONE_R
+)
+_PHONE = re.compile(_PHONE_DOMESTIC + "|" + _PHONE_INTL)
+_MOBILE_PREFIXES = frozenset({"050", "070", "080", "090"})
+
+# 個人番号 (My Number): 12 digits, the last one a check digit; written plain, with spaces or with hyphens. About 1 in 11
+# arbitrary 12-digit strings passes the check, so a 12-digit id (an AWS account id, an order number) is sometimes masked.
+_MY_NUMBER = re.compile(r"(?<![\w\-./+])(?<!\d[ -])\d{4}([ -]?)\d{4}\1\d{4}(?!\w)(?![ -]?\d)")
+
+
+def my_number_ok(digits: str) -> bool:
+    """Check digit of a 12-digit 個人番号.
+
+    TODO(verify): the formula is written from memory of the 施行規則 (not checked against the primary source). Digits
+    are numbered P1..P11 from the right *excluding* the check digit (P1 is the digit next to it). Qn = n + 1 for
+    n = 1..6 and n - 5 for n = 7..11. With S = sum(Pn * Qn) the check digit is 0 when S mod 11 <= 1, else 11 - S mod 11.
+    """
+    if len(digits) != 12 or not digits.isascii() or not digits.isdigit():
+        return False
+    total = 0
+    for n in range(1, 12):
+        p = ord(digits[11 - n]) - 48
+        q = n + 1 if n <= 6 else n - 5
+        total += p * q
+    rem = total % 11
+    return ord(digits[11]) - 48 == (0 if rem <= 1 else 11 - rem)
+
+
+def phone_ok(text: str) -> bool:
+    """A phone-shaped match counts when its digit count is right: 11 for 050 / 070 / 080 / 090, 10 for the rest."""
+    digits = re.sub(r"\D", "", text)
+    if text.startswith("+"):
+        national = digits[2:]  # drop 81
+        if national.startswith("0"):  # "+81 (0)90 ..."
+            national = national[1:]
+        return len(national) == (10 if national[:2] in {"50", "70", "80", "90"} else 9)
+    return len(digits) == (11 if digits[:3] in _MOBILE_PREFIXES else 10)
+
+
+# Every regular expression that can change text, for the guarantee test of the honeytoken / AI-canary formats (a decoy
+# value must survive all of them). The callbacks (Luhn, check digits, digit counts) only ever remove matches.
+ALL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    *_PATTERNS,
+    ("email", _EMAIL),
+    ("card", _CARD),
+    ("card_dot", _CARD_DOT),
+    ("phone_jp", _PHONE),
+    ("my_number", _MY_NUMBER),
+    ("ipv4", _IPV4),
+]
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -133,9 +260,9 @@ def _luhn_ok(digits: str) -> bool:
 
 def _is_prose(m: re.Match[str]) -> bool:
     """True for ``<word> password: <function word>`` inside a sentence (see the prose guard above)."""
-    if m.group(2) not in _PROSE_VALUES or _PROSE_KEY_TAIL.search(m.group(1)) is None:
+    if m.group("raw") not in _PROSE_VALUES or _PROSE_KEY_TAIL.search(m.group("pre")) is None:
         return False
-    return _PROSE_WORD_BEFORE.search(m.string[: m.start(1)]) is not None
+    return _PROSE_WORD_BEFORE.search(m.string[: m.start("pre")]) is not None
 
 
 def _mask_secret_param(m: re.Match[str]) -> str:
@@ -146,12 +273,25 @@ def _mask_secret_param(m: re.Match[str]) -> str:
     secret anyone uses, so it stays visible and the detectors see it. Header values masked by name (Cookie,
     Authorization, X-Api-Key) never go through here. Residual risk: a real secret that happens to look like an
     attack (``x' or 'a``) is stored in clear.
+
+    A quoted value (``"password": "correct horse battery staple"``, ``password='a b c'``) is masked as a whole,
+    quotes kept (#36); the classifier then sees the whole quoted span, so a SQLi payload inside the quotes stays
+    visible too. Values shorter than 3 characters are left alone, quoted or not.
     """
-    if _is_prose(m):
+    pre = m.group("pre")
+    if m.group("raw") is not None:
+        if _is_prose(m):
+            return m.group(0)
+        if payload_shapes.classify(
+            m.group(0)
+        ):  # whole match: the key group may hold the payload's opening quote
+            return m.group(0)
+        return f"{pre}[REDACTED:secret]"
+    quote, name = ('"', "dq") if m.group("dq") is not None else ("'", "sq")
+    if len(m.group(name)) < 3 or payload_shapes.classify(m.group(0)):
         return m.group(0)
-    if payload_shapes.classify(m.group(0)):  # whole match: the key group may hold the payload's opening quote
-        return m.group(0)
-    return f"{m.group(1)}[REDACTED:secret]"
+    closed = m.end(name) < m.end()  # the closing quote is part of the match (not a line end / end of string)
+    return f"{pre}{quote}[REDACTED:secret]{quote if closed else ''}"
 
 
 def redact_text(text: str | None, settings: RedactionSettings | None = None) -> str | None:
@@ -173,9 +313,20 @@ def redact_text(text: str | None, settings: RedactionSettings | None = None) -> 
         digits = re.sub(r"\D", "", m.group(0))
         return "[REDACTED:card]" if 13 <= len(digits) <= 19 and _luhn_ok(digits) else m.group(0)
 
+    # Order matters: cards first (the first 12 digits of a spaced 16-digit card can pass the My Number check and would
+    # leave the last four in clear), addresses before phone numbers (``09012345678@example.ne.jp`` is one address).
     out = _CARD.sub(_card, out)
-    if cfg.mask_emails:
+    if "." in out:
+        out = _CARD_DOT.sub(_card, out)
+    if cfg.mask_emails and _EMAIL_HINT.search(out):
         out = _EMAIL.sub("[REDACTED:email]", out)
+    if cfg.mask_phones:
+        out = _PHONE.sub(lambda m: "[REDACTED:phone]" if phone_ok(m.group(0)) else m.group(0), out)
+    if cfg.mask_my_number:
+        out = _MY_NUMBER.sub(
+            lambda m: "[REDACTED:my_number]" if my_number_ok(re.sub(r"\D", "", m.group(0))) else m.group(0),
+            out,
+        )
     if cfg.mask_ips:
         out = _IPV4.sub("[REDACTED:ip]", out)
     if cfg.max_field_chars and len(out) > cfg.max_field_chars:
@@ -196,6 +347,26 @@ def redact_headers(headers: dict[str, str], settings: RedactionSettings | None =
     return result
 
 
+def _redact_key(key: Any, taken: dict[Any, Any], cfg: RedactionSettings) -> Any:
+    """A dict key goes through the same masking as a value (#36): a record keyed by a secret, an address or a phone
+    number (``{"taro@example.com": 3}``, ``{"AKIA...": "..."}``) must not carry it into a prompt or a stored copy.
+
+    Only the key text is masked, never the value under a secret-sounding *name*: the keys of TOKIWA's own records
+    (``token`` of a deception trip, ``session_id``, token counters) say nothing about what the value is. Two keys that
+    mask to the same text stay two entries (``#2``, ``#3`` ...), so no value is lost to a collision.
+    """
+    if not isinstance(key, str) or not key:
+        return key
+    masked = redact_text(key, cfg) or key
+    if masked == key:
+        return key
+    candidate, n = masked, 1
+    while candidate in taken:
+        n += 1
+        candidate = f"{masked}#{n}"
+    return candidate
+
+
 def redact_obj(obj: Any, settings: RedactionSettings | None = None, _depth: int = 0) -> Any:
     """Recursively redact strings inside dict/list structures (e.g. ``Event.model_dump()``)."""
     cfg = settings or get_settings().llm.redaction
@@ -206,10 +377,11 @@ def redact_obj(obj: Any, settings: RedactionSettings | None = None, _depth: int 
     if isinstance(obj, dict):
         out: dict[Any, Any] = {}
         for k, v in obj.items():
+            key = _redact_key(k, out, cfg)
             if k == "headers" and isinstance(v, dict):
-                out[k] = redact_headers({str(a): str(b) for a, b in v.items()}, cfg)
+                out[key] = redact_headers({str(a): str(b) for a, b in v.items()}, cfg)
             else:
-                out[k] = redact_obj(v, cfg, _depth + 1)
+                out[key] = redact_obj(v, cfg, _depth + 1)
         return out
     if isinstance(obj, list | tuple):
         return [redact_obj(v, cfg, _depth + 1) for v in obj]

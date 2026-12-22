@@ -7,7 +7,7 @@ It is based on the v0.1.0 code and default settings. Anything that could not be 
 
 > ⚠️ **Key points (with the default settings)**
 > - The Gate stores up to the first 4,096 bytes of request bodies. Secrets, email addresses and card numbers are redacted, but
->   **names, phone numbers, addresses, dates of birth, login IDs and the like are not**.
+>   **names, addresses, dates of birth, login IDs and the like are not** (Japanese phone numbers and My Numbers are, when their format matches).
 > - Once an LLM API key is configured, alerts and incidents of `medium` or higher are **sent automatically to the external LLM
 >   provider**, together with excerpts of their evidence events.
 > - **Automatic deletion is enabled by default** (events 30 days, LLM bodies 7 days, and so on; the audit log is not deleted. Beware of the first deletion right after an update).
@@ -45,12 +45,15 @@ Redacted values are replaced with `[REDACTED:<type>]`.
 
 | Redacted | Not redacted (examples) |
 |---|---|
-| Private keys, JWTs, API key / token formats of major services (Anthropic, OpenAI, AWS, GitHub, Slack, Google, and TOKIWA's own `tkw_...`), `Bearer` / `Basic` credentials | Names, phone numbers, addresses, dates of birth |
-| Values of 3 or more characters following `password=`, `token=`, `secret=`, `api_key=`, `auth=`, `session=` and similar (names with a delimited word in front, such as `access_token=`, `client_secret=` and `db_password=`, are also covered; names that start in the middle of a word with no delimiter, such as `xtoken=`, and `Your password: must ...` in running text are not) | Login IDs (values of `username=` and similar), passwords of 2 characters or fewer |
-| Credentials embedded in URLs (`https://user:pass@...`) | URL-encoded email addresses (containing `%40`) |
-| Card numbers that pass the Luhn check | IPv6 addresses (`mask_ips` only covers IPv4) |
-| Email addresses (`mask_emails`, default ON) | The source / destination IP fields of events (not covered even with `mask_ips` ON) |
+| Private keys, JWTs, API key / token formats of major services (Anthropic, OpenAI, AWS, GitHub, Slack, Google, and TOKIWA's own `tkw_...`), `Bearer` / `Basic` credentials | Names, addresses, dates of birth, non-Japanese phone numbers, toll-free / navi-dial numbers (0120 etc.) |
+| Values of 3 or more characters following `password=`, `token=`, `secret=`, `api_key=`, `auth=`, `session=` and similar (likewise `passphrase`, `otp`, `cvv`, `cvc`, `pin` (only as the whole name), `credential(s)`, `sessid`, `PHPSESSID`, `JSESSIONID`, `connect.sid`, `ASP.NET_SessionId`. A quoted value is masked whole including spaces, and a value cut by truncation before its closing quote is masked to the end. `code` and `sig` are generic names and are not covered; `X-Amz-Credential=` carries a key ID and is not covered. names with a delimited word in front, such as `access_token=`, `client_secret=` and `db_password=`, are also covered; names that start in the middle of a word with no delimiter, such as `xtoken=`, and `Your password: must ...` in running text are not) | Login IDs (values of `username=` and similar), passwords of 2 characters or fewer |
+| Credentials embedded in URLs (`https://user:pass@...`) | Tokens placed inside a path (`/reset/<token>`), API keys of unknown formats (Stripe etc.) |
+| Card numbers that pass the Luhn check (dot-separated such as `4111.1111.1111.1111` too) | IPv6 addresses (`mask_ips` only covers IPv4) |
+| Email addresses (`mask_emails`, default ON; also when written with `%40`, a full-width `＠`, full-width letters or an IDN domain) | The source / destination IP fields of events (not covered even with `mask_ips` ON) |
 | IPv4 addresses inside strings (`mask_ips`, default OFF) | |
+| Japanese phone numbers (fixed, mobile 070/080/090, IP phone 050, with or without hyphens, `+81` forms; `mask_phones`, default ON). Numbers inside a path (`/users/0312345678`) and ids with a leading 0 are not covered | |
+| My Number (12 digits whose check digit matches; `mask_my_number`, default ON; about 1 in 11 other 12-digit ids is caught too) | |
+| A private key whose `END` line was cut off (masked from `BEGIN` to the end of the string) | |
 
 ### Where data is copied inside the server
 
