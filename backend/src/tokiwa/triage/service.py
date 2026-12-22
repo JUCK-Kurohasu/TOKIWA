@@ -630,7 +630,13 @@ class TriageService:
                     window_hours=cfg.triage.corroboration_window_hours,
                     subject_tags=subject.tags if subject else (),
                     subject_entities=subject.entities if subject else None,
-                    actor_types=[subject.actor_type if subject else None, record.result.actor_type],
+                    # Rule attribution only. The model's own actor_type is not evidence: the telemetry it read is
+                    # attacker-written (AGENTS.md §2-1), so a prompt injection could otherwise corroborate a block.
+                    # A rule-based record (fallback / mock) carries the rule verdict and still counts.
+                    actor_types=[
+                        subject.actor_type if subject else None,
+                        record.result.actor_type if proposer == ActionProposer.RULE else None,
+                    ],
                 )
                 if not evidence.ok:
                     action_type = ActionType.RATE_LIMIT

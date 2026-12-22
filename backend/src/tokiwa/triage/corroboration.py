@@ -11,7 +11,9 @@ A ``block_ip`` needs one of:
   value is never held by a benign user). Trips the detector itself grades as weak - ``provenance`` ``passive`` /
   ``induced``: fetched through a link by a preview bot, a cross-site sub-resource - do not count: the detector
   documents them as "not a basis for a block proposal" (``detect.detectors.deception_trip``);
-* an **actor verdict** of ``automated_scanner`` or ``ai_agent`` (rule attribution of the subject, or the verdict's own);
+* an **actor verdict** of ``automated_scanner`` or ``ai_agent`` from the rules (the subject's rule attribution, or a
+  rule-based / mock record). The model's own ``actor_type`` does not count: the telemetry it read is attacker-written,
+  so a prompt injection could otherwise corroborate a block (AGENTS.md section 2-1);
 * attack alerts on **two or more distinct routes** (route key = :func:`tokiwa.detect.web_common.path_key` of the
   alert's path) from the target.
 

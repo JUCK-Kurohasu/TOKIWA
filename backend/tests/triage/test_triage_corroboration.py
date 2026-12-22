@@ -8,7 +8,7 @@ Proposals stay ``proposed``: nothing is approved or executed (FR-12; see also te
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from sqlalchemy import select
@@ -17,6 +17,7 @@ from tokiwa.config import Settings
 from tokiwa.db.models.detection import AlertRow
 from tokiwa.db.models.response import ResponseActionRow
 from tokiwa.db.session import session_scope
+from tokiwa.llm import gateway as gw
 from tokiwa.llm.mock import MockProvider
 from tokiwa.respond import service as respond_service
 from tokiwa.schemas.response import ActionProposal, ActionStatus
@@ -227,6 +228,37 @@ async def test_a_scanner_verdict_corroborates_an_llm_block(
     mock_llm._local["TriageResult"] = verdict("automated_scanner")
     await _triage_critical(add_alert, add_events, make_http_event)
     assert [p.action_type for p in proposals] == ["block_ip"]
+
+
+class _LiveProvider(MockProvider):
+    """Scripted, but reports a real provider name: its verdicts are LLM verdicts, not rule verdicts."""
+
+    name: ClassVar[str] = "anthropic"
+
+
+async def test_the_models_own_scanner_verdict_does_not_corroborate(
+    settings: Settings, proposals, add_alert, add_events, make_http_event
+) -> None:
+    # The telemetry the model read is attacker-written (AGENTS.md section 2-1): a prompt injection must not be able to
+    # corroborate a block by making the model answer "automated_scanner". Only the rule attribution counts.
+    live = _LiveProvider()
+    gw.set_gateway(gw.LLMGateway(provider=live, settings=settings))
+    live._local["TriageResult"] = lambda _s, u: TriageResult.model_validate(
+        {
+            "severity": "critical",
+            "category": "sqli",
+            "confidence": 0.9,
+            "actor_type": "automated_scanner",
+            "ai_agent_likelihood": 0.9,
+            "attack_stage": "initial_access",
+            "summary": "s",
+            "rationale": "r",
+            "evidence_ids": list(parse_untrusted_blocks(u)["evidence_ids"]),
+            "recommended_actions": [{"action_type": "block_ip", "target": IP, "reason": "attacker"}],
+        }
+    ).model_dump(mode="json")
+    await _triage_critical(add_alert, add_events, make_http_event)
+    assert [(p.action_type, p.proposed_by) for p in proposals] == [("rate_limit", "llm")]
 
 
 async def test_the_setting_off_restores_the_old_behaviour(

@@ -70,7 +70,7 @@ proposed ──approve──▶ approved ──executor 成功──▶ active �
   `tokiwa/respond/token_monitor.py`）も #40 の一部。
 - ADR-0012 S2（#154）: **`block_ip` の提案には裏付けが要る**（`triage.service._propose_actions`、LLM の推奨もルール判定も共通）。
   裏付け = デセプション / AI カナリアのトリップ（`deception.*` / `ai_canary`。`provenance` が passive / induced の弱いトリップは除く）、
-  アクター判定が `automated_scanner` か `ai_agent`、または攻撃のアラートが **異なる 2 つ以上の経路（route key）** にまたがること
+  ルールによるアクター判定が `automated_scanner` か `ai_agent`（LLM 自身の `actor_type` は数えない。読んだテレメトリは攻撃者が書けるので、プロンプトインジェクションで裏付けを作れてしまう）、または攻撃のアラートが **異なる 2 つ以上の経路（route key）** にまたがること
   （送信元＝キャンペーンなら構成アドレスの過去 `triage.corroboration_window_hours` 時間のアラートとインシデントのアラートから数える。
   false_positive・info のアラートは数えない）。なければ `rate_limit` の提案に下げ、理由の末尾に「裏付けなし」を付ける。アラート件数・
   ルールの種類数は裏付けにしない（#154 の良性の利用者は 1 つの投稿欄で 26 件・複数ルールになる）。`triage.block_requires_corroboration:
