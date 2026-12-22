@@ -6,6 +6,8 @@
 #   tests: masking / redaction / canary inputs (a documentation-style AWS key id, JWTs with dummy payloads, a curl
 #   basic-auth example, a truncated Stripe-like key); scripts/compose-smoke.sh: passwords of the throwaway CI
 #   postgres; docs/audit/2026-11/repro: the audit's lab reproduction scripts (dummy passwords, an alg=none JWT probe).
+#   2026-12-22: backend/tests/llm/test_redact_coverage.py private-key - a dummy, truncated PEM block (placeholder
+#   base64, not a key) that tests the masking of a key cut off before its END line (#36).
 #   The values themselves are not repeated here: this file is scanned too.
 # A new finding: fix it (rotate the secret) or, if it is test data, add its fingerprint here with the same care.
 038f71318a6b0d6c7991d5ee5b9374b0dd6c2d67:backend/tests/gate/test_gate_app.py:jwt:28
@@ -33,4 +35,5 @@ b9320c9267f48bac1298c5d66a027680ecbe30af:backend/tests/fixtures/logs/caddy_acces
 b9320c9267f48bac1298c5d66a027680ecbe30af:backend/tests/sensors/test_sensor_parsers.py:aws-access-token:86
 b9320c9267f48bac1298c5d66a027680ecbe30af:backend/tests/sensors/test_sensor_parsers.py:generic-api-key:60
 b9320c9267f48bac1298c5d66a027680ecbe30af:backend/tests/sensors/test_sensor_parsers.py:generic-api-key:86
+dd22a302ac8048442e4c38ccf8f716bdcc8a6aab:backend/tests/llm/test_redact_coverage.py:private-key:25
 fced09c8828c03407981238ca780e453b0b1b4be:backend/tests/gate/gate_helpers.py:generic-api-key:48
