@@ -93,3 +93,16 @@
 - 発見型の文面がアプリ本来の内容に見えることで、運用者・利用者に誤解を与えないか。`docs/deception.md` §9 の倫理・法務の
   確認はユーザーに残る。
 - MAC 付きの値の長さと、秘匿化パターンに当たらないこと（`test_deception_tokens.py` の保証）を S3 で両立させる。
+
+## 実装時の記録（2026-12-12〜22）
+
+- S1: `docs/deception.md` §4 に到達範囲の表（#44）、wiki（4 言語）に「隠し指示は生の HTML を読む道具にしか届かない」旨を追記。
+  #225 は `tokiwa eval canary-reach`（`eval/canary_reach.py`）として CI の評価ジョブに入れた。既定の位置（`body_start` + `body_end`）で
+  ラボのページはすべて 30,000 文字以内に入る。40 KB を超える `<head>` のページは既知の限界として報告だけする（`head` を足すと入る）。
+  30,000 文字という読み取り上限は ARTEX / norma の値で、一次資料は未確認（TODO(verify)）。
+- S2（#29）: Gate が伏字にする前のリクエストで罠の値を探し、`gate.honey_refs = <資産>:<スロット>@<位置>` のラベルだけを送る
+  （値は送らない）。サーバーは gate スコープのトークンから来た `gate.*` イベントのラベルだけを使う。
+  判定: デコイの API キーを Bearer・Cookie・`X-API-Key`・`?api_key=`・Basic で使う → `honeytoken`。AI カナリアを
+  `X-Debug-Auth: Bearer <値>` で送る → `ai_canary_followed`。AI カナリアが Authorization や Cookie にある → `ai_canary_token`
+  （§4 の定義に合わせた。followed に広げるかは未決、ユーザー判断）。作業ログ: `docs/handoff/2026-12-12-p10-p9-lane.md`。
+- Gate が見つけられないもの: 大きな本文の途中（切り捨てた部分）、base64 の Basic 以外の符号化。
