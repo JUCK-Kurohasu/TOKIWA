@@ -158,6 +158,7 @@ _EMAIL_HINT = re.compile(r"@|＠|﹫|%(?:25)?40")  # cheap pre-check: most text 
 _CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
 # Dots as separators (``4111.1111.1111.1111``): only in groups of four (an IPv4 address has at most 3 digits per part).
 _CARD_DOT = re.compile(r"\b\d{4}\.\d{4}\.\d{4}\.\d{1,7}\b")
+_DIGIT = re.compile(r"\d")
 _IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 # Japanese phone numbers (#36). TODO(verify): the formats below are written from memory of the number plan (総務省
@@ -320,9 +321,10 @@ def redact_text(text: str | None, settings: RedactionSettings | None = None) -> 
         out = _CARD_DOT.sub(_card, out)
     if cfg.mask_emails and _EMAIL_HINT.search(out):
         out = _EMAIL.sub("[REDACTED:email]", out)
-    if cfg.mask_phones:
+    has_digit = _DIGIT.search(out) is not None  # phone / My Number need digits; most prose has none
+    if cfg.mask_phones and has_digit:
         out = _PHONE.sub(lambda m: "[REDACTED:phone]" if phone_ok(m.group(0)) else m.group(0), out)
-    if cfg.mask_my_number:
+    if cfg.mask_my_number and has_digit:
         out = _MY_NUMBER.sub(
             lambda m: "[REDACTED:my_number]" if my_number_ok(re.sub(r"\D", "", m.group(0))) else m.group(0),
             out,
