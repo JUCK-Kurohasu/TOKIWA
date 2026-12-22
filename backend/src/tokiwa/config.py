@@ -133,6 +133,11 @@ class RedactionSettings(BaseModel):
         ]
     )
     mask_emails: bool = True
+    # Japanese phone numbers (fixed, 050 / 070 / 080 / 090, +81 forms) and 12-digit 個人番号 that pass the check digit
+    # (#36, ADR-0011 S1). Both can mask a number that is really an id (a 10-digit id with a leading 0, an AWS account
+    # id: about 1 in 11 12-digit strings passes the check digit); switch off for a lab that sees no personal data.
+    mask_phones: bool = True
+    mask_my_number: bool = True
     mask_ips: bool = False  # source IPs are usually needed for analysis; enable for privacy-sensitive labs
     # Size of one field in an LLM prompt / stored by the log adapters. The Gate has its own, wider capture limits
     # (gate.capture_field_chars / capture_tail_chars, audit #185).

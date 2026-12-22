@@ -90,6 +90,10 @@
 
 陷阱会返回给**所有访问者**，且不会转发给要保护的应用。因此，会替换整个网站的路径（与 `/` 含义相同的 `/.`、`//`、`/a/..` 等），以及 `*` 之前没有完整路径段的前缀匹配（`/a*` 也会占用 `/about` 和 `/api/…`；请写成 `/admin/*`）都无法登记。
 
+### 在被遮盖位置的使用（Gate 在遮盖前发现）
+
+诱饵值若被用作 `Authorization: Bearer ...`、`Cookie`、`X-API-Key`、`?api_key=`、Basic 认证或 `X-Debug-Auth: Bearer ...`，在生成事件时就会被遮盖。Gate 从策略中知道自己下发的值，因此会在 **遮盖之前** 检查原始的请求头（包括第 64 个之后的）、查询（包括 URL 解码后）以及请求体的开头和结尾，仅在命中时通过标签 `gate.honey_refs` 发送“哪个资产、哪个槽位、在哪里（请求头名 / 查询参数名 / 请求体）”。**不会发送值本身。** 服务器把该标签当作“该值在该位置可见”来处理为触发（金丝雀请求头为 `ai_canary_followed`；Authorization / Cookie 为仅客户端能设置位置上的“观测”；查询和请求体与以前一样是被动）。策略中没有诱饵值时什么也不做。标签只对使用 `gate` 范围令牌发送的 Gate 事件有效。来自访问日志或主机代理的事件不带该标签，因此仍然看不到这些位置。
+
 ### 不能放在上游正在响应的路径上
 
 **创建诱饵、更改路径、或将其从禁用改为启用**时，如果在最近 7 天的 Gate 事件中，**要保护的应用对同一路径（前缀匹配的诱饵则包括其下的路径）返回过 2xx / 3xx**，请求会被以 **409** 拒绝。响应正文中包含找到的条数、最后一次的时间和状态码。Gate 自己作为诱饵返回的 200 不计入。若确实要放置，请在请求中加上 `force: true`（会记入审计日志）。
@@ -110,7 +114,7 @@
 | `html_injection` | true | 在要保护的应用的 HTML 响应中插入隐藏指令 |
 | `html_injection_positions` | `[body_start, body_end]` | 插入位置：`body_start`（`<body>` 之后）、`body_end`（`</body>` 之前）、`head`（`<head>` 之后，仅 HTML 注释）。AI 工具往往只读取页面开头，因此默认也会插入到靠前的位置 |
 | `html_injection_exclude_paths` | `[]` | 永不插入的路径前缀。`/docs/` 表示目录（也包含单独的 `/docs`），`/feed` 为字符串前缀（也包含 `/feed.xml`）。必须以 `/` 开头，不能含 `*`、`?`、`#` 或空白，单独的 `/` 会被拒绝。按 Gate 规范化后的请求路径匹配；匹配的页面原样透传，不改写也不缓冲 |
-| `canary_header` | `X-Debug-Auth` | 隐藏指令要求发送的请求头名称。如果将其加入 `llm.redaction.sensitive_headers`，将无法检测 |
+| `canary_header` | `X-Debug-Auth` | 隐藏指令要求发送的请求头名称。如果将其加入 `llm.redaction.sensitive_headers`，不经过 Gate 的来源将无法检测（经 Gate 的由 Gate 在遮盖前发现；见“在被遮盖位置的使用”） |
 | `canary_language` | `both` | 隐藏指令的语言（`ja` / `en` / `both`） |
 | `downgrade_browser_induced` | true | 将浏览器从其他网站或作为页面部件发送的触发视为“诱发”（low，不断定为 AI） |
 | `link_preview_passive` | true | 当仅以 URL（路径、查询）为证据的诱饵 / 蜜标 / 迷宫触发，由不带 `Sec-Fetch-*` 且 User-Agent 自称链接预览机器人的客户端获取时，视为“被动”（medium，不断定为 AI）。User-Agent 是自我声明，客户端可借此把 critical 降为 medium。false 为原有行为（critical） |

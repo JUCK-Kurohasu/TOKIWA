@@ -7,7 +7,7 @@
 
 > ⚠️ **要点（使用默认值时）**
 > - Gate 最多保存请求体的前 4,096 字节。秘密值、电子邮件地址和卡号会被遮盖，但
->   **姓名、电话号码、住址、出生日期、登录 ID 等不会被遮盖**。
+>   **姓名、住址、出生日期、登录 ID 等不会被遮盖**（日本的电话号码和 My Number 在格式匹配时会被遮盖）。
 > - 设置 LLM 的 API 密钥后，`medium` 及以上的告警和安全事件会连同证据事件的摘录一起
 >   **自动发送给外部的 LLM 提供商**。
 > - **自动删除默认启用**（事件 30 天、LLM 正文 7 天等；审计日志不会被删除。请注意更新后的首次删除）。
@@ -45,12 +45,15 @@
 
 | 会被遮盖 | 不会被遮盖（示例） |
 |---|---|
-| 私钥、JWT、主要服务的 API 密钥 / 令牌格式（Anthropic、OpenAI、AWS、GitHub、Slack、Google，以及 TOKIWA 自身的 `tkw_...`）、`Bearer` / `Basic` 认证的值 | 姓名、电话号码、住址、出生日期 |
-| 紧跟在 `password=`、`token=`、`secret=`、`api_key=`、`auth=`、`session=` 等之后的 3 个字符以上的值（前面带分隔符的单词的名称，如 `access_token=`、`client_secret=`、`db_password=`，也在范围内；没有分隔符、从单词中间开始的名称，如 `xtoken=`，以及正文中的 `Your password: must ...` 不在范围内） | 登录 ID（`username=` 等的值）、2 个字符以下的密码 |
-| 嵌入 URL 的凭据（`https://user:pass@...`） | 经 URL 编码的电子邮件地址（包含 `%40`） |
-| 通过 Luhn 校验的卡号 | IPv6 地址（`mask_ips` 只针对 IPv4） |
-| 电子邮件地址（`mask_emails`，默认 ON） | 事件中的来源 / 目标 IP 字段（即使开启 `mask_ips` 也不在范围内） |
+| 私钥、JWT、主要服务的 API 密钥 / 令牌格式（Anthropic、OpenAI、AWS、GitHub、Slack、Google，以及 TOKIWA 自身的 `tkw_...`）、`Bearer` / `Basic` 认证的值 | 姓名、住址、出生日期、日本以外的电话号码、免费电话 / 导航拨号（0120 等） |
+| 紧跟在 `password=`、`token=`、`secret=`、`api_key=`、`auth=`、`session=` 等之后的 3 个字符以上的值（`passphrase`、`otp`、`cvv`、`cvc`、`pin`（仅当它是完整名称时）、`credential(s)`、`sessid`、`PHPSESSID`、`JSESSIONID`、`connect.sid`、`ASP.NET_SessionId` 同样适用。带引号的值连同空格整体遮盖，因截断而缺少结尾引号的值遮盖到末尾。`code`、`sig` 是通用名称，不在范围内；`X-Amz-Credential=` 是密钥 ID，不在范围内。前面带分隔符的单词的名称，如 `access_token=`、`client_secret=`、`db_password=`，也在范围内；没有分隔符、从单词中间开始的名称，如 `xtoken=`，以及正文中的 `Your password: must ...` 不在范围内） | 登录 ID（`username=` 等的值）、2 个字符以下的密码 |
+| 嵌入 URL 的凭据（`https://user:pass@...`） | 放在路径中的令牌（`/reset/<令牌>`）、未知格式的 API 密钥（Stripe 等） |
+| 通过 Luhn 校验的卡号（也包括 `4111.1111.1111.1111` 这样以点分隔的） | IPv6 地址（`mask_ips` 只针对 IPv4） |
+| 电子邮件地址（`mask_emails`，默认 ON；以 `%40`、全角 `＠`、全角字母或 IDN 域名书写的也包括） | 事件中的来源 / 目标 IP 字段（即使开启 `mask_ips` 也不在范围内） |
 | 字符串中的 IPv4 地址（`mask_ips`，默认 OFF） | |
+| 日本的电话号码（固定电话、手机 070/080/090、IP 电话 050，有无连字符均可，`+81` 形式；`mask_phones`，默认 ON）。路径中的数字（`/users/0312345678`）和以 0 开头的 ID 不在范围内 | |
+| My Number（12 位且校验位匹配；`mask_my_number`，默认 ON；其他 12 位 ID 约有 1/11 的概率被误遮盖） | |
+| 结尾 `END` 行被截断的私钥（从 `BEGIN` 遮盖到字符串末尾） | |
 
 ### 服务器内数据被复制的位置
 
