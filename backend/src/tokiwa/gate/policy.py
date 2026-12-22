@@ -38,6 +38,7 @@ from pydantic import ValidationError
 
 from tokiwa.config import ConfigError, GateSettings
 from tokiwa.gate import honey as honey_mod
+from tokiwa.gate.honeyscan import HoneyScanner
 from tokiwa.gate.htmlcheck import check_html, decoy_problem, safe_decoy_headers
 from tokiwa.gate.netmatch import IpTable
 from tokiwa.gate.proxy import LEGACY_POSITIONS
@@ -398,6 +399,8 @@ class CompiledPolicy:
     html_injection_positions: tuple[str, ...] = LEGACY_POSITIONS
     # Pages the Gate leaves alone (``GatePolicy.html_injection_exclude_paths``, #223); empty = inject everywhere.
     html_injection_exclude: ProtectedPaths = field(default_factory=ProtectedPaths)
+    # The honey values this policy serves, searched for in the raw request (#29). Empty = nothing is looked for.
+    honey: HoneyScanner = field(default_factory=HoneyScanner)
 
     @classmethod
     def empty(cls) -> CompiledPolicy:
@@ -450,6 +453,7 @@ class CompiledPolicy:
             invalid_entries=invalid,
             html_injection_positions=tuple(policy.html_injection_positions or LEGACY_POSITIONS),
             html_injection_exclude=exclude,
+            honey=HoneyScanner(policy.honey_refs),
         )
 
     def summary(self) -> dict[str, object]:
@@ -463,6 +467,7 @@ class CompiledPolicy:
             "decoys": len(self.decoys),
             "html_injection": self.html_injection is not None,
             "html_injection_excluded_prefixes": len(self.html_injection_exclude),
+            "honey_values": len(self.honey),
             "invalid_entries": len(self.invalid_entries),
         }
 

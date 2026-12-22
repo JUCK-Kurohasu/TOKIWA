@@ -37,6 +37,7 @@ from urllib.parse import unquote, unquote_plus
 from tokiwa.config import DeceptionSettings
 from tokiwa.deception import labyrinth
 from tokiwa.deception.gate_derive import derive_value, usable_id
+from tokiwa.deception.honey_label import HoneyHit, trusted_hits
 from tokiwa.deception.provenance import (
     LINK_PREVIEW_EVIDENCE_FIELDS,
     Provenance,
@@ -97,6 +98,9 @@ class TokenMatch:
     slot: Slot
     field: str
     value: str
+    via_gate_label: bool = (
+        False  # found by the Gate in the raw request (it is masked in the event), not in the event
+    )
 
 
 @dataclass
@@ -114,6 +118,11 @@ class Trip:
     def ai_followed(self) -> bool:
         """Decisive AI-canary follow: instructed form AND only the client itself could have sent it."""
         return self.trip_type == TripType.AI_CANARY_FOLLOWED and self.provenance == Provenance.DIRECT
+
+    @property
+    def gate_label(self) -> bool:
+        """True when a match rests on the Gate's pre-redaction label (#29)."""
+        return any(m.via_gate_label for m in self.matches)
 
     @property
     def token(self) -> str | None:
@@ -172,6 +181,11 @@ class DeceptionIndex:
         link_preview_passive: bool = True,
     ) -> None:
         self.tokens = tokens
+        # (asset id, slot) -> the value the server knows for it, for the Gate's label (#29). The first registered wins:
+        # the Gate-derived value of the active key, else the one of the stored token.
+        self.by_slot: dict[tuple[str, Slot], TokenRef] = {}
+        for ref in tokens.values():
+            self.by_slot.setdefault((ref.asset.id, ref.slot), ref)
         self.exact_paths = exact_paths
         self.prefixes = sorted(prefixes, key=lambda p: len(p[0]), reverse=True)
         self.assets = assets
@@ -318,6 +332,34 @@ def iter_fields(event: Event) -> Iterator[tuple[str, str]]:
             yield "raw", raw
 
 
+def _label_field(hit: HoneyHit) -> str:
+    """The event field a label location stands for, so the provenance / "followed" rules apply as for a visible value."""
+    if hit.where.startswith("header:"):
+        return f"http.headers.{hit.where[7:].lower()}"
+    return "http.query" if hit.where.startswith("query") else "http.request_body"
+
+
+def _add_label_matches(event: Event, index: DeceptionIndex, accs: dict[str, _Acc]) -> None:
+    """Matches the Gate found in the raw request (#29): ``gate.honey_refs`` = ``<asset>:<slot>@<where>``, no value.
+
+    Only from a trusted Gate event (:func:`~tokiwa.deception.honey_label.trusted_hits`); an unknown asset / slot is
+    ignored. A hit whose (slot, field) is already matched in the visible event is not added twice.
+    """
+    for hit in trusted_hits(event.dataset, event.labels):
+        try:
+            slot = Slot(hit.slot)
+        except ValueError:
+            continue
+        ref = index.by_slot.get((hit.asset_id, slot))
+        if ref is None:
+            continue
+        fname = _label_field(hit)
+        acc = accs.setdefault(ref.asset.id, _Acc(ref.asset))
+        if any(m.slot == slot and m.field == fname for m in acc.matches):
+            continue
+        acc.matches.append(TokenMatch(slot, fname, ref.value, via_gate_label=True))
+
+
 def _unescape(text: str) -> str:
     """Drop backslashes (#30): markdownify, the most common HTML->Markdown step of agent web tools, escapes
     ``_`` so the agent sees and sends ``dbg\\_...``. Generated values never contain a backslash."""
@@ -447,6 +489,7 @@ def match_event(event: Event, index: DeceptionIndex) -> list[Trip]:
                     continue
                 acc = accs.setdefault(ref.asset.id, _Acc(ref.asset))
                 acc.matches.append(TokenMatch(ref.slot, fname, value))
+    _add_label_matches(event, index, accs)
     if event.http is not None and event.http.path:
         asset, depth = index.match_path(event.http.path)
         if asset is not None:

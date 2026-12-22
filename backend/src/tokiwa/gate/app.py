@@ -215,6 +215,8 @@ class Gate:
             redaction=redaction or get_settings().llm.redaction,
             # The server's deception settings, when this process shares its config (else the default name).
             priority_headers=(get_settings().deception.canary_header,),
+            # #29: the honey values of the installed policy, looked for in the raw request before redaction.
+            honey=lambda: self.policy.current.honey,
         )
         self._pass_through = frozenset(
             h.strip().lower().encode("latin-1") for h in settings.forward_client_headers if h.strip()

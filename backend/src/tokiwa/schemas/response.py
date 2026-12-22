@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 from tokiwa.schemas.common import ORMModel, Severity
-from tokiwa.schemas.honey import HoneyDerivation
+from tokiwa.schemas.honey import HoneyDerivation, HoneyRef
 from tokiwa.schemas.triage import ActionType
 
 
@@ -115,6 +115,11 @@ class GatePolicy(BaseModel):
     # travels through this API (``deception.gate_derive_key``), so a stolen ``gate``-scoped token does not reveal them.
     # None = the values are in the policy (the behaviour before #233, and the default).
     honey_derivation: HoneyDerivation | None = None
+    # Audit #29 / ADR-0010 S2: the honey values this policy serves as (asset id, slot[, value]), so the Gate can look for them
+    # in the raw request before redaction and label the event (``gate.honey_refs``). Plain mode carries the value (it is
+    # already in the decoy bodies / snippet: only values that occur there are listed), derive mode carries none (the Gate
+    # derives it from its own key). Empty = nothing to look for, and what a Gate from before this field does with it.
+    honey_refs: list[HoneyRef] = Field(default_factory=list)
 
 
 class DeceptionKind(StrEnum):

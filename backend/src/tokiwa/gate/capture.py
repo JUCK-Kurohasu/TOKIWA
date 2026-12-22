@@ -12,12 +12,14 @@ import codecs
 import re
 import time
 import zlib
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from tokiwa import payload_shapes
 from tokiwa.config import GateSettings, RedactionSettings
+from tokiwa.deception import honey_label
+from tokiwa.gate.honeyscan import HoneyScanner
 from tokiwa.gate.netmatch import parse_ip
 from tokiwa.llm.redact import redact_headers, redact_text
 from tokiwa.schemas.events import DeceptionInfo, Endpoint, Event, EventKind, HttpInfo
@@ -583,8 +585,11 @@ class EventBuilder:
         priority_headers: Iterable[str] = (),
         capture_field_chars: int = GateSettings.model_fields["capture_field_chars"].default,
         capture_tail_chars: int = GateSettings.model_fields["capture_tail_chars"].default,
+        honey: Callable[[], HoneyScanner] | None = None,
     ) -> None:
         self.sensor_id = sensor_id
+        # The scanner of the installed policy (#29); a callable, because the policy changes while the builder lives.
+        self._honey = honey
         self.capture_body_bytes = capture_body_bytes
         self.capture_field_chars = capture_field_chars
         self.capture_tail_chars = capture_tail_chars
@@ -689,6 +694,7 @@ class EventBuilder:
         shown_path = self._field(ex.path, "path", cuts) or ""
         shown_query = self._field(ex.query, "query", cuts) if ex.query else None
         self._mark_hidden(ex, shown_path, shown_query, shown_headers, text, shown_body, shown_tail)
+        self._mark_honey(ex, text, ex.body.tail if text and body.status == "identity" else b"")
         if cuts:
             ex.tag("gate:truncated")
             ex.labels["gate.truncated"] = ",".join(f"{k}:{n}" for k, n in sorted(cuts.items()))[:512]
@@ -711,6 +717,22 @@ class EventBuilder:
             duration_ms=ex.duration_ms,
             http_version=ex.http_version,
         )
+
+    def _mark_honey(self, ex: Exchange, body: str | None, tail: bytes) -> None:
+        """Label the honey values the raw request carries (#29): asset id, slot and place, never the value.
+
+        Runs on the raw headers (all of them, the sensitive ones too), the raw query and the body text before they are
+        masked: this is the one place where ``Authorization: Bearer <decoy key>`` can still be told from any other
+        bearer token. Nothing to do (and no cost) while the policy lists no honey values.
+        """
+        scanner = self._honey() if self._honey is not None else None
+        if not scanner:
+            return
+        tail_text = decode_tail(tail)[0] if tail else None
+        label = honey_label.format_label(scanner.scan(ex.raw_headers, ex.query, body, tail_text))
+        if label:
+            ex.tag("gate:honey_ref")
+            ex.labels[honey_label.HONEY_LABEL] = label
 
     @staticmethod
     def _mark_hidden(

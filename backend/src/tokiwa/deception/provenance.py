@@ -210,12 +210,26 @@ def decisive_canary_hit(event: Event) -> bool:
         return False
     name = cfg.canary_header.lower()
     value = next((v for k, v in h.headers.items() if k.lower() == name), "").strip()
-    if not value:
-        return False  # page / path fetch only: a link or an <img> can make anyone do that
+    from tokiwa.deception.honey_label import trusted_hits
     from tokiwa.deception.service import cached_index
     from tokiwa.deception.tokens import Slot
 
     index = cached_index()
+    masked = not value or value.startswith("[REDACTED")
+    if (
+        masked
+        and index is not None
+        and not index.empty
+        and any(  # the header was masked (``Bearer <value>``) but the Gate saw the canary in it (#29)
+            hit.slot == Slot.CANARY.value
+            and hit.where == f"header:{name}"
+            and index.by_slot.get((hit.asset_id, Slot.CANARY)) is not None
+            for hit in trusted_hits(event.dataset, event.labels)
+        )
+    ):
+        return True
+    if not value:
+        return False  # page / path fetch only: a link or an <img> can make anyone do that
     if index is None or index.empty:
         return True  # no index yet: the header name alone only appears in the canary text
     return any(

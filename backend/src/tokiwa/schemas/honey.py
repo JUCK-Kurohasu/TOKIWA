@@ -19,3 +19,19 @@ class HoneyDerivation(BaseModel):
 
     version: int = Field(default=1, ge=1)
     key_fingerprint: str = Field(max_length=64)
+
+
+class HoneyRef(BaseModel):
+    """One honey value the Gate serves, as ``(asset id, slot)`` plus - in plain mode only - the value (#29, ADR-0010 S2).
+
+    The Gate looks for these values in the *raw* request (before redaction) and labels the event with the asset id,
+    the slot and where it was found (:mod:`tokiwa.deception.honey_label`), never the value.
+
+    No new exposure: the server lists a value only when it already occurs in a decoy path / body / header or in the
+    HTML snippet of the same policy (plain mode), or lists no value at all (derive mode, ``deception.gate_derive_key``:
+    the Gate derives it from the asset id, the slot and its own key).
+    """
+
+    asset_id: str = Field(max_length=64)
+    slot: str = Field(max_length=32)
+    value: str | None = Field(default=None, max_length=256)
