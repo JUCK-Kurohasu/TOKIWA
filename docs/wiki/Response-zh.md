@@ -57,6 +57,10 @@ Response（处置）页面的每张卡片都会显示该处置在 Gate 上的生
 `max(120 秒, gate.policy_refresh_seconds × 12)` 未拉取即视为停止。同样的信息也可以通过 `GET /api/v1/gate/status` 获取。
 Gate 按“令牌 + 来源地址”区分，因此位于同一反向代理之后的多台 Gate 会被算作 1 台。
 
+## 封禁提议的佐证
+
+`block_ip` 提议（LLM 的建议和规则判定都适用）只有在满足以下任一条件时才保持为 `block_ip`：欺骗防御 / AI 金丝雀触发、行为者判定为 `automated_scanner` 或 `ai_agent`、攻击告警跨越 **两个以上不同路由**。否则 **降级为 `rate_limit` 提议**，理由中注明“无佐证”。普通用户在同一个文本输入框多次粘贴技术性文字，不会再被提议封禁其 IP（告警数量和规则种类数不算佐证）。只攻击单一路由的人工攻击者也会得到 `rate_limit` 提议，需要时请分析员手动创建封禁。提议仍需人工批准。设置 `triage.block_requires_corroboration: false` 可恢复原有行为。列入 `triage.no_proposal_cidrs` 的范围会被检测和记录，但不产生提议（默认为空）。
+
 ## 安全机制
 
 1. **未经批准不会执行**。执行处理只接受已批准（带有批准者和批准时间）的记录。

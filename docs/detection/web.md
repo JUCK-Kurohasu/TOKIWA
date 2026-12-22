@@ -307,6 +307,17 @@ OWASP API Top 10 の上位（BOLA・プロパティ認可・認証）は、イ�
   パスを絞れる。`downgrade`（既定）はアラートを info・状態 acknowledged・タグ `allowlisted` で記録し bus に流さない（トリアージ・
   通知・インシデント・対処提案に乗らない）。`suppress` は記録せず件数だけ数える。ルールを絞らない許可リストはデセプションや
   AI 判定のアラートも静かにする（期間付きで、一覧・解除は API / 監査ログで追える）。
+- **経路例外（送信元を問わない許可リスト。ADR-0012 S3）**: `source_cidr` を省き、**`rule_id` と `path` の両方**を指定すると、
+  どの送信元にも効く「この経路のこのルールは出さない」例外になる（CMS・コード共有の 1 機能の誤検知を、検知器をサイト全体で
+  止めずに抑える。`web_xss.py` の docstring が案内する仕組み）。任意で `location`（`query` / `body` / `header` / `path` / `cookie` …
+  検知器が `details.location` に記録する値）と `param`（パラメータ名・ヘッダ名。大文字・小文字を区別）で絞れる（`match` に保存）。
+  縛り: admin のみ・監査ログ・**`hours` 必須**（上限は `detection.allowlist_max_hours`）・**`rule_id` 必須**（全ルールの例外は作れない）・
+  **`deception.*` と `ai_canary` を含むルール ID は 422 で拒否し、照合時にもデセプション / カナリアのアラートには効かない**（罠の値は
+  良性の利用者が持たないので、ここを静かにすると攻撃者が罠を無効にする経路になる）。`location` / `param` を指定した例外は、アラートの
+  最上位の一致と `details.matches`（最大 5 件）の**すべて**が範囲内のときだけ効く（同じ要求の別のパラメータにも payload があれば
+  アラートになる。6 件目以降の一致は記録されないため見えない: `TODO(verify)`）。ヒットは従来どおり件数に数える。route key は
+  `path_key`（数字・ID は `{n}` / `{id}` にまとまり、最大 3 セグメント）なので、指定したパスより広い範囲に効くことがある。
+  送信元 CIDR つきの許可リスト（診断・負荷試験）は従来どおりで、デセプションにも効く（運用者が宣言した診断元だけ）。
 
 - 正常トラフィック fixture（`backend/tests/detect/fixtures/web_benign.json`: "select" を含む検索、アポストロフィ、
   `fields=name|id`、リッチテキスト JSON、JSON-LD の `@type`、XHTML DOCTYPE、正規の Next.js Server Action、

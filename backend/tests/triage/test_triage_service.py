@@ -329,7 +329,8 @@ async def test_only_evidenced_targets_are_proposed(
     live_llm._local["TriageResult"] = lambda s, u: _verdict(
         evidence_ids=_shown_ids(u), recommended_actions=actions
     ).model_dump(mode="json")
-    a = await _seeded_alert(add_alert, add_events, make_http_event)
+    # tags=["ai_canary"]: a block_ip needs corroboration since ADR-0012 S2 (see test_triage_corroboration)
+    a = await _seeded_alert(add_alert, add_events, make_http_event, tags=["ai_canary"])
     await get_triage_service().triage_alert(a.id)
     assert len(proposals) == 1
     p = proposals[0]
@@ -353,7 +354,7 @@ async def test_mock_provider_proposals_are_rule_proposals(
     mock_llm._local["TriageResult"] = lambda s, u: _verdict(
         evidence_ids=_shown_ids(u), recommended_actions=actions
     ).model_dump(mode="json")
-    a = await _seeded_alert(add_alert, add_events, make_http_event)
+    a = await _seeded_alert(add_alert, add_events, make_http_event, tags=["ai_canary"])  # corroborated (S2)
     await get_triage_service().triage_alert(a.id)
     assert [(p.action_type, p.proposed_by) for p in proposals] == [("block_ip", "rule")]
     _, record = await _stored(a.id)
@@ -370,7 +371,7 @@ async def test_rule_proposals_marked_rule(
 
     monkeypatch.setattr(respond_service, "propose_action", fake_propose)
     mock_llm._local["TriageResult"] = lambda s, u: {"severity": "bogus"}  # force the rule path
-    a = await _seeded_alert(add_alert, add_events, make_http_event, severity="critical")
+    a = await _seeded_alert(add_alert, add_events, make_http_event, severity="critical", tags=["ai_canary"])
     await get_triage_service().triage_alert(a.id)
     assert [(p.action_type, p.proposed_by) for p in proposals] == [("block_ip", "rule")]
 

@@ -396,6 +396,44 @@ def check_tolerances_cmd(
     typer.echo("tolerances: ok")
 
 
+@app.command("benign-check")
+def benign_check_cmd(
+    out: Path | None = typer.Option(
+        None, "--out", "-o", help="Work directory for the throw-away eval DB (default: a temporary directory)"
+    ),
+    max_proposals: int | None = typer.Option(
+        None, "--max-proposals", help="Override the recorded baseline for the total number of proposals"
+    ),
+    strict: bool = typer.Option(
+        False, "--strict", help="Demand zero block_ip proposals even for the documented known gaps"
+    ),
+) -> None:
+    """Replay the benign corpus (mock LLM): zero block_ip proposals (documented known gaps aside), total under the baseline.
+
+    ADR-0012 S1 / #210 (1): the authorised-scan scenario declares its allowlist first, like an operator. Exit 1 on a
+    violation. Takes well under a minute; needs no network and no API key.
+    """
+    import tempfile
+
+    from tokiwa.eval import benign
+
+    limit = benign.BASELINE_MAX_PROPOSALS if max_proposals is None else max_proposals
+    with tempfile.TemporaryDirectory(prefix="tokiwa-benign-") as tmp:
+        work = out or Path(tmp)
+        run_result = asyncio.run(benign.run_benign(work))
+    typer.echo(benign.summary(run_result))
+    problems = benign.check(run_result, max_proposals=limit, strict=strict)
+    for p in problems:
+        typer.echo(f"FAIL {p}")
+    if problems:
+        raise typer.Exit(1)
+    n_known = len(benign.known_gaps(run_result)) if not strict else 0
+    typer.echo(
+        f"benign-check: ok (block_ip outside known gaps 0, known gaps {n_known}, "
+        f"proposals {len(run_result.proposals)} <= {limit})"
+    )
+
+
 @app.command("multiseed")
 def multiseed_cmd(
     profile: str = typer.Option(

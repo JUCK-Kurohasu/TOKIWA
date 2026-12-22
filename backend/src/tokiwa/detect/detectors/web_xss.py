@@ -2,8 +2,11 @@
 
 Runs on the ``norm`` view, so ``%3Cscript%3E``, ``&lt;script&gt;``, ``\\u003cscript``, full-width ``＜script＞``
 and ``java&#x09;script:`` are covered. Known limitation: applications that legitimately accept rich HTML
-(CMS editors) will see medium-severity hits for ``<iframe>`` / ``javascript:void(0)`` - tune via the detector
-overrides or a suppression rule.
+(CMS editors) will see medium-severity hits for ``<iframe>`` / ``javascript:void(0)``. Tune it with a route-level
+allowlist exception (``POST /api/v1/alert-suppressions``, admin: ``rule_id="web.xss"`` + ``path`` of the editor route,
+optionally ``location`` / ``param`` of the field, ``hours`` - see ``tokiwa.detect.suppress`` and docs/detection/web.md),
+which leaves the detector on everywhere else, or with the detector overrides (``detection.disabled_detectors``), which
+switch it off site-wide.
 """
 
 from __future__ import annotations

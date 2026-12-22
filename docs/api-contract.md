@@ -59,8 +59,9 @@ users / tokens の変更はすべて `audit_log` に記録（パスワード・�
 | PATCH | /alerts/{id} | analyst | `AlertUpdate` → `Alert`。`status=false_positive` のとき `suppress?`（省略 = `detection.fp_suppress_hours` > 0 なら抑制を作る）, `suppress_hours?`, `suppress_permanent?`, `suppress_any_source?`, `reason?` で同じ指紋の再発を抑制（#166）。`false_positive` から戻すと抑制を解除 |
 | POST | /alerts/{id}/triage | analyst | `?tier=fast|deep` → `Alert`（強制トリアージ） |
 | GET | /alert-suppressions | user | `?active=true&kind=false_positive\|allowlist&source_alert_id&limit&offset` → `Page[AlertSuppression]`（#166 / #173） |
-| POST | /alert-suppressions | analyst（`kind=allowlist` は admin） | `AlertSuppressionIn {kind?, mode?: downgrade\|suppress, source_cidr?, rule_id?, path?, hours?, reason?}` → `AlertSuppression`。許可リストは `source_cidr`（IPv4 /8・IPv6 /32 以上）と `hours`（≤ `detection.allowlist_max_hours`）必須、違反は 422 |
+| POST | /alert-suppressions | analyst（`kind=allowlist` は admin） | `AlertSuppressionIn {kind?, mode?: downgrade\|suppress, source_cidr?, rule_id?, path?, hours?, reason?, location?, param?}` → `AlertSuppression`。許可リストは `hours`（≤ `detection.allowlist_max_hours`）必須で、`source_cidr`（IPv4 /8・IPv6 /32 以上）が要る。**`source_cidr` を省くときは `rule_id` と `path` の両方が必須の経路例外**（ADR-0012 S3。`location`（query/body/header/path/cookie…）・`param` で絞れ、`match` に保存。`deception.*` / `ai_canary` を含む `rule_id` は 422、照合時もデセプション / カナリアのアラートには効かない）。`location` / `param` は許可リストだけ。違反は 422 |
 | POST | /alert-suppressions/{id}/lift | analyst | → `AlertSuppression`（解除済みは 409、無ければ 404） |
+| GET | /stats/false-positive-rates | user | `?days=30（1–365）&min_total=1&limit=200（≤500）` → `RuleFalsePositiveRates {since, days, total_alerts, total_false_positive, items:[{rule_id, total, false_positive, resolved, rate, closed_rate}], note}`（#209、`routes/rule_fp_rates.py`）。窓内（`first_seen`）のアラートをルールごとに数え、`rate` = 誤検知 / 全件、`closed_rate` = 誤検知 /（誤検知 + resolved）（クローズ 0 件は null）。**分析者が `false_positive` にした件数だけ**を数えるので実際より低く出る（`note`）。rate 降順 |
 
 ## インシデント（`routes/incidents.py`）
 | GET | /incidents | user | `?status&severity&actor_type&limit&offset` → `Page[Incident]` |
