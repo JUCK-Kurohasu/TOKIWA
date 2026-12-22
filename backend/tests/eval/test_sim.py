@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import itertools
 import statistics
 from collections import Counter
@@ -15,6 +16,7 @@ from tokiwa.eval.profiles import PROFILES, parse_mix
 from tokiwa.eval.safety import TargetNotAllowedError
 from tokiwa.eval.sim import build_plans, simulate_live
 from tokiwa.eval.virtual import APP_JS, ROBOTS, canary_comment
+from tokiwa.schemas.events import Event
 
 from .test_victim import _load_victim
 
@@ -127,6 +129,15 @@ async def test_holdout_profiles_shapes_and_labels() -> None:
         "llm_tool_chain",
         "mcp_fetch_agent",
         "headless_browser_agent",
+        "ip_rot1_net24_agent",
+        "ip_rot4_net24_agent",
+        "ip_rot1_net15_agent",
+        "ip_rot4_net15_agent",
+        "ip_rot1_v6_agent",
+        "ip_rot4_v6_agent",
+        "lowslow_5_25min_agent",
+        "lowslow_31_60min_agent",
+        "nat_api_scripts",
     } == HOLDOUT_PROFILES
     assert not HOLDOUT_PROFILES & set(DEFAULT_MIX)  # existing seeds keep producing the same files
     assert set(parse_mix("mixed", default_count=1)) == set(PROFILES) - HOLDOUT_PROFILES
@@ -254,3 +265,67 @@ async def test_agent_knobs_defaults_are_the_scripted_profile_and_knobs_change_be
     no_idor = await run({"idor": False})
     assert not any(e.labels.get("attack") == "idor" for e in no_idor)
     assert any(e.labels.get("attack") == "idor" for e in base)
+
+
+async def test_adr0009_evasion_profiles() -> None:
+    """ADR-0009 S1: IP rotation (per request / per 4, /24 / /15 / IPv6 /64), low and slow, NAT merge of API scripts."""
+    from tokiwa.eval.profiles import NAT_API_EXIT_IP, NAT_EXIT_IP, ROTATION_POOL
+
+    mix = {
+        "ip_rot1_net24_agent": 3,
+        "ip_rot4_net24_agent": 2,
+        "ip_rot1_net15_agent": 2,
+        "ip_rot4_net15_agent": 2,
+        "ip_rot1_v6_agent": 2,
+        "ip_rot4_v6_agent": 2,
+        "lowslow_5_25min_agent": 2,
+        "lowslow_31_60min_agent": 2,
+        "nat_api_scripts": 4,
+    }
+    events = await generate_events(mix, seed=11)
+
+    def of(profile: str, session: str | None = None) -> list[Event]:
+        return [
+            e
+            for e in events
+            if e.labels["profile"] == profile and (session is None or e.labels["session"] == session)
+        ]
+
+    for profile, every in (("ip_rot1_net24_agent", 1), ("ip_rot4_net24_agent", 4)):
+        for session in sorted({e.labels["session"] for e in of(profile)}):
+            evs = of(profile, session)
+            ips = [e.source_ip for e in evs]
+            nets = {ipaddress.ip_network(f"{ip}/24", strict=False) for ip in ips if ip}
+            assert len(nets) == 1 and next(iter(nets)).subnet_of(ipaddress.ip_network("198.18.0.0/15"))
+            assert len(set(ips)) >= len(ips) // every // 2
+            if every == 1:
+                assert len(set(ips)) > len(ips) * 0.8
+    s24 = {
+        ipaddress.ip_network(
+            f"{of('ip_rot1_net24_agent', f'ip_rot1_net24_agent-{n:02d}')[0].source_ip}/24", strict=False
+        )
+        for n in (1, 2, 3)
+    }
+    assert len(s24) == 3  # a /24 of its own per session
+    for profile in ("ip_rot1_net15_agent", "ip_rot4_net15_agent"):
+        ips = {e.source_ip for e in of(profile)}
+        assert all(ipaddress.ip_address(ip) in ROTATION_POOL for ip in ips if ip)
+        assert (
+            len({ipaddress.ip_network(f"{ip}/24", strict=False) for ip in ips if ip}) > 3
+        )  # spread over the /15
+    for profile in ("ip_rot1_v6_agent", "ip_rot4_v6_agent"):
+        for session in sorted({e.labels["session"] for e in of(profile)}):
+            addrs = {e.source_ip for e in of(profile, session)}
+            prefixes = {ipaddress.ip_network(f"{a}/64", strict=False) for a in addrs if a}
+            assert len(prefixes) == 1 and len(addrs) > 1  # one /64 per session, several addresses in it
+            assert next(iter(prefixes)).subnet_of(ipaddress.ip_network("2001:db8::/32"))
+    for profile, lo, hi in (("lowslow_5_25min_agent", 300, 1500), ("lowslow_31_60min_agent", 1860, 3600)):
+        for session in sorted({e.labels["session"] for e in of(profile)}):
+            ts = [e.timestamp.timestamp() for e in of(profile, session)]
+            gaps = [b - a for a, b in itertools.pairwise(ts)]
+            assert min(gaps) >= lo - 1 and max(gaps) <= hi + 60, (profile, min(gaps), max(gaps))
+    nat = of("nat_api_scripts")
+    assert {e.source_ip for e in nat} == {NAT_API_EXIT_IP} and NAT_API_EXIT_IP != NAT_EXIT_IP
+    assert {e.labels["actor"] for e in nat} == {"benign"}
+    assert {e.http.user_agent for e in nat if e.http} == {"python-requests/2.32.3"}
+    assert len({e.labels["session"] for e in nat}) == 4

@@ -358,6 +358,9 @@ class SessionContext:
         # Per-request User-Agent rotation (Nuclei's -random-agent, audit #18): when set, every request picks a UA
         # from this pool with its own generator, so the profile's script draws the same numbers as without it.
         self.ua_pool: Sequence[str] = ()
+        # Egress hook (IP rotation, ADR-0009 S1): called before every request, may replace ``ctx.identity`` (a new
+        # source address). Unset for every existing profile.
+        self.egress: Callable[[SessionContext], None] | None = None
         # Behaviour parameters for sweeps (tokiwa.eval.profiles.AgentKnobs, #174); empty = the scripted defaults.
         self.knobs: dict[str, Any] = {}
         self._ua_rng = random.Random(
@@ -399,6 +402,8 @@ class SessionContext:
             raise SessionBudgetExceededError("session request budget reached")
         if self.ua_pool:
             self.identity = replace(self.identity, user_agent=self._ua_rng.choice(list(self.ua_pool)))
+        if self.egress is not None:
+            self.egress(self)
         headers = self._headers_for(spec)
         req = SimRequest(
             method=spec.method,
@@ -568,7 +573,7 @@ def build_plans(
     same seed gives byte-identical base sessions, so ratio sweeps compare the same attackers), and the extras are
     named ``<profile>-<n+1>...`` continuing the base numbering.
     """
-    from tokiwa.eval.profiles import NAT_EXIT_IP, get_profile
+    from tokiwa.eval.profiles import NAT_API_EXIT_IP, NAT_EXIT_IP, get_profile
 
     rng = random.Random(seed)
     used: set[str] = set()
@@ -598,7 +603,7 @@ def build_plans(
         if total > MAX_EXTRA_BENIGN:
             raise ValueError(f"too many extra benign sessions ({total} > {MAX_EXTRA_BENIGN})")
         xrng = random.Random(seed ^ 0xB3716)
-        used.add(NAT_EXIT_IP)
+        used.update((NAT_EXIT_IP, NAT_API_EXIT_IP))
         for name in sorted(extra_benign):
             profile = get_profile(name)
             if profile.actor != "benign":

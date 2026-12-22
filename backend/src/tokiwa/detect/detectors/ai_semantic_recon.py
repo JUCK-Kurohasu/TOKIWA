@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from tokiwa.aidetect import payloads as pl
-from tokiwa.aidetect.detectkit import base_entities, event_actor_key, referer_of
+from tokiwa.aidetect.detectkit import base_entities, event_state_key, referer_of
 from tokiwa.aidetect.features import DISCOVERY_WINDOW_S
 from tokiwa.aidetect.recon import AI_ECOSYSTEM_KINDS, discovery_kind, is_strong_discovery
 from tokiwa.detect.base import Detector, register_detector
@@ -73,7 +73,7 @@ class SemanticReconDetector(Detector):
             return []
         path = h.path or "/"
         kind = discovery_kind(path, h.query, h.request_body)
-        key = event_actor_key(event)
+        key = event_state_key(event)
         st: _ReconState = ctx.state.setdefault(self.id, key, _ReconState, ttl=STATE_TTL_S)
         template = pl.path_template(path)
         t = event.timestamp.timestamp()
