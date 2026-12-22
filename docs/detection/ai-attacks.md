@@ -213,6 +213,15 @@ TODO(verify): システムプロンプト抽出・データ漏えいの ATLAS ID
     （タグ `clock_skew`）。時計が進んだセンサーではタイミング特徴（H1）が効かなくなる。ライブのセッション数は
     `detection.max_live_sessions`（既定 4096）で、溢れると 1 リクエスト・低スコアのセッションから追い出す（#19 / #88）。
 14. **H4 は人間の技術文でも鳴る（監査 #155）**: SQL・シェル・テンプレートについて質問する文章は「攻撃語 + 自然文」そのもの。検知器 `ai.natural_language_payload` 単独では、インシデントの ai_score を `ai_agent_threshold` の直下に抑える（`tokiwa.correlate.scoring.incident_ai_score`）。他の AI シグナル（別の ai.* 検知器で 0.5 以上、振る舞いスコア）があるときだけ満額で数え、セッション分類はこれとは別に判定する。良性の日英技術質問 4 件でインシデントが AI 判定されないことをテストで確認している。
+15. **IP 回転・低速・NAT 合流（ADR-0009 / #46 #47 #49 #192）**: セッションキーは IP + 指紋なので、IP を回すと証拠が各アドレスに割れ、
+    要求間隔が 30 分を超えると全要求が単発セッションになる。評価の holdout プロファイル（`ip_rot{1,4}_{net24,net15,v6}_agent`、
+    `lowslow_5_25min_agent` / `lowslow_31_60min_agent`）で現状の数値を測っている（測定表は ADR-0009 末尾）。S2 の対策は 2 つ:
+    追い出し・アイドル終了したセッションの証拠カウンタ（spec 取得・探索・適応的変異・攻撃ペイロード数・カナリア接触）を
+    `aidetect/sessions.py` の `CarrySummary` に有界で残し（上限 `max_live_sessions` 件・4 時間・カウンタ 64）、同じキーの新セッションが
+    **3 要求以上** になったら加算する（ピークスコアは引き継がない。1 要求の別利用者が AI 判定を継承する事故を避けるため）。
+    もう 1 つは `ai.semantic_recon` / `ai.adaptive_mutation` の状態キーを IPv6 では /64 + 指紋にしたこと（IPv4 は従来どおりセッション）。
+    IP を回す攻撃者のセッション単位のスコアは依然として割れる。アクターグループ（S4）は未実装。
+    `nat_api_scripts`（同一 NAT・同一 UA の API スクリプトと CI 契約テスト）は、いまも AI と誤判定される（監査の 0.81 ではなく 0.70 付近）。
 
 ## 8. 調整ポイント（どこを触るか）
 
@@ -223,6 +232,7 @@ TODO(verify): システムプロンプト抽出・データ漏えいの ATLAS ID
 | 時計ずれの許容・ライブセッション数 | `detection.max_future_skew_seconds`、`detection.max_live_sessions`（追い出しの走査幅は `aidetect/sessions.py` `EVICT_SCAN`） |
 | 時間帯の境界・変異/探索の窓 | `aidetect/features.py`（`BURST_GAP_S`, `THINK_MIN_S`, `THINK_MAX_S`, `MUTATION_*`, `ADAPTIVE_MIN_GAP_S`, `DISCOVERY_WINDOW_S`） |
 | AI 判定の閾値・アイドル | `config.py` `detection.ai_agent_threshold`, `detection.session_idle_timeout_seconds`（env `TOKIWA_DETECTION__...`） |
+| 追い出し後の証拠の引き継ぎ |  `aidetect/sessions.py`（`CARRY_FEATURES`, `CARRY_COUNTER_CAP`, `CARRY_MIN_OWN_REQUESTS`, `DEFAULT_CARRY_TTL_S`、件数上限は `max_carry`） |
 | メモリ・永続化頻度 | `enrich/sessionizer.py` `Sessionizer.max_sessions / max_obs / flush_interval_seconds / flush_max_dirty` |
 | UA / SDK ヘッダ / 探索パスの一覧 | UA は `aidetect/ua_catalog.py` `UA_RULES`（`web.scanner_ua` と共通の唯一の表。スキャナ系は `alert` に重大度を書くと Web 検知器も鳴る。`tests/aidetect/test_ua_catalog.py` に見本 UA の追加が必要）、SDK ヘッダは `aidetect/fingerprints.py`、探索パスは `aidetect/recon.py` `_PATH_RULES` |
 | 検知器のしきい値 | 各 `detect/detectors/ai_*.py` 冒頭の定数（`MIN_CHAIN`, `MIN_ENUM_STRONG`, `NL_THRESHOLD` …） |
