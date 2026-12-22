@@ -49,11 +49,14 @@ BLOCK_ACTIONS = frozenset({"block_ip"})
 # (HANDOFF / docs/handoff/2026-12-12-p12-lane.md): the ADR-0012 S2 hypothesis does not hold for this scenario - the one
 # IP posts technical text to ~11 routes (so "attack alerts on two routes" is true) and the rule attribution calls the
 # incident ``ai_agent`` because of ``ai.natural_language_payload`` (the known false positive L16-04 / #203, S4 of the
-# ADR, not in this lane). Remove the entry when that is fixed; do not add entries to make a run pass.
+# ADR, not in this lane). Fixing #203 alone does NOT clear the entry (measured at integration, 2026-12-22): 11 of the
+# 12 routes carry alerts of other rules (web.path_traversal, web.ssrf, web.xss, sigma, ...), so the route criterion
+# itself does not separate this visitor. Remove the entry only when the criterion is revisited (HANDOFF 要判断); do not
+# add entries to make a run pass.
 KNOWN_BLOCK_GAPS: dict[str, tuple[int, str]] = {
     "text_user": (
         1,
-        "27 inputs on ~11 routes and rule attribution ai_agent (ai.natural_language_payload, #203)",
+        "27 inputs on ~12 routes (11 without #203's rule) and rule attribution ai_agent (#203)",
     ),
 }
 

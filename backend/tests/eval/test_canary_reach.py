@@ -54,3 +54,24 @@ def test_default_cases_cover_lab_and_synthetic_pages() -> None:
     names = {c.name for c in default_cases()}
     assert "lab:/" in names and "synthetic:large_43k" in names
     assert TOKEN.startswith("dbg_")
+
+
+def test_cli_reports_and_exits_zero_with_the_default_positions() -> None:
+    from typer.testing import CliRunner
+
+    from tokiwa.eval.cli import app
+
+    res = CliRunner().invoke(app, ["canary-reach"])
+    assert res.exit_code == 0, res.output
+    assert "canary reach: ok" in res.output
+
+
+def test_cli_exits_one_when_a_page_expected_to_fit_does_not() -> None:
+    from typer.testing import CliRunner
+
+    from tokiwa.eval.cli import app
+
+    # A read limit shorter than where the token lands on every lab page: the expected pages no longer fit.
+    res = CliRunner().invoke(app, ["canary-reach", "--limit-chars", "100"])
+    assert res.exit_code == 1
+    assert "canary reach: FAILED" in res.output
