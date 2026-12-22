@@ -293,7 +293,9 @@ def test_scan_is_bounded_on_big_input(api: DeceptionAsset) -> None:
         raw_headers=[(b"host", b"h")] + [(f"h{i}".encode(), b"svc_live_a" * 100) for i in range(3000)],
     )
     assert time.perf_counter() - t0 < 1.0
-    assert HONEY_LABEL not in ev.labels  # the value sits in the part of the body that is kept neither as head nor tail
+    assert (
+        HONEY_LABEL not in ev.labels
+    )  # the value sits in the part of the body that is kept neither as head nor tail
 
 
 def test_many_values_cost_little(make_asset: MakeAsset) -> None:
