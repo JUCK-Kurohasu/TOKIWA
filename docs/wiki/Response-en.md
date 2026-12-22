@@ -57,6 +57,10 @@ The "Active" tab also shows the overall Gate status (how many Gates are pulling,
 `max(120 s, gate.policy_refresh_seconds × 12)` without a pull. The same information is available from `GET /api/v1/gate/status`.
 Gates are told apart by "token + source address", so several Gates behind one reverse proxy count as one.
 
+## Corroboration of block proposals
+
+A `block_ip` proposal (an LLM recommendation or the rule verdict) stays a `block_ip` only when there is a deception / AI-canary trip, an actor verdict of `automated_scanner` or `ai_agent`, or attack alerts on **two or more distinct routes**. Otherwise it is **downgraded to a `rate_limit` proposal** and its reason says "no corroboration". An ordinary user who pastes technical text into one free-text field many times is no longer offered for blocking (the number of alerts or rules does not count as corroboration). A human attacker who works on a single route also gets a `rate_limit` proposal, so an analyst should create a block when needed. Proposals still wait for human approval. `triage.block_requires_corroboration: false` restores the earlier behaviour. Ranges in `triage.no_proposal_cidrs` are detected and recorded but get no proposal (empty by default).
+
 ## Safeguards
 
 1. **Nothing executes without approval**. The executor accepts only approved rows (with the approver and approval time).

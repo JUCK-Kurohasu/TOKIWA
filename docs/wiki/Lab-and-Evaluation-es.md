@@ -163,6 +163,12 @@ La variación al cambiar la semilla se mide en «Variación entre semillas», m�
 
 El agente que maneja un navegador (`headless_browser_agent`) no se reconoce como IA (como señaló #43): sus ataques se detectan, pero no como ataque de IA. Algunos escáneres y atacantes humanos se juzgan como IA (humano 3/5, escáner 1/5).
 
+### Conjunto benigno de regresión (`tokiwa eval benign-check`)
+
+Una comprobación que detiene en CI las regresiones de falsos positivos (ADR-0012). Reproduce tráfico benigno reunido en una auditoría (navegación SPA, health checks, rastreadores, una caída de despliegue, un usuario que publica texto técnico, un escaneo y una prueba de carga autorizados; 6.855 eventos) por el pipeline real (LLM simulado) y verifica: **cero propuestas `block_ip`** (salvo el único caso conocido registrado, `text_user`; `--strict` exige cero sin excepción), el **total de propuestas no supera la base registrada** y el escaneo autorizado queda en silencio gracias a una lista de permitidos declarada como lo haría un operador. Tarda menos de un minuto y no necesita red ni clave de API.
+
+Nota: el corpus es pequeño y no representa la variedad de un sitio real. Solo garantiza «sin regresión en estos escenarios», no es una estimación de la tasa de falsos positivos de un sitio real.
+
 ### Barrido de sensibilidad (`tokiwa eval sweep`)
 
 Cambia un comportamiento de `ai_agent` cada vez y mide cuánto se degrada la atribución a IA (30 sesiones de IA por punto).

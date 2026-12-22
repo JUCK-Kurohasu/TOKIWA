@@ -161,6 +161,12 @@ The spread across seeds is measured under "Spread across seeds" below):
 
 The browser-driven agent (`headless_browser_agent`) is not recognised as AI (as #43 found): its attacks are detected, but not as an AI attack. Some scanner and human attackers are judged AI (human 3/5, scanner 1/5).
 
+### Benign regression set (`tokiwa eval benign-check`)
+
+A check that stops false-positive regressions in CI (ADR-0012). It replays benign traffic collected by an audit (SPA browsing, health checks, crawlers, a deploy outage, a user posting technical text, an authorised scan and load test; 6,855 events) through the real pipeline (mock LLM) and verifies: **zero `block_ip` proposals** (except the one recorded known gap, `text_user`; `--strict` demands zero with no exception), the **total number of proposals is at or below the recorded baseline**, and the authorised scan is quiet thanks to an allowlist declared the way an operator does it. It takes under a minute and needs no network or API key.
+
+Note: the corpus is small and does not represent the variety of a real site. It guarantees only "no regression on these scenarios", not an estimate of a real site's false-positive rate.
+
 ### Sensitivity sweep (`tokiwa eval sweep`)
 
 Changes one behaviour of `ai_agent` at a time and measures how much AI attribution degrades (30 AI sessions per point).

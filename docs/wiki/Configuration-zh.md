@@ -164,6 +164,8 @@ deception:
 | `evidence_block_chars` / `evidence_event_max_chars` | 40000 / 4000 | 传给 LLM 的全部证据事件的字符数预算，以及单个事件的上限。预算按条数均分，因此即使某个事件因请求头名称等而膨胀，其他事件的 path / query / body 也不会被截断。放不下的事件既不会出现在提示词里，也不会成为 LLM 可引用的证据 ID。网关的输入上限较小时会自动缩小 |
 | `campaign_min_ips` | 4 | 证据中同一活动的地址达到此数量时，封禁等处置以前缀提议一次（不会自动批准） |
 | `sweep_max_per_run` / `sweep_interval_seconds` | 20 / 60 | 每次按严重程度从高到低重新处理未获判定的告警（重启、处理中途停止）的数量与间隔（0 表示关闭）。积压数见 `/api/v1/system/info` 的 `triage_backlog` |
+| `block_requires_corroboration` / `corroboration_window_hours` | true / 24 | `block_ip` 提议（无论来自 LLM 还是规则判定）需要佐证：欺骗防御 / AI 金丝雀触发、行为者判定为 `automated_scanner` 或 `ai_agent`，或攻击告警跨越 **两个以上不同路由**（route key）。没有佐证则降级为 `rate_limit`，理由中注明“无佐证”（分析员仍可手动创建封禁）。告警数量或规则种类数不算佐证。路由按该来源（若为活动则为其成员地址）在最近 `corroboration_window_hours` 小时内的告警以及事件的告警统计。设为 `false` 则恢复“仅 1 条 critical 也提议 `block_ip`” |
+| `no_proposal_cidrs` | `[]` | 会被检测和记录但 **永不产生处置提议** 的来源范围（CIDR / IP 列表）。默认为空：内部来源也可能是真正的横向移动，因此默认不排除 RFC 1918。分析员仍可手动提议 |
 
 ### 处置（`response.*`）
 

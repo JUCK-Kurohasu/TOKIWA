@@ -166,6 +166,8 @@ deception:
 | `evidence_block_chars` / `evidence_event_max_chars` | 40000 / 4000 | LLM に渡す証拠イベント全体の文字数予算と 1 件あたりの上限。予算は件数で公平に分け、ヘッダ名などで 1 件が膨らんでも他のイベントの path / query / body が切り捨てられない。収まらないイベントはプロンプトからも、LLM が引用できる証拠 ID からも外れる。ゲートウェイの入力上限が小さいときは自動で縮む |
 | `campaign_min_ips` | 4 | 証拠に同じキャンペーンのアドレスがこの数以上あれば、遮断等を接頭辞 1 件で提案する（自動承認されない） |
 | `sweep_max_per_run` / `sweep_interval_seconds` | 20 / 60 | 判定が付かないまま残ったアラート（再起動・処理中の停止）を重大度の高い順に拾い直す件数と間隔（0 で無効）。滞留数は `/api/v1/system/info` の `triage_backlog` |
+| `block_requires_corroboration` / `corroboration_window_hours` | true / 24 | `block_ip` の提案（LLM・ルール判定のどちらも）に裏付けを求める。裏付け = デセプション / AI カナリアのトリップ、アクター判定が `automated_scanner` か `ai_agent`、または攻撃のアラートが **2 つ以上の異なる経路**（route key）にまたがること。なければ `rate_limit` に下げ、理由に「裏付けなし」と書く（分析者が手で遮断を作ることは今までどおりできる）。アラートの件数・ルールの種類数は裏付けにしない。経路は、送信元（キャンペーンなら構成アドレス）の過去 `corroboration_window_hours` 時間のアラートとインシデントのアラートから数える。`false` で従来の「critical 1 件でも `block_ip`」に戻る |
+| `no_proposal_cidrs` | `[]` | 検知・記録はするが **対処を提案しない** 送信元の範囲（CIDR / IP のリスト）。既定は空: 内部の送信元も本物の横展開でありうるので、RFC 1918 を既定では外さない。分析者が手で提案することはできる |
 
 ### 対処（`response.*`）
 
