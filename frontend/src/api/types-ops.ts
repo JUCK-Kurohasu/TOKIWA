@@ -66,6 +66,9 @@ export interface AlertSuppressionIn {
   path?: string | null;
   hours?: number | null;
   reason?: string;
+  /** allowlist narrowing (ADR-0012 S3): query / body / header / path / cookie ... */
+  location?: string | null;
+  param?: string | null;
 }
 
 /** PATCH /incidents/{id} — schemas.alerts.IncidentUpdate */

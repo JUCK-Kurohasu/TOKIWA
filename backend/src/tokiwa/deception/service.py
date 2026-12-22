@@ -46,7 +46,14 @@ from tokiwa.deception.gate_derive import (
 )
 from tokiwa.deception.labyrinth import normalize_base
 from tokiwa.deception.matcher import DeceptionIndex, Trip, match_event
-from tokiwa.deception.tokens import derive_key, derive_keys, flavor_for, generate_token, validate_token
+from tokiwa.deception.tokens import (
+    MIN_TOKEN_LEN,
+    derive_key,
+    derive_keys,
+    flavor_for,
+    generate_token,
+    validate_token,
+)
 from tokiwa.deception.upstream import UpstreamCheck, UpstreamEvidence, find_upstream_route
 from tokiwa.pipeline.store import get_events
 from tokiwa.runtime import on_startup
@@ -59,13 +66,14 @@ from tokiwa.schemas.deception import (
     UpstreamCheckStatus,
 )
 from tokiwa.schemas.events import DeceptionInfo, Endpoint, Event, EventKind, HttpInfo
-from tokiwa.schemas.honey import HoneyDerivation
+from tokiwa.schemas.honey import HoneyDerivation, HoneyRef
 from tokiwa.schemas.response import DeceptionAsset, DeceptionAssetIn, DeceptionKind, DecoyRoute
 from tokiwa.util import ensure_utc, new_id, utcnow
 
 log = logging.getLogger(__name__)
 
 CACHE_TTL_SECONDS = 60.0
+MAX_HONEY_REFS = 2000  # the Gate scanner takes no more (tokiwa.gate.honeyscan.MAX_REFS)
 _RETRY_SECONDS = 5.0
 _MAX_NAME = 255
 _MAX_PATH = 512
@@ -142,6 +150,7 @@ class _Cache:
     # Audit #233: the Gate derivation keys (None = values are rendered into the policy) and why they are unusable.
     gate_keys: GateKeys | None = None
     gate_error: str | None = None
+    honey_refs: list[HoneyRef] | None = None  # derived from ``decoys`` (below), same lifetime
 
     def site(self, *, for_gate: bool = False) -> render.SiteContext:
         """Rendering context. With a Gate derivation key: ``for_gate`` renders placeholders (the policy), otherwise the
@@ -266,6 +275,34 @@ async def gate_decoys() -> tuple[list[DecoyRoute], str | None]:
         cache.decoys = render.render_site(cache.site(for_gate=True))
     routes, html = cache.decoys
     return [r.model_copy(deep=True) for r in routes], html
+
+
+async def gate_honey_refs() -> list[HoneyRef]:
+    """The honey values the Gate policy serves, as (asset id, slot[, value]) for the Gate's pre-redaction scan (#29).
+
+    **No new exposure, mechanically**: a value (plain mode) or placeholder (derive mode) is listed only when it occurs
+    in a served decoy path / body / header or in the HTML snippet of the same policy; labyrinth seeds and the slots no
+    decoy renders drop out on their own. Derive mode lists no value, only (asset id, slot): the Gate derives it.
+    """
+    routes, html = await gate_decoys()
+    cache = await get_cache()
+    if cache.gate_error is not None or not (routes or html):
+        return []
+    if cache.honey_refs is None:
+        served = "\n".join(
+            [html or "", *(f"{r.path}\n{r.body}\n" + "\n".join(r.headers.values()) for r in routes)]
+        )
+        derived = cache.gate_keys is not None
+        refs: list[HoneyRef] = []
+        site = cache.site(for_gate=True)
+        for asset in site.assets:
+            for slot, value in site.values(asset).items():
+                if value and len(value) >= MIN_TOKEN_LEN and value in served:
+                    refs.append(
+                        HoneyRef(asset_id=asset.id, slot=slot.value, value=None if derived else value)
+                    )
+        cache.honey_refs = refs[:MAX_HONEY_REFS]
+    return [r.model_copy() for r in cache.honey_refs]
 
 
 async def gate_derivation() -> HoneyDerivation | None:
@@ -744,6 +781,7 @@ def _trip_detail(e: Event, t: Trip) -> dict[str, Any]:
         "provenance": t.provenance.value,
         "induced_by": t.induced_by,
         "link_preview_bot": t.link_preview_bot,
+        "gate_label": t.gate_label,  # found by the Gate in the raw request (masked in the event), #29
     }
 
 

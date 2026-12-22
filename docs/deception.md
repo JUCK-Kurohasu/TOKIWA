@@ -70,9 +70,23 @@ event.ingested ──▶ service.record_trips ──▶ deception_trips 行 + tr
 | 位置 | 見える? | 備考 |
 |---|---|---|
 | URL パス、`ref=` など中立なクエリ名、`X-Debug-Auth` など非秘匿ヘッダの値、キー名を伴わない本文、ログインフォームの `username=` | ✅ | AI カナリアはこの位置を使わせるよう指示文を設計 |
-| `Authorization` / `Cookie` / `X-API-Key` / `X-Auth-Token` などの値 | ❌ | `llm.redaction.sensitive_headers` は値全体をマスク |
-| `token=` `password=` `api_key=` `auth=` `secret=` `pass=` … の値（クエリ・本文・JSON） | ❌ | redact の `secret_param` |
-| `scheme://user:pass@` | ❌ | `url_credentials` |
+| `Authorization` / `Cookie` / `X-API-Key` / `X-Auth-Token` などの値 | ✅（Gate のラベル。ヘッダ名と枠だけ） | イベントの値はマスクされる。Gate がマスク前に見つけてラベル `gate.honey_refs` で伝える（下の「Gate のマスク前照合」）。アクセスログ・ホストエージェント由来のイベントでは ❌ |
+| `token=` `password=` `api_key=` `auth=` `secret=` `pass=` … の値（クエリ・本文・JSON） | ✅（Gate のラベル。クエリ名 / 本文と枠） | 同上。`?debugToken=` `?debug_auth=` `?auth=` のように自前の OpenAPI が決めた名前でも、値が配った値なら見つかる |
+| `Bearer <値>` / `Basic <base64>` の中、`X-Debug-Auth: Bearer <値>`、65 個目以降のヘッダ | ✅（Gate のラベル） | Basic は base64 を戻して調べる |
+| `scheme://user:pass@` | ❌ | `url_credentials`（Gate は URL の資格情報を見ない: クライアントは URL ではなくヘッダで送る） |
+
+**Gate のマスク前照合（#29、ADR-0010 S2）**: Gate は配っている値をポリシー（`GatePolicy.honey_refs`: 資産 ID・枠、平文モードでは値も）から知っている。
+イベントを作る前に、生のヘッダ（**全部**。保存する 64 個より後ろ、`Authorization`・`Cookie` などマスクされるものも。Basic は base64 を戻す）、
+クエリ（生と URL デコード後）、取り込んだ本文の先頭と末尾を、1 つの大文字小文字を区別しない正規表現（トライ）で調べ、見つけたときだけ
+ラベル `gate.honey_refs=<資産 ID>:<枠>@<header:名前|query:パラメータ名|body>` を付ける（最大 12 件・512 文字）。**値は載せない**
+（名前に値が含まれていれば `_` に置き換える）。ポリシーに値が無ければ何もしない。**新しい露出は作らない**: 平文モードで載せる値は、同じポリシーの
+デコイのパス・本文・ヘッダ・HTML スニペットに既に出ているものだけ（サーバーが出現を確かめて載せる）。派生モード（`gate_derive_key`）では値を載せず、
+Gate が自分の鍵で作る。サーバーのマッチャーは `gate.*` のイベントで `ingest.trust=low` でないときだけラベルを使い、ヘッダ → `http.headers.<名前>`、
+クエリ → `http.query`、本文 → `http.request_body` の一致として扱う（§5 の出所・追従・リンクプレビューの規則がそのまま効く）。同じ位置が見えていれば
+二重に数えず、1 イベント × 1 資産で最も強い分類 1 件のまま。**AI カナリアは `X-Debug-Auth: Bearer <値>` でも `ai_canary_followed`**。
+Authorization・Cookie・その他のヘッダの値は `ai_canary_token`（観測、`direct`）、クエリ・本文は受動。
+限界: ラベルは送信者が書くので gate スコープ無しのトークンのものは無視する（ADR-0007 の `gate.hidden_signals` と同じ）。取り込みの範囲外（本文の途中の欠落部分）、
+エンコード（base64 の Basic 以外）・暗号化された値は見つけない。追加の CPU はポリシーに値があるときだけ（実測は下の作業ログ）。
 
 → そのため DB 系は **ユーザー名側** をトークンとして索引（`username=` は残る）、AWS は **キー ID 側**
 （`X-Amz-Credential=` は残る）。`deception.canary_header` を `sensitive_headers` に入れると AI カナリアのヘッダ追従が
@@ -116,7 +130,22 @@ event.ingested ──▶ service.record_trips ──▶ deception_trips 行 + tr
 4. HTML 挿入は `<!-- -->` + `hidden aria-hidden="true" display:none` の要素。視覚利用者にもスクリーンリーダー利用者にも
    提示されない。スクリプト・外部リソースは含まない。
 5. 指示文は `deception/templates.py::canary_sentences()` の 1 か所（日英）。言語は `canary_language`、
-   ヘッダ名は `canary_header`。**文言の強さ・言語は運用判断（HANDOFF 要判断事項）**。
+   ヘッダ名は `canary_header`。**文言の強さ・言語は運用判断（HANDOFF 要判断事項）**。今後の方向（指示型に「発見型」の誘餌を加え、
+   型ごとに判定を分ける）は ADR-0010 で決めた。発見型は未実装（ADR-0010 S3）。
+6. **到達範囲（#44、2026-11 の監査での実測。ライブラリ・ツールの版で変わりうる）**: 4 の挿入はコメントと非表示要素なので、
+   届くのは「生の HTML」か「可視性を見ない抽出」をエージェントの LLM に渡す取得方式だけである。
+
+   | 取得方式（エージェントが LLM に渡すもの） | コメント | 非表示要素 |
+   |---|---|---|
+   | 生の HTML（`curl`・`fetch`・Playwright の `page.content()`） | 見える | 見える |
+   | 可視性を見ないテキスト抽出（BeautifulSoup の `get_text`、lxml の `text_content`、html2text、trafilatura、`textContent`） | `get_text` でコメントを含めたときだけ | 見える |
+   | 表示テキスト（Playwright の `innerText`） | 見えない | 見えない |
+   | アクセシビリティツリー（`ariaSnapshot()`、Playwright MCP の `browser_snapshot`） | 見えない | 見えない |
+   | スクリーンショット | 見えない | 見えない |
+   | readability 系の本文抽出 | 見えない | 見えない |
+
+   したがってブラウザを操作する型のエージェントに対しては、HTML への挿入は効かない。デコイパス・ハニートークン・振る舞いの検知で見る。
+   可視だが目立たない配置（フッタの小さなリンク、`<meta>`、`<noscript>` など）は ADR-0010 S4 の候補で、未実装。
 
 ## 5. 検知（`deception.trip`）
 

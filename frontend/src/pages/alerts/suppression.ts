@@ -5,7 +5,7 @@
  *   (server `detection.fp_suppress_hours`, 168 h by default; 0 turns it off). The dialog can opt out, set hours,
  *   make it permanent or widen it to every source.
  * - An allowlist (POST /alert-suppressions, admin) declares an authorised scan / load test: a source CIDR and a
- *   duration are mandatory; the server also refuses ranges wider than IPv4 /8 or IPv6 /32 and durations beyond
+ *   duration are mandatory (or, for a route-level exception, rule + path + duration); the server also refuses ranges wider than IPv4 /8 or IPv6 /32 and durations beyond
  *   `detection.allowlist_max_hours` (720 h by default). Those limits are server settings the UI cannot read, so
  *   they are shown as hints and the 422 message is displayed as is.
  */
@@ -65,6 +65,10 @@ export interface AllowlistForm {
   hours: string;
   ruleId: string;
   path: string;
+  /** "" = any location (query / body / header / path / cookie). Narrowing of a route-level exception (ADR-0012 S3). */
+  location: string;
+  /** "" = any parameter or header name. */
+  param: string;
   mode: AlertSuppressionMode;
   reason: string;
 }
@@ -74,11 +78,22 @@ export const EMPTY_ALLOWLIST: AllowlistForm = {
   hours: "8",
   ruleId: "",
   path: "",
+  location: "",
+  param: "",
   mode: "downgrade",
   reason: "",
 };
 
-export type AllowlistError = "cidr" | "hours" | null;
+/** scope: no CIDR needs rule and path; deception: a source-less exception never covers deception / canary rules. */
+export type AllowlistError = "cidr" | "hours" | "scope" | "path" | "deception" | null;
+
+export const LOCATIONS = ["query", "body", "header", "path", "cookie"] as const;
+
+/** Server: detect.suppress.is_deception_rule_id (deception.* and anything with ai_canary). */
+export function isDeceptionRule(ruleId: string): boolean {
+  const r = ruleId.trim();
+  return r.startsWith("deception.") || r.includes("ai_canary");
+}
 
 const IPV4 = /^(\d{1,3})(\.\d{1,3}){3}$/;
 
@@ -97,19 +112,35 @@ export function looksLikeCidr(raw: string): boolean {
   return false;
 }
 
+/**
+ * POST body of an allowlist. With a source CIDR it is the scanner / load-test allowlist as before. Without one it is a
+ * route-level exception (ADR-0012 S3): rule and path are both required, deception / canary rules are refused, and
+ * `location` / `param` may narrow it. Both always need hours. The server repeats every check.
+ */
 export function allowlistBody(f: AllowlistForm): { body: AlertSuppressionIn | null; error: AllowlistError } {
-  if (!looksLikeCidr(f.cidr)) return { body: null, error: "cidr" };
+  const cidr = f.cidr.trim();
+  const rule = f.ruleId.trim();
+  const path = f.path.trim();
+  if (cidr) {
+    if (!looksLikeCidr(cidr)) return { body: null, error: "cidr" };
+  } else {
+    if (!rule || !path) return { body: null, error: "scope" };
+    if (isDeceptionRule(rule)) return { body: null, error: "deception" };
+    if (!path.startsWith("/")) return { body: null, error: "path" };
+  }
   const hours = parseHours(f.hours, MAX_SUPPRESS_HOURS);
   if (hours === null) return { body: null, error: "hours" };
   const body: AlertSuppressionIn = {
     kind: "allowlist",
     mode: f.mode,
-    source_cidr: f.cidr.trim(),
     hours,
     reason: f.reason.trim().slice(0, 2000),
   };
-  if (f.ruleId.trim()) body.rule_id = f.ruleId.trim();
-  if (f.path.trim()) body.path = f.path.trim();
+  if (cidr) body.source_cidr = cidr;
+  if (rule) body.rule_id = rule;
+  if (path) body.path = path;
+  if (f.location.trim()) body.location = f.location.trim();
+  if (f.param.trim()) body.param = f.param.trim().slice(0, 200);
   return { body, error: null };
 }
 

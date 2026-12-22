@@ -20,7 +20,7 @@ import asyncio
 import logging
 import os
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -69,6 +69,10 @@ class ReplayOptions:
     # this also changes the sessionizer key). Both default to "off" and are then absent from the comparability record.
     ablate_signals: tuple[str, ...] = ()
     strip_ua_headers: bool = False
+    # Runs once in the isolated environment after the tables exist and before the first event: what an operator would
+    # have configured beforehand (e.g. an allowlist for an authorised scan; ``tokiwa.eval.benign``). Not part of the
+    # comparability record: only the benign check uses it.
+    setup: Callable[[], Awaitable[None]] | None = None
 
 
 @dataclass
@@ -423,6 +427,8 @@ async def _replay_inner(events: list[Event], opts: ReplayOptions) -> RunResults:
     init_engine()
     try:
         await create_all()
+        if opts.setup is not None:
+            await opts.setup()
         with ablated_signals(opts.ablate_signals):
             await _run_pipeline(events, opts, res)
     finally:

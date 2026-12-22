@@ -20,7 +20,7 @@ from tokiwa.deception.tokens import (
     survives_redaction,
     validate_token,
 )
-from tokiwa.llm.redact import _PATTERNS, redact_headers, redact_text
+from tokiwa.llm.redact import ALL_PATTERNS, redact_headers, redact_text
 from tokiwa.schemas.response import DeceptionKind
 
 STRICT = RedactionSettings(mask_emails=True, mask_ips=True)
@@ -67,7 +67,7 @@ def test_generated_values_survive_redaction_in_observable_positions() -> None:
 
 def test_no_redaction_pattern_matches_any_generated_value() -> None:
     for v in _values():
-        for tag, pattern in _PATTERNS:
+        for tag, pattern in ALL_PATTERNS:
             assert not pattern.search(v), (tag, v)
 
 

@@ -68,6 +68,13 @@ proposed ──approve──▶ approved ──executor 成功──▶ active �
   （`response.auto_approve_withheld`、`reason: low_trust_evidence`）。証拠の無いアラート・消えた証拠は低信頼とみなさない。
   トークンを接続元で縛る `allowed_cidrs` と、トークンごとの振る舞いの監視（`sensor.token_anomaly`、
   `tokiwa/respond/token_monitor.py`）も #40 の一部。
+- ADR-0012 S2（#154）: **`block_ip` の提案には裏付けが要る**（`triage.service._propose_actions`、LLM の推奨もルール判定も共通）。
+  裏付け = デセプション / AI カナリアのトリップ（`deception.*` / `ai_canary`。`provenance` が passive / induced の弱いトリップは除く）、
+  ルールによるアクター判定が `automated_scanner` か `ai_agent`（LLM 自身の `actor_type` は数えない。読んだテレメトリは攻撃者が書けるので、プロンプトインジェクションで裏付けを作れてしまう）、または攻撃のアラートが **異なる 2 つ以上の経路（route key）** にまたがること
+  （送信元＝キャンペーンなら構成アドレスの過去 `triage.corroboration_window_hours` 時間のアラートとインシデントのアラートから数える。
+  false_positive・info のアラートは数えない）。なければ `rate_limit` の提案に下げ、理由の末尾に「裏付けなし」を付ける。アラート件数・
+  ルールの種類数は裏付けにしない（#154 の良性の利用者は 1 つの投稿欄で 26 件・複数ルールになる）。`triage.block_requires_corroboration:
+  false` で無効。`triage.no_proposal_cidrs`（既定 空）の範囲は検知・記録はするが提案しない。提案は従来どおり人間の承認待ち（FR-12）。
 - Issue #194 (2): 送信元 IP が複数あるインシデント（アラートの `source_ip` が 2 種類以上）で、**LLM が提案したネットワーク対処**
   （block_ip / rate_limit / tarpit / deceive / nftables_block）は、対象がそのインシデント自身の証拠で裏付けられるときだけ作る。
   裏付け = 対象の IP と等しい、または対象の CIDR（キャンペーンの /24・/64）に **含まれる** `source_ip` を持つアラートがあり、その

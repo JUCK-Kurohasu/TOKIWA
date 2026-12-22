@@ -58,12 +58,14 @@ suppression made from it (expiry, how many it held back) and a **Lift** button. 
 The recurrence suppressions of alerts marked false positive and the **allowlists** for authorised vulnerability scans and load tests
 (filter by kind, toggle expired / lifted). Suppressed findings raise no new alert, triage, notification or response proposal. **Lift** needs `analyst` or above.
 
-**Create allowlist** is for `admin` only. A source CIDR and a duration in hours are required; rule ID and path are optional.
+**Create allowlist** is for `admin` only. A source CIDR and a duration in hours are required; rule ID and path are optional. **Leaving the CIDR empty** makes a route exception (below).
 
 - The duration is capped by `detection.allowlist_max_hours` (720 h by default). Permanent allowlists are not possible.
 - Ranges wider than IPv4 /8 or IPv6 /32 are refused.
 - Handling is "Record as info" (default: still listed, but no triage, notification or proposal) or "Don't record" (count only).
-- An allowlist without a rule also silences deception (decoy trips) and AI-agent alerts. Keep the range and duration minimal.
+
+- **Route exception (source-agnostic)**: leave the CIDR empty and give **both the rule ID and the path** (an all-rules or all-paths exception cannot be created). When one feature of a CMS or a code-sharing page is a false positive, this avoids switching the detector off site-wide. You can narrow it by "location" (query / body / header / path / cookie) and "parameter name" (case-sensitive; if the same request has a hit in another parameter the exception does not apply and the alert is raised). A duration is required, creation is audited and the hit count is shown in the table. **It cannot be created for deception / AI-canary rules (`deception.*`, `ai_canary`) and never applies to them.** On that route an attacker's identical technique is invisible too, so keep the duration minimal.
+- False-positive rate: under the detectors tab of the **Rules** page, the per-rule false-positive rate (last 7 / 30 / 90 days) is shown. It counts only alerts an analyst marked false positive, so it reads lower than the real rate.
 
 ### AI sessions
 

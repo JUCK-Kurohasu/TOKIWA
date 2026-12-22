@@ -16,7 +16,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from tokiwa.aidetect import payloads as pl
-from tokiwa.aidetect.detectkit import base_entities, event_actor_key
+from tokiwa.aidetect.detectkit import base_entities, event_state_key
 from tokiwa.aidetect.features import (
     ADAPTIVE_MIN_GAP_S,
     MUTATION_MAX_SIMILARITY,
@@ -76,7 +76,7 @@ class AdaptiveMutationDetector(Detector):
         sig = payload.signature()
         names = payload.names
         ep = f"{(h.method or 'GET').upper()} {pl.path_template(h.path)}"
-        key = event_actor_key(event)
+        key = event_state_key(event)
         eps: OrderedDict[str, _EpState] = ctx.state.setdefault(self.id, key, OrderedDict, ttl=STATE_TTL_S)
         t = event.timestamp.timestamp()
         prev = eps.get(ep)

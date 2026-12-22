@@ -23,6 +23,7 @@ add fields to *your own* section only, so parallel work does not conflict.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import sys
@@ -133,6 +134,11 @@ class RedactionSettings(BaseModel):
         ]
     )
     mask_emails: bool = True
+    # Japanese phone numbers (fixed, 050 / 070 / 080 / 090, +81 forms) and 12-digit 個人番号 that pass the check digit
+    # (#36, ADR-0011 S1). Both can mask a number that is really an id (a 10-digit id with a leading 0, an AWS account
+    # id: about 1 in 11 12-digit strings passes the check digit); switch off for a lab that sees no personal data.
+    mask_phones: bool = True
+    mask_my_number: bool = True
     mask_ips: bool = False  # source IPs are usually needed for analysis; enable for privacy-sensitive labs
     # Size of one field in an LLM prompt / stored by the log adapters. The Gate has its own, wider capture limits
     # (gate.capture_field_chars / capture_tail_chars, audit #185).
@@ -451,6 +457,30 @@ class TriageSettings(BaseModel):
     # event), most severe first, at most this many per run (bounds the cost after an outage). 0 = off.
     sweep_max_per_run: int = Field(default=20, ge=0)
     sweep_interval_seconds: float = Field(default=60.0, ge=5.0)
+    # ADR-0012 S2 (#154): a ``block_ip`` proposal (from the LLM or from the rule verdict) needs corroboration: a
+    # deception / AI-canary trip, an actor verdict of automated_scanner / ai_agent, or attack alerts on two or more
+    # distinct routes (route key, ``detect.web_common.path_key``) from the target. Without it the proposal is
+    # downgraded to ``rate_limit`` and its reason says so; an analyst can still create a block by hand. Number of
+    # alerts or of rules is deliberately not corroboration (one benign user posting to one field raised 26 alerts and
+    # several rules, #154). Set false to restore the earlier "one critical alert -> block_ip".
+    block_requires_corroboration: bool = True
+    # Alerts from the target within this window (plus the incident's own alerts) are read for the route count above.
+    corroboration_window_hours: float = Field(default=24.0, gt=0, le=720)
+    # ADR-0012 / #210 (3): source ranges that are detected and recorded as usual but never get a response proposal
+    # (e.g. an office or a monitoring segment you accept the noise from). Default empty: internal sources can be a
+    # real lateral movement, so no RFC 1918 range is excluded unless you list it. Analysts can still propose by hand.
+    no_proposal_cidrs: list[str] = Field(default_factory=list)
+
+    @field_validator("no_proposal_cidrs")
+    @classmethod
+    def _valid_no_proposal_cidrs(cls, value: list[str]) -> list[str]:
+        out: list[str] = []
+        for raw in value:
+            try:
+                out.append(str(ipaddress.ip_network(str(raw).strip(), strict=False)))
+            except ValueError as exc:
+                raise ValueError(f"triage.no_proposal_cidrs: {raw!r} is not an IP address or CIDR") from exc
+        return out
 
 
 class IntelSettings(BaseModel):

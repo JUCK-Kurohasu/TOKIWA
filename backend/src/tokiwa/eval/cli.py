@@ -396,6 +396,73 @@ def check_tolerances_cmd(
     typer.echo("tolerances: ok")
 
 
+@app.command("benign-check")
+def benign_check_cmd(
+    out: Path | None = typer.Option(
+        None, "--out", "-o", help="Work directory for the throw-away eval DB (default: a temporary directory)"
+    ),
+    max_proposals: int | None = typer.Option(
+        None, "--max-proposals", help="Override the recorded baseline for the total number of proposals"
+    ),
+    strict: bool = typer.Option(
+        False, "--strict", help="Demand zero block_ip proposals even for the documented known gaps"
+    ),
+) -> None:
+    """Replay the benign corpus (mock LLM): zero block_ip proposals (documented known gaps aside), total under the baseline.
+
+    ADR-0012 S1 / #210 (1): the authorised-scan scenario declares its allowlist first, like an operator. Exit 1 on a
+    violation. Takes well under a minute; needs no network and no API key.
+    """
+    import tempfile
+
+    from tokiwa.eval import benign
+
+    limit = benign.BASELINE_MAX_PROPOSALS if max_proposals is None else max_proposals
+    with tempfile.TemporaryDirectory(prefix="tokiwa-benign-") as tmp:
+        work = out or Path(tmp)
+        run_result = asyncio.run(benign.run_benign(work))
+    typer.echo(benign.summary(run_result))
+    problems = benign.check(run_result, max_proposals=limit, strict=strict)
+    for p in problems:
+        typer.echo(f"FAIL {p}")
+    if problems:
+        raise typer.Exit(1)
+    n_known = len(benign.known_gaps(run_result)) if not strict else 0
+    typer.echo(
+        f"benign-check: ok (block_ip outside known gaps 0, known gaps {n_known}, "
+        f"proposals {len(run_result.proposals)} <= {limit})"
+    )
+
+
+@app.command("canary-reach")
+def canary_reach_cmd(
+    position: list[str] = typer.Option(
+        [],
+        "--position",
+        help="Injection position (head / body_start / body_end); repeat it. Default: deception.html_injection_positions",
+    ),
+    limit_chars: int | None = typer.Option(
+        None,
+        "--limit-chars",
+        help="Characters an agent tool reads (default: canary_reach.DEFAULT_LIMIT_CHARS)",
+    ),
+) -> None:
+    """Where the injected AI canary lands in lab and synthetic pages, against a tool's read limit (#225, ADR-0010 S1).
+
+    A canary past the characters a web tool reads is never seen. Exit 1 when a page expected to fit does not; known
+    limits (a very large <head> without the head position) are reported only. No network, no database.
+    """
+    from tokiwa.eval import canary_reach
+
+    report = canary_reach.check(
+        positions=position or None,
+        limit_chars=canary_reach.DEFAULT_LIMIT_CHARS if limit_chars is None else limit_chars,
+    )
+    typer.echo(canary_reach.render(report))
+    if not report.ok:
+        raise typer.Exit(1)
+
+
 @app.command("multiseed")
 def multiseed_cmd(
     profile: str = typer.Option(

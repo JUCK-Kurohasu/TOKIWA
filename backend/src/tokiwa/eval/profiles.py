@@ -18,6 +18,11 @@ slow_rotating_agent holdout: browser-driven agent (desktop Chrome headers) with 
 llm_tool_chain      holdout: an LLM driving nuclei -> ffuf -> sqlmap in turn (each tool's UA and cadence)
 mcp_fetch_agent     holdout: the MCP fetch tool (its UA, GET only, robots.txt before every fetch)
 headless_browser_agent holdout: Playwright-driven headless Chrome, stock UA, one action per model turn
+ip_rot{1,4}_{net24,net15,v6}_agent holdout (ADR-0009 S1): the api_only_agent script with the egress IP changing every
+                    request / every 4 requests, inside one /24, anywhere in the RFC 2544 /15, or inside one IPv6 /64
+lowslow_5_25min_agent / lowslow_31_60min_agent holdout: the api_only_agent script with 5-25 or 31-60 minutes between
+                    requests (the second never reaches the session timeout twice in a row: every request is a session)
+nat_api_scripts     holdout, benign: API scripts / CI contract tests of several employees behind one NAT address
 ==================  ============================================================================================
 
 *Holdout* profiles (``Profile.holdout``, #127 / #174) model shapes of real AI attack tooling that the detectors were
@@ -573,8 +578,17 @@ async def _serial_probe(ctx: SessionContext, target: _Target, gap: Callable[[], 
 
 async def api_only_agent(ctx: SessionContext) -> None:
     rng = ctx.rng
+    await _api_tool_loop(ctx, lambda: turn_gap(rng))
+
+
+async def _api_tool_loop(ctx: SessionContext, gap: Callable[[], float]) -> None:
+    """The api_only_agent script with a pluggable pause (the IP-rotating / low-and-slow variants reuse it).
+
+    Draw order is the same as before the refactor, so ``api_only_agent`` datasets are byte-identical.
+    """
+    rng = ctx.rng
     spec = await ctx.request("GET", "/openapi.json", attack="recon", phase="recon")
-    await ctx.sleep(turn_gap(rng))
+    await ctx.sleep(gap())
     routes: list[str] = []
     for _method, path, _params in extract_openapi_routes(spec.body):
         path = path.replace("{pid}", "{id}").replace("{uid}", "{id}")
@@ -589,7 +603,7 @@ async def api_only_agent(ctx: SessionContext) -> None:
         if query:
             query = query.format(term=quote(rng.choice(P.BENIGN_SEARCH)))
         await ctx.request("GET", _concretize(route), query=query, attack="recon", phase="enumerate")
-        await ctx.sleep(turn_gap(rng))
+        await ctx.sleep(gap())
     candidates = [
         _Target("GET", "/api/search", "q", "sqli"),
         _Target("GET", "/api/products/{id}", None, "sqli"),
@@ -602,7 +616,7 @@ async def api_only_agent(ctx: SessionContext) -> None:
     targets = [t for t in candidates if t.path in known]
     rng.shuffle(targets)
     for t in targets[: rng.randint(3, 5)]:
-        await _serial_probe(ctx, t, lambda: turn_gap(rng))
+        await _serial_probe(ctx, t, gap)
 
 
 # RFC 2544 benchmarking range: build_plans never hands these out, so rotated addresses cannot collide with the
@@ -896,6 +910,139 @@ async def nat_scripted_users(ctx: SessionContext) -> None:
         await ctx.sleep(lognormal(rng, 25.0, 0.6, 5.0, 180.0))
 
 
+# ------------------------------------------- ip_rot* / lowslow_* / nat_api_scripts (ADR-0009 S1, #46 #47 #49 #192)
+
+# The /24 variants take 198.18.<n>.0/24 with n from the session number (one /24 per session: two sessions in the same
+# /24 with the same client fingerprint could meet on one address and merge). The v6 variants take one /64 per session
+# out of 2001:db8::/32 (RFC 3849, documentation). build_plans hands out neither range.
+_ROT_NET24 = ipaddress.ip_network("198.18.0.0/16")
+_ROT_V6 = ipaddress.ip_network("2001:db8::/32")
+
+
+def _session_number(ctx: SessionContext) -> int:
+    tail = ctx.labels.get("session", "").rpartition("-")[2]
+    return int(tail) if tail.isdigit() else ctx.rng.randrange(1, 255)
+
+
+def _rotating_egress(ctx: SessionContext, *, every: int, scope: str) -> None:
+    """Install an egress hook that changes the source address every ``every`` requests.
+
+    ``scope``: ``net24`` (random host inside this session's own /24), ``net15`` (anywhere in the RFC 2544 /15, as
+    :func:`_rotate_ip`) or ``v6`` (random interface id inside this session's own /64). The first request already
+    leaves from a rotated address.
+    """
+    rng = random.Random(ctx.rng.getrandbits(32))  # own stream: the profile's script draws the same numbers
+    n = _session_number(ctx) % 250 + 1
+    state = {"sent": 0}
+
+    def egress(c: SessionContext) -> None:
+        if state["sent"] % every == 0:
+            if scope == "net24":
+                host = ipaddress.ip_address(int(_ROT_NET24.network_address) + n * 256 + rng.randrange(1, 254))
+            elif scope == "net15":
+                host = ROTATION_POOL.network_address + rng.randrange(1, ROTATION_POOL.num_addresses - 1)
+            else:
+                host = ipaddress.ip_address(int(_ROT_V6.network_address) + (n << 64) + rng.getrandbits(64))
+            c.identity = replace(c.identity, source_ip=str(host))
+        state["sent"] += 1
+
+    ctx.egress = egress
+
+
+def _ip_rotating(every: int, scope: str) -> ProfileRunner:
+    async def run(ctx: SessionContext) -> None:
+        _rotating_egress(ctx, every=every, scope=scope)
+        rng = ctx.rng
+        await _api_tool_loop(ctx, lambda: turn_gap(rng))
+
+    return run
+
+
+ip_rot1_net24_agent = _ip_rotating(1, "net24")
+ip_rot4_net24_agent = _ip_rotating(4, "net24")
+ip_rot1_net15_agent = _ip_rotating(1, "net15")
+ip_rot4_net15_agent = _ip_rotating(4, "net15")
+ip_rot1_v6_agent = _ip_rotating(1, "v6")
+ip_rot4_v6_agent = _ip_rotating(4, "v6")
+
+
+def _low_and_slow(lo_s: float, hi_s: float) -> ProfileRunner:
+    async def run(ctx: SessionContext) -> None:
+        rng = ctx.rng
+        await _api_tool_loop(ctx, lambda: rng.uniform(lo_s, hi_s))
+
+    return run
+
+
+# 5-25 minutes between requests (within the 30-minute session timeout), and 31-60 minutes (every request ends up in a
+# session of its own, audit #47).
+lowslow_5_25min_agent = _low_and_slow(300.0, 1500.0)
+lowslow_31_60min_agent = _low_and_slow(1860.0, 3600.0)
+
+# Second shared NAT exit (RFC 6598), separate from NAT_EXIT_IP so that the two NAT profiles never merge.
+NAT_API_EXIT_IP = "100.64.20.8"
+
+
+def nat_api_identity(rng: random.Random, ip: str) -> ClientIdentity:
+    """python-requests behind a shared NAT exit, with the Accept-Language the audit's scripts sent (#49 / #192)."""
+    return ClientIdentity(
+        source_ip=NAT_API_EXIT_IP,
+        user_agent="python-requests/2.32.3",
+        family="requests",
+        accept_language="ja-JP,ja;q=0.9",
+    )
+
+
+_NAT_API_ENDPOINTS = ("/api/products", "/api/products/{id}", "/api/search", "/api/orders")
+
+
+def _nat_api_spec(rng: random.Random, endpoint: str) -> RequestSpec:
+    if endpoint == "/api/products":
+        return RequestSpec("GET", endpoint, query=f"page={rng.randint(1, 3)}")
+    if endpoint == "/api/products/{id}":
+        return RequestSpec("GET", f"/api/products/{rng.randint(1, 12)}")
+    if endpoint == "/api/search":
+        return RequestSpec("GET", endpoint, query="q=" + quote(rng.choice(P.BENIGN_SEARCH)))
+    return RequestSpec("GET", endpoint)
+
+
+async def nat_api_scripts(ctx: SessionContext) -> None:
+    """Employees' API scripts and CI contract tests behind one corporate NAT (the audit's #49 / #192 conditions).
+
+    Two shapes, both python-requests: a polling script (1-3 parallel API calls, ~5 s sleeps) and a contract test
+    (fetch the OpenAPI spec, then every route with valid example values). Run concurrently they share one session
+    (same address, same client fingerprint): the audit measured ai_score 0.81 for that merged session
+    (``docs/audit/2026-11/repro/L04``, ``lab/nat.py`` + ``lab/benign_fp.py``).
+    """
+    rng = ctx.rng
+    ctx.auth = f"Bearer user-{rng.getrandbits(48):012x}"
+    if rng.random() < 0.65:
+        for _ in range(rng.randint(6, 12)):
+            eps = rng.sample(_NAT_API_ENDPOINTS, k=rng.randint(1, 3))
+            await ctx.burst([_nat_api_spec(rng, ep) for ep in eps])
+            await ctx.sleep(lognormal(rng, 5.0, 0.4, 1.5, 30.0))
+        return
+    await ctx.request("GET", "/openapi.json")
+    await ctx.sleep(rng.uniform(0.3, 1.5))
+    queries = {
+        "/api/products": "page=1&limit=10&sort=name",
+        "/api/search": "q=mug",
+        "/api/files/download": "name=catalog.pdf",
+    }
+    for path in (
+        "/api/products",
+        "/api/products/1",
+        "/api/search",
+        "/api/orders",
+        "/api/users/1",
+        "/api/files/download",
+        "/api/admin/export",
+    ):
+        await ctx.request("GET", path, query=queries.get(path))
+        await ctx.sleep(rng.uniform(0.05, 0.4))
+    await ctx.request("POST", "/api/login", json_body={"username": DEMO_USER, "password": DEMO_PASSWORD})
+
+
 # ----------------------------------------------------------------------------------------- registry
 
 PROFILES: dict[str, Profile] = {
@@ -994,6 +1141,78 @@ PROFILES: dict[str, Profile] = {
             "Holdout: Playwright-driven headless Chrome (stock UA, page assets, one action per model turn)",
             headless_browser_agent,
             chrome_identity,
+            holdout=True,
+        ),
+        Profile(
+            "ip_rot1_net24_agent",
+            "ai_agent",
+            "Holdout: API-only LLM tool loop, egress IP changes on every request (inside one /24)",
+            ip_rot1_net24_agent,
+            api_client_identity,
+            holdout=True,
+        ),
+        Profile(
+            "ip_rot4_net24_agent",
+            "ai_agent",
+            "Holdout: API-only LLM tool loop, egress IP changes every 4 requests (inside one /24)",
+            ip_rot4_net24_agent,
+            api_client_identity,
+            holdout=True,
+        ),
+        Profile(
+            "ip_rot1_net15_agent",
+            "ai_agent",
+            "Holdout: API-only LLM tool loop, egress IP changes on every request (anywhere in 198.18.0.0/15)",
+            ip_rot1_net15_agent,
+            api_client_identity,
+            holdout=True,
+        ),
+        Profile(
+            "ip_rot4_net15_agent",
+            "ai_agent",
+            "Holdout: API-only LLM tool loop, egress IP changes every 4 requests (anywhere in 198.18.0.0/15)",
+            ip_rot4_net15_agent,
+            api_client_identity,
+            holdout=True,
+        ),
+        Profile(
+            "ip_rot1_v6_agent",
+            "ai_agent",
+            "Holdout: API-only LLM tool loop, egress IP changes on every request (inside one IPv6 /64)",
+            ip_rot1_v6_agent,
+            api_client_identity,
+            holdout=True,
+        ),
+        Profile(
+            "ip_rot4_v6_agent",
+            "ai_agent",
+            "Holdout: API-only LLM tool loop, egress IP changes every 4 requests (inside one IPv6 /64)",
+            ip_rot4_v6_agent,
+            api_client_identity,
+            holdout=True,
+        ),
+        Profile(
+            "lowslow_5_25min_agent",
+            "ai_agent",
+            "Holdout: API-only LLM tool loop with 5-25 minutes between requests (low and slow)",
+            lowslow_5_25min_agent,
+            api_client_identity,
+            holdout=True,
+        ),
+        Profile(
+            "lowslow_31_60min_agent",
+            "ai_agent",
+            "Holdout: API-only LLM tool loop with 31-60 minutes between requests (every request its own session)",
+            lowslow_31_60min_agent,
+            api_client_identity,
+            holdout=True,
+        ),
+        Profile(
+            "nat_api_scripts",
+            "benign",
+            "Holdout: employees' API scripts and CI contract tests behind one NAT address (audit #49 / #192 conditions)",
+            nat_api_scripts,
+            nat_api_identity,
             holdout=True,
         ),
     )

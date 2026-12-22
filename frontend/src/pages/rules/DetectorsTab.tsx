@@ -12,6 +12,7 @@ import { ToggleSwitch } from "@/components/common/ToggleSwitch";
 import { Badge, Card, EmptyState, Input, Select, Table, TBody, TD, TH, THead, TR } from "@/components/ui";
 import { useLocal, useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { FalsePositiveRatesCard } from "./FalsePositiveRatesCard";
 
 const strings = {
   ja: {
@@ -188,6 +189,7 @@ export function DetectorsTab() {
           }}
         </QueryView>
       </Card>
+      <FalsePositiveRatesCard />
     </div>
   );
 }

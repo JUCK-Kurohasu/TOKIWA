@@ -20,6 +20,7 @@ import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from tokiwa.deception.honey_label import HONEY_LABEL
 from tokiwa.gate.capture import EventBuilder, Exchange
 from tokiwa.schemas.events import Event, EventKind
 
@@ -146,6 +147,9 @@ def progress_event(builder: EventBuilder, ex: Exchange, age_seconds: float, in_f
     http = built.http
     where = f"{http.method} {http.path}" if http else "request"
     labels = dict(built.labels)
+    labels.pop(
+        HONEY_LABEL, None
+    )  # the final gate.http event carries it; a second copy would trip the same asset twice
     labels.update(
         {
             "health.inflight": "1",

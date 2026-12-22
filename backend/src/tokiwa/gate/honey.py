@@ -22,11 +22,14 @@ from tokiwa.config import ConfigError, DeceptionSettings, strict_config_enabled
 from tokiwa.deception.gate_derive import (
     DERIVATION_VERSION,
     GateDeriveError,
+    derive_value,
     fingerprint,
     has_placeholder,
     load_gate_keys,
     substitute,
 )
+from tokiwa.deception.tokens import Slot
+from tokiwa.schemas.honey import HoneyRef
 from tokiwa.schemas.response import DecoyRoute, GatePolicy
 
 log = logging.getLogger(__name__)
@@ -80,6 +83,16 @@ def _route_has_placeholder(route: DecoyRoute) -> bool:
     return has_placeholder(route.path) or has_placeholder(route.body)
 
 
+def _resolve_ref(ref: HoneyRef, key: bytes) -> HoneyRef:
+    """A derived ref (no value in the policy) gets its value from the Gate's key; an unknown slot gets none."""
+    if ref.value is not None:
+        return ref
+    try:
+        return ref.model_copy(update={"value": derive_value(key, ref.asset_id, Slot(ref.slot))})
+    except ValueError:
+        return ref
+
+
 def materialize(policy: GatePolicy, honey: HoneyKey) -> Materialized:
     """Resolve the placeholders of ``policy`` with the Gate's key. Pure; the input is not modified."""
     carrying = [r for r in policy.decoys if _route_has_placeholder(r)]
@@ -111,7 +124,11 @@ def materialize(policy: GatePolicy, honey: HoneyKey) -> Materialized:
 
     if state != OK:
         kept = [r for r in policy.decoys if not _route_has_placeholder(r)]
-        update: dict[str, object] = {"decoys": kept}
+        # Refs of derived values need the key too (#29): without it there is nothing to look for. Plain ones stay.
+        update: dict[str, object] = {
+            "decoys": kept,
+            "honey_refs": [r for r in policy.honey_refs if r.value is not None],
+        }
         if snippet:
             update["html_injection"] = None
             update["html_injection_positions"] = None
@@ -125,7 +142,7 @@ def materialize(policy: GatePolicy, honey: HoneyKey) -> Materialized:
         else r
         for r in policy.decoys
     ]
-    update = {"decoys": routes}
+    update = {"decoys": routes, "honey_refs": [_resolve_ref(r, key) for r in policy.honey_refs]}
     if snippet and policy.html_injection:
         update["html_injection"] = substitute(policy.html_injection, key)
     return Materialized(policy.model_copy(update=update), OK)

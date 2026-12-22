@@ -61,12 +61,14 @@ la supresión creada a partir de ella (caducidad, cuántas ha contenido) y un bo
 Las supresiones de repeticiones de alertas marcadas como falso positivo y las **listas de permitidos (allowlists)** para análisis de vulnerabilidades
 y pruebas de carga autorizados (filtro por tipo, mostrar caducadas / levantadas). Las detecciones suprimidas no crean alertas nuevas, triaje, notificaciones ni propuestas de respuesta. **Lift** requiere `analyst` o superior.
 
-**Create allowlist (crear lista de permitidos)** es solo para `admin`. Son obligatorios el CIDR de origen y la duración en horas; el ID de regla y la ruta son opcionales.
+**Create allowlist (crear lista de permitidos)** es solo para `admin`. Son obligatorios el CIDR de origen y la duración en horas; el ID de regla y la ruta son opcionales. **Dejar el CIDR vacío** crea una excepción de ruta (abajo).
 
 - La duración tiene como máximo `detection.allowlist_max_hours` (720 h por defecto). No se pueden crear listas permanentes.
 - Se rechazan rangos más amplios que IPv4 /8 o IPv6 /32.
 - El tratamiento es "Record as info" (por defecto: sigue en la lista, sin triaje, notificación ni propuestas) o "Don't record" (solo se cuenta).
-- Una lista sin regla también silencia las alertas de engaño (señuelos pisados) y de agentes de IA. Mantenga el rango y la duración al mínimo.
+
+- **Excepción de ruta (sin origen)**: deje el CIDR vacío e indique **el ID de regla y la ruta** (no se puede crear una excepción de todas las reglas ni de todas las rutas). Cuando una función de un CMS o de una página para compartir código da falsos positivos, evita apagar el detector en todo el sitio. Puede acotarse por «ubicación» (query / body / header / path / cookie) y «nombre del parámetro» (distingue mayúsculas; si la misma petición tiene un hallazgo en otro parámetro, la excepción no se aplica y se genera la alerta). La duración es obligatoria, la creación queda en el registro de auditoría y los aciertos se ven en la tabla. **No se puede crear para reglas de engaño / canario de IA (`deception.*`, `ai_canary`) y nunca se aplica a ellas.** En esa ruta la misma técnica de un atacante también queda invisible; mantenga la duración al mínimo.
+- Tasa de falsos positivos: bajo la pestaña de detectores de la página **Rules** se muestra la tasa por regla (últimos 7 / 30 / 90 días). Solo cuenta las alertas que un analista marcó como falso positivo, así que queda por debajo de la real.
 
 ### AI sessions (Sesiones de IA)
 

@@ -57,6 +57,10 @@ La pestaña «Active» muestra también el estado general de los Gates (cuántos
 `max(120 s, gate.policy_refresh_seconds × 12)` sin consultar. La misma información está disponible en `GET /api/v1/gate/status`.
 Los Gates se distinguen por «token + dirección de origen», así que varios Gates detrás de un mismo proxy inverso cuentan como uno.
 
+## Corroboración de las propuestas de bloqueo
+
+Una propuesta `block_ip` (una recomendación del LLM o el veredicto por reglas) sigue siendo `block_ip` solo si hay un disparo de engaño / canario de IA, un veredicto de actor por reglas `automated_scanner` o `ai_agent` (el veredicto del propio LLM no cuenta, porque la telemetría que lee puede llevar instrucciones escritas por el atacante), o alertas de ataque en **dos o más rutas distintas**. Si no, **se rebaja a una propuesta `rate_limit`** y su motivo dice «sin corroboración». Un usuario normal que pega texto técnico muchas veces en un mismo campo de texto ya no se propone para bloqueo (el número de alertas o de reglas no cuenta como corroboración). Un atacante humano que trabaja en una sola ruta también recibe `rate_limit`, así que el analista debe crear el bloqueo si hace falta. Las propuestas siguen esperando la aprobación humana. `triage.block_requires_corroboration: false` restaura el comportamiento anterior. Los rangos de `triage.no_proposal_cidrs` se detectan y registran, pero no reciben propuesta (vacío por defecto).
+
 ## Salvaguardas
 
 1. **Nada se ejecuta sin aprobación**. El proceso de ejecución solo acepta filas aprobadas (con aprobador y hora de aprobación).
