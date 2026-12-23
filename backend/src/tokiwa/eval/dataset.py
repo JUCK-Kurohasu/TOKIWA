@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from tokiwa import __version__, payload_shapes
+from tokiwa import __version__, credential_ref, payload_shapes
 from tokiwa.deception import honey_label
 from tokiwa.eval.profiles import DEFAULT_MIX
 from tokiwa.eval.sim import DEFAULT_START, build_plans, exchanges_to_events, simulate_offline
@@ -33,7 +33,12 @@ GENERATOR_VERSION = "1"
 LABEL_KEYS = ("actor", "profile", "session", "attack", "phase")
 # What the Gate says about a request for the detectors to read. An allow-list on purpose: any other label, known or not,
 # may hold the answer and is removed before replay.
-SENSOR_LABELS = frozenset({payload_shapes.HIDDEN_SIGNALS_LABEL, honey_label.HONEY_LABEL})
+SENSOR_LABELS = frozenset(
+    {payload_shapes.HIDDEN_SIGNALS_LABEL, honey_label.HONEY_LABEL, credential_ref.CREDENTIAL_LABEL}
+)
+# Key of the credential references of a simulated Gate (``credential_refs=True``). Not a secret: the credentials it is
+# applied to are made up by the simulator, and a fixed key keeps a data set byte-identical for a given seed.
+EVAL_CREDENTIAL_KEY = b"tokiwa-eval-only"
 # Tags that may carry ground truth and must not reach the pipeline
 _TRUTH_TAG_PREFIXES = ("sim:", "label:", "truth:")
 
@@ -47,15 +52,20 @@ async def generate_events(
     canary: bool = True,
     max_requests_per_session: int = 400,
     extra_benign: dict[str, int] | None = None,
+    credential_refs: bool = False,
 ) -> list[Event]:
-    """Run the offline simulator and return labelled events (deterministic for a given seed/start/mix)."""
+    """Run the offline simulator and return labelled events (deterministic for a given seed/start/mix).
+
+    ``credential_refs``: as if ``gate.credential_ref_key`` were set on the Gate (ADR-0009 S3); off = its default.
+    """
     plans = build_plans(
         dict(mix or DEFAULT_MIX), seed=seed, spread_seconds=spread_seconds, extra_benign=extra_benign
     )
     exchanges = await simulate_offline(
         plans, start=start, lab=VirtualLab(canary=canary), max_requests_per_session=max_requests_per_session
     )
-    return exchanges_to_events(exchanges, seed=seed)
+    refs = credential_ref.CredentialRefs(EVAL_CREDENTIAL_KEY) if credential_refs else None
+    return exchanges_to_events(exchanges, seed=seed, credential_refs=refs)
 
 
 def write_dataset(path: Path, events: Iterable[Event], meta: dict[str, Any] | None = None) -> dict[str, Any]:
