@@ -21,6 +21,7 @@ from functools import partial
 
 from tokiwa import payload_shapes
 from tokiwa.config import GateSettings, RedactionSettings
+from tokiwa.credential_ref import CREDENTIAL_LABEL, CredentialRefs
 from tokiwa.deception import honey_label
 from tokiwa.gate.honeyscan import HoneyScanner
 from tokiwa.gate.minimise import GapScan, Hits, Minimiser
@@ -619,10 +620,12 @@ class EventBuilder:
         capture_tail_chars: int = GateSettings.model_fields["capture_tail_chars"].default,
         honey: Callable[[], HoneyScanner] | None = None,
         omit_fields: Iterable[str] = (),
+        credential_refs: CredentialRefs | None = None,
     ) -> None:
         self.sensor_id = sensor_id
         # The scanner of the installed policy (#29); a callable, because the policy changes while the builder lives.
         self._honey = honey
+        self._credential_refs = credential_refs  # gate.credential_ref_key (ADR-0009 S3)
         self.capture_body_bytes = capture_body_bytes
         self.capture_field_chars = capture_field_chars
         self.capture_tail_chars = capture_tail_chars
@@ -773,6 +776,7 @@ class EventBuilder:
             ex, shown_path, shown_query, shown_headers, text, shown_body, shown_tail, omitted.signals
         )
         self._mark_honey(ex, text, ex.body.tail if text and body.status == "identity" else b"")
+        self._mark_credential(ex)
         if omitted:
             ex.tag("gate:fields_omitted")
             ex.labels[OMITTED_FIELDS_LABEL] = ",".join(sorted(omitted))[:512]
@@ -814,6 +818,15 @@ class EventBuilder:
         if label:
             ex.tag("gate:honey_ref")
             ex.labels[honey_label.HONEY_LABEL] = label
+
+    def _mark_credential(self, ex: Exchange) -> None:
+        """Label the credential of the raw request with a keyed reference, never the value (ADR-0009 S3).
+
+        From the raw headers for the same reason as :meth:`_mark_honey`: in the event every credential is ``[REDACTED]``.
+        """
+        ref = self._credential_refs.of(ex.raw_headers) if self._credential_refs is not None else None
+        if ref is not None:
+            ex.labels[CREDENTIAL_LABEL] = ref
 
     @staticmethod
     def _mark_hidden(

@@ -764,6 +764,16 @@ class GateSettings(BaseModel):
     # form1:tel. No wildcards. Headers: llm.redaction.sensitive_headers. Not covered: values in the path, XML elements,
     # CSV, inline GraphQL arguments, and events of other sensors (docs/gate.md section 3; cost: section 7).
     capture_omit_fields: list[str] = Field(default_factory=list)
+    # ADR-0009 S3 (#49 / #192): with a key here the Gate labels each request with a keyed reference to its credential
+    # (session cookie, Authorization or API key; never the value), so the server can tell the clients behind one address
+    # apart. Hex, at least 16 bytes (`tokiwa gate derive-key` makes one; deception.gate_derive_key itself is refused). Only
+    # the Gates need it, the same on every Gate in front of a site; TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE reads it from a
+    # file. Unset (default): no label, sessions as before. credential_ref_cookies: more session cookie names, for a site
+    # whose cookie is not one of the usual ones (tokiwa.credential_ref.SESSION_COOKIES); not a cookie whose value changes
+    # with every response. A key or a name that cannot be used is logged as an error and no label is written;
+    # TOKIWA_STRICT_CONFIG=1 refuses to start then.
+    credential_ref_key: SecretStr | None = None
+    credential_ref_cookies: list[str] = Field(default_factory=list)
     batch_size: int = 100
     flush_interval_seconds: float = 1.0
     policy_refresh_seconds: float = 5.0

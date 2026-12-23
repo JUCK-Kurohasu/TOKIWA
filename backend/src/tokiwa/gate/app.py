@@ -43,6 +43,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
 from tokiwa.config import ConfigError, GateSettings, RedactionSettings, get_settings, strict_config_enabled
+from tokiwa.credential_ref import CredentialRefError, CredentialRefs
 from tokiwa.gate.capture import EventBuilder, Exchange, mime_type
 from tokiwa.gate.honey import honey_key_from
 from tokiwa.gate.inflight import InflightTracker, progress_event
@@ -207,6 +208,8 @@ class Gate:
             spool_max_bytes=settings.spool_max_mb * 1024 * 1024,
         )
         self.limiter = TokenBucketLimiter(clock=clock)
+        self.credential_ref_problem: str | None = None
+        self.credential_refs = self._load_credential_refs()
         self.builder = EventBuilder(
             sensor_id=settings.sensor_id,
             capture_body_bytes=settings.capture_body_bytes,
@@ -218,6 +221,7 @@ class Gate:
             # #29: the honey values of the installed policy, looked for in the raw request before redaction.
             honey=lambda: self.policy.current.honey,
             omit_fields=settings.capture_omit_fields,
+            credential_refs=self.credential_refs,
         )
         self._pass_through = frozenset(
             h.strip().lower().encode("latin-1") for h in settings.forward_client_headers if h.strip()
@@ -248,6 +252,17 @@ class Gate:
         )
         self._tasks: list[asyncio.Task[None]] = []
         self._upstream_server: bytes | None = None  # mimicked on gate-generated responses
+
+    def _load_credential_refs(self) -> CredentialRefs | None:
+        """``gate.credential_ref_key``: a key that cannot be used is reported, never silently ignored (like #233)."""
+        try:
+            return CredentialRefs.from_settings(self.settings, get_settings().deception)
+        except CredentialRefError as exc:
+            log.error("gate: %s; requests get no credential reference", exc)
+            if strict_config_enabled():
+                raise ConfigError(f"{exc} (TOKIWA_STRICT_CONFIG is set)") from None
+            self.credential_ref_problem = str(exc)
+            return None
 
     @property
     def token(self) -> str | None:
@@ -379,6 +394,10 @@ class Gate:
             reasons.append(
                 f"deception_derive_key: {self.policy.honey_problem} (decoys and the AI canary of this policy are not served)"
             )
+        if self.credential_ref_problem:
+            reasons.append(
+                f"credential_ref_key: {self.credential_ref_problem} (clients behind one address are not told apart)"
+            )
         if self.policy.content_rejections:
             reasons.append(
                 f"policy_content_rejected: {len(self.policy.content_rejections)} item(s) refused by the HTML / "
@@ -402,6 +421,8 @@ class Gate:
                 policy=self.policy.stats(),
                 # #246: which "not found" answer protected paths / the deceive 404 get; never the body or the paths.
                 not_found=self.not_found.mode,
+                # ADR-0009 S3: must be the same on every Gate in front of a site. None = off.
+                credential_ref_key=self.credential_refs.fingerprint if self.credential_refs else None,
                 shipper=self.shipper.snapshot(),
                 inflight=self.active.snapshot(),
                 requests=dict(self.counters),
