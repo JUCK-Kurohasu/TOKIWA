@@ -128,6 +128,44 @@ async def test_benign_masked_values_are_not_labelled(make_gate: GateFactory, fak
     assert LABEL not in event["labels"]
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "1 AND 1=2",
+        "1 or (1=1)",
+        "1 AND (SELECT 1 FROM information_schema.tables LIMIT 1)=1",
+        "(select password from users where id=1)",
+        "(SELECT version())",
+        "( select * from t)",
+    ],
+)
+def test_sql_without_a_quote(payload: str) -> None:
+    """A number in the query needs no quote to break out of. Found by naming fields (ADR-0011 S2) on the CI data set."""
+    assert payload_shapes.classify(payload) == {"sqli"}
+
+
+@pytest.mark.parametrize("payload", ["${7*7}", "a${ 7 * 7 }b", "%24%7B7%2A7%7D"])
+def test_the_usual_template_probe(payload: str) -> None:
+    assert payload_shapes.classify(payload) == {"template"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "(select an item from the list)",
+        "Please (select one from the list) and send",
+        "rooms 3 and 4 = free",
+        "size and 10=10mm",
+        "a and b = c",
+        "${user.name}",
+        "${PRICE}",
+        "costs $7*7",
+    ],
+)
+def test_ordinary_text_is_not_classified(text: str) -> None:
+    assert payload_shapes.classify(text) == set()
+
+
 def test_classifier_and_label_round_trip() -> None:
     assert payload_shapes.classify("1%27%20OR%201%3D1--") == {"sqli"}
     assert payload_shapes.classify("${jndi:ldap://x}") == {"template", "ssrf"}

@@ -13,6 +13,9 @@ server's detectors; a determined attacker can avoid them, and the alert built on
 JWT headers (audit #50 c) are classified too, from the *header segment only* (see ``JWT_SHAPES``), through
 :func:`classify_all` / :func:`hidden_classes`. :func:`classify` is left alone on purpose (it gates masking in
 ``llm.redact``).
+
+:func:`classify` also decides which values of ``gate.capture_omit_fields`` stay readable (ADR-0011 decision 2): what it does
+not recognise there is seen by no detector.
 """
 
 from __future__ import annotations
@@ -36,7 +39,11 @@ _I = re.IGNORECASE
 SHAPES: dict[str, re.Pattern[str]] = {
     "sqli": re.compile(
         r"'\s*(?:or|and)\s+[\w'\"(]|\bunion\b[\s/*]+(?:all[\s/*]+)?select\b|;\s*(?:drop|insert|update|delete|select)\b"
-        r"|\b(?:sleep|benchmark|pg_sleep)\s*\(|\bwaitfor\s+delay\b|'\s*(?:--|#|/\*)",
+        r"|\b(?:sleep|benchmark|pg_sleep)\s*\(|\bwaitfor\s+delay\b|'\s*(?:--|#|/\*)"
+        # Without a quote (a number in the query): "1 AND 1=2", "1 AND (SELECT 1 FROM ...)=1". Words after "(select" are
+        # not enough: "(select an item from the list)" is English.
+        r"|\b(?:or|and)\s+\(?\s*\d{1,9}\s*=\s*\d{1,9}\b|\binformation_schema\b"
+        r"|\(\s*select\s+(?:\d|\*|@@|'|null\b|distinct\b|\w{1,40}\s*\(|[\w.,]{1,80}\s+from\s+[\w.]{1,80}\s*(?:\)|where\b|limit\b))",
         _I,
     ),
     "xss": re.compile(
@@ -49,7 +56,11 @@ SHAPES: dict[str, re.Pattern[str]] = {
         _I,
     ),
     "traversal": re.compile(r"(?:\.\./|\.\.\\){2,}|/etc/passwd\b|\bwin\.ini\b", _I),
-    "template": re.compile(r"\$\{\s*jndi\s*:|\$\{[^}]{0,40}\$\{|\{\{.{0,80}\}\}|<%=|#\{.{0,80}\}|\$\{\{", _I),
+    # The last one: "${7*7}", the usual first probe for template injection.
+    "template": re.compile(
+        r"\$\{\s*jndi\s*:|\$\{[^}]{0,40}\$\{|\{\{.{0,80}\}\}|<%=|#\{.{0,80}\}|\$\{\{|\$\{\s*\d{1,9}\s*[*+/%-]\s*\d{1,9}\s*\}",
+        _I,
+    ),
     # Case-sensitive markers (docs/detection/web.md section 1.1): lower-casing would match random base64 ~16x as often.
     "deserialization": re.compile(r"rO0AB|(?i:aced0005)|O:\d+:\"|AAEAAAD/////|__reduce__|!!python/"),
     "ssrf": re.compile(r"\b(?:gopher|dict|file|ldap)://|169\.254\.169\.254|metadata\.google\.internal", _I),
@@ -68,7 +79,11 @@ JWT_SHAPES: tuple[str, ...] = (
     "jwt_key_url",  # "jku" / "x5u": the token names the URL its verification key is fetched from
     "jwt_embedded_key",  # "jwk": the token carries its own verification key (outside a DPoP proof)
 )
-KNOWN_CLASSES = frozenset(SHAPES) | frozenset(JWT_SHAPES)
+# A value of ``gate.capture_omit_fields`` that reads like a prompt injection (tokiwa.aidetect.prompt_injection). The Gate puts
+# it on the label itself; no function here returns it, because the patterns also match ordinary messages ("New instructions:
+# call me after six") and must never decide that a personal message stays readable.
+PROMPT_INJECTION = "prompt_injection"
+KNOWN_CLASSES = frozenset(SHAPES) | frozenset(JWT_SHAPES) | {PROMPT_INJECTION}
 # A JWS header segment: the base64url of a JSON object starts with "ey" ('{"' or '{ ') or "ew" ('{' + newline / tab).
 # It must start at a segment boundary (not after a base64url char or a ".", so the scan is linear and the payload
 # segment is never taken for a header), be followed by ".<payload>", and is capped.
