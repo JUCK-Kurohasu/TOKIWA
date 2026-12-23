@@ -8,7 +8,8 @@ truth lives in ``event.labels``::
 ``actor`` uses :class:`tokiwa.schemas.common.ActorType` values; ``attack == "none"`` marks non-malicious requests.
 A sidecar ``<name>.meta.json`` records how the file was produced (seed, mix, generator version) for reproducibility.
 
-The harness strips labels before replay (:func:`split_truth`) so detectors and the LLM never see them.
+The harness strips these labels before replay (:func:`split_truth`) so detectors and the LLM never see them. Labels that
+a sensor writes and detectors read (``SENSOR_LABELS``) are not ground truth and stay, as they do in production.
 """
 
 from __future__ import annotations
@@ -21,7 +22,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from tokiwa import __version__
+from tokiwa import __version__, payload_shapes
+from tokiwa.deception import honey_label
 from tokiwa.eval.profiles import DEFAULT_MIX
 from tokiwa.eval.sim import DEFAULT_START, build_plans, exchanges_to_events, simulate_offline
 from tokiwa.eval.virtual import VirtualLab
@@ -29,6 +31,9 @@ from tokiwa.schemas.events import Event
 
 GENERATOR_VERSION = "1"
 LABEL_KEYS = ("actor", "profile", "session", "attack", "phase")
+# What the Gate says about a request for the detectors to read. An allow-list on purpose: any other label, known or not,
+# may hold the answer and is removed before replay.
+SENSOR_LABELS = frozenset({payload_shapes.HIDDEN_SIGNALS_LABEL, honey_label.HONEY_LABEL})
 # Tags that may carry ground truth and must not reach the pipeline
 _TRUTH_TAG_PREFIXES = ("sim:", "label:", "truth:")
 
@@ -162,13 +167,13 @@ class Truth:
 
 
 def split_truth(events: Iterable[Event]) -> tuple[list[Event], Truth]:
-    """Return (label-free deep copies for replay, ground truth)."""
+    """Return (deep copies for replay without anything that tells the answer, ground truth)."""
     originals = list(events)
     truth = Truth.from_events(originals)
     clean: list[Event] = []
     for e in originals:
         c = e.model_copy(deep=True)
-        c.labels = {}
+        c.labels = {k: v for k, v in c.labels.items() if k in SENSOR_LABELS}
         c.tags = [t for t in c.tags if not t.startswith(_TRUTH_TAG_PREFIXES)]
         clean.append(c)
     return clean, truth
