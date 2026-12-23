@@ -38,6 +38,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | capture_body_bytes | `--capture-body-bytes` | 4096 | 本文の先頭の捕捉バイト数。0 で本文捕捉なし（末尾も捕捉しない） |
 | capture_field_chars | env / YAML | 8192 | パス・クエリ・各ヘッダ値（UA・Referer・Host も）で、伏字のあとに残す先頭の文字数（#185）。`llm.redaction.max_field_chars`（2048、LLM プロンプトの大きさ）とは別 |
 | capture_tail_chars | env / YAML | 4096 | 上の値と本文について、先頭に加えて残す末尾の文字数（本文はバイト）。0 で先頭だけ。既定の 8192 / 4096 はサーバーの検査範囲（`detection.web.max_inspect_chars` / `inspect_tail_chars`）に揃えてある。サーバーより小さくすると検知の範囲が Gate の側で狭まり、大きくしても保存が増えるだけで検査はされない |
+| capture_omit_fields | env / YAML | `[]` | **値を保存しない項目の名前**（保護対象アプリの氏名・電話番号・住所の欄など。`["name", "tel", "address"]`）。フォーム・クエリのパラメータ、JSON のキー（その下も全部）、multipart のパートに効き、イベントには名前と値の形（長さの区分・文字種）だけが残る。攻撃の形をした値は残す。上流へ転送する要求は変えない。環境変数は `TOKIWA_GATE__CAPTURE_OMIT_FIELDS`（JSON リスト）。使えない名前は**起動拒否**。詳細と限界は §3「個人データの項目を保存しない」 |
 | batch_size / flush_interval_seconds | `--batch-size` / `--flush-interval` | 100 / 1.0 | |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | ±10% ジッタ |
 | trust_forwarded_for | `--trust-forwarded-for` | false | 信頼できる LB の背後でのみ |
@@ -161,6 +162,7 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   `gate:headers_truncated`（64 名を超えた・連結を打ち切った。label `gate.header_count`=受信したヘッダ行数, `gate.headers_dropped`, `gate.headers_clipped`）、
   `gate:duplicate_header`（Host・Content-Length・User-Agent・`Sec-Fetch-*` などリストでないヘッダが 2 回以上。label `gate.duplicate_headers`）、
   `gate:too_many_headers`（431）、
+  `gate:fields_omitted`（`gate.capture_omit_fields` の値を落とした。label `gate.omitted_fields` = 適用された設定上の名前。値は入らない）、
   `gate:truncated`（パス・クエリ・ヘッダ値・本文のどれかが先頭 + 末尾の窓を超えて間を省いた。label `gate.truncated` = `query:12345,header:x-note:99,body:5000` のように省いた文字数（本文はバイト数）。値の中にも `...[truncated N chars]...` が残る。#185）、
   `gate:req_encoded`（要求ボディを展開した。label `gate.request_encoding`, `gate.request_body_decoded_bytes`）、
   `gate:req_encoding_unknown`（br・zstd・3 段以上など展開できない符号化。本文は記録しない）、`gate:req_decode_failed`（gzip/deflate と
@@ -188,6 +190,66 @@ DB の増加量（#80）が気になるなら `capture_tail_chars` / `capture_fi
 伏字の前に、ポリシーが配っているハニートークン・AI カナリアの値を生のヘッダ（全部）・クエリ・本文の先頭と末尾から探し（`tokiwa.gate.honeyscan`）、見つけたときだけ資産 ID・枠・位置（ヘッダ名 / クエリのパラメータ名 / 本文）をラベル `gate.honey_refs`（タグ `gate:honey_ref`）で送る。値は送らない（#29、ADR-0010 S2。docs/deception.md §3）。
 
 伏字・切り詰めの前に、変わった値だけを `tokiwa.payload_shapes` で分類し、表示されない攻撃の形（JWT は **ヘッダ部だけ** を読んだ alg none / kid のパス・注入 / jku・x5u / 埋め込み jwk。#50 c）の **種類だけ** をラベル `gate.hidden_signals`（タグ `gate:hidden_signals`）で送る（ADR-0007 C）。取り込み範囲（`capture_body_bytes`）より後ろの本文も流れる途中で最大 64 KiB まで分類する（`body_beyond`）。`secret_param`（`token=` 等の後ろの値）は、分類器が攻撃の形と判定した値だけ伏字にしない（ADR-0007 B。ヘッダ名で伏字にする Cookie 等は対象外）。
+
+### 個人データの項目を保存しない（`capture_omit_fields`、ADR-0011 S2、#156）
+
+上の伏字が消せるのは、**形で分かる**秘密と個人情報（API キー・メール・電話番号など）だけ。氏名・住所・自由文のように決まった形のない
+値は、平文で `events` に残る。どの項目が個人データかは保護対象アプリを知る運用者にしか分からないので、名前で指定してもらい、Gate が
+送信前に値を落とす。
+
+```bash
+TOKIWA_GATE__CAPTURE_OMIT_FIELDS='["name", "tel", "address"]'
+```
+
+```text
+name=山田太郎&tel=090-1234-5678&plan=basic
+  → name=[REDACTED:field:le8:other]&tel=[REDACTED:field:le16:digit-symbol]&plan=basic
+{"user": {"name": "Taro", "age": 41}, "address": {"city": "Tokyo", "zip": "100-0001"}}
+  → {"user": {"name": "[REDACTED:field:le8:latin]", "age": 41}, "address": {"city": "[REDACTED:field:le8:latin]", "zip": "[REDACTED:field:le8:digit-symbol]"}}
+```
+
+- **印の読み方**: `[REDACTED:field:<長さの区分>:<文字種>]`。区分は `le8`・`le16`・`le32`・`le64`・`le128`・`le256`・`le1024`・`gt1024`、文字種は
+  `digit`・`latin`・`other`（かな・漢字など）・`space`・`symbol`。長さを正確に書かないのは、`male` / `female` のように長さだけで値が分かる
+  項目があるため。1 イベントで 65 個目からの値は `*` になる（`[1,1,1,…]` で印のほうが 14 倍に膨らみ、後ろの処理が重くなるのを防ぐ）。
+- **名前の書き方**: アプリが使う名前の **1 部分** を書く。大文字小文字・`_`・`-`・全角は区別しない（`first_name` = `firstName` = `First-Name`）。
+  `tel` は `user[tel]`・`user.tel`・`form1:tel`・JSON の `{"user":{"tel":…}}` に効き、`address` はその下（`address[city]` など）も全部落とす。
+  ワイルドカードは無い。`user[tel]` や `na*` のように決して一致しない書き方は起動を拒否する（効いていないまま保存し続けないため）。
+- **読む場所**: クエリ、フォーム、JSON（NDJSON・Socket.IO の `42[…]` も）、multipart（ファイル名は拡張子だけ残す）、Referer などヘッダ値の中の URL、
+  マークアップの属性、値の中に詰めた文書（`data=%7B%22name%22…`、JSON の文字列の中の JSON。3 段まで。それより深い文書は丸ごと落とす）。
+  `Content-Type` ではなく中身で判定する（JSON をフォームとして送るアプリが多い）。
+- **攻撃の形をした値は残す**（ADR-0011 決定 2。ADR-0007 B と同じ例外）: 検知器はすべてサーバー側にあり、保存された値だけを見る。必ず空になる
+  項目を作ると、そこが攻撃者の隠し場所になる。判定は `tokiwa.payload_shapes` で、検知器と同じだけ復号した値（多重の `%` 表記・`%c0%af`・`&#x3c;`・
+  `\u003c`・全角・SQL コメント）に対して行う。JSON のキー（`$ne`・`__proto__`）と、アップロード検知が見るファイル名（`x.php` など）も残す。
+- **プロンプトインジェクションは種類だけ**: チャット API の `message` は、個人データが入る項目であり、狙われる項目でもある。ただしパターンが普通の文
+  （「New instructions: 6 時以降に電話してください」）にも当たるので、値は残さず `gate.hidden_signals` に `prompt_injection@body` と付ける。サーバーは
+  `detection.llm_app_paths` のパスでだけ数え、`web.masked_payload`（medium、カテゴリ `prompt_injection`）にする。`llm_app.prompt_injection`
+  （強いものは high）は出なくなる。調べるのは 1 イベントで 16,384 文字まで。
+
+**何を失うか（測定）**: 評価用の CI データセット（9,190 イベント、シード 7）の値に当てて、全検知器を前後で比べた。
+
+| 指定した項目 | 値を落としたイベント | アラートが出るイベント | 変わった検知 |
+|---|---|---|---|
+| なし（既定） | 0 | 5,156 | — |
+| 個人項目 21 種（name・email・tel・address・message・comment など） | 383 | 5,156 | `llm_app.prompt_injection` の 38 件（と、それに重なる Sigma 4 ルール）が `web.masked_payload` に変わる。普通のチャット 32 件には何も付かない |
+| すべての項目 | 3,336 | 5,155 | 同上と、`web.xss` が 1 件減る（`javscript:` という綴り間違い） |
+
+評価データの攻撃は分類器を作るときに参考にした既知の形ばかりなので、実際の攻撃で残る割合はこれより低くなりうる。**分類器の知らない形の攻撃を
+対象項目に入れられると、どの検知器にも見えない。** だから既定は空で、指定するのは本当に必要な項目だけにする（`q`・`id`・`url` のような汎用の
+名前は指定しない）。本文の文章を見る Sigma ルールと、値の多様さを数える特徴量（`payload_uniqueness` など）も、対象項目の分だけ粗くなる。
+
+**長い本文**: 本文は先頭と末尾だけを残すので、末尾は値の途中から始まることがある。Gate は間の捨てる部分も流しながら「末尾がどの項目の途中か」
+だけを追う（中身は残さない）。分からなくなったら **末尾を残さない** 側に倒す: JSON が 256 KiB を超えた、UTF-16、エンコードせずにフォームへ貼った JSON
+（`{"`）、4 KiB を超えるパートヘッダ。このときも攻撃の種類は `gate.hidden_signals`（`body_beyond`、先頭から 64 KiB まで）に残る。同じ考え方で、
+1 つの値に 8,192 組を超えるパラメータがあれば、その後ろは丸ごと落とす。解析中に想定外の例外が起きたときは本文（またはその値）だけを落とし、イベントは送る。
+
+**効かないもの**:
+
+- パスの中の値（`/users/yamada`）、XML の要素の中身、CSV、GraphQL のクエリ文に直接書いた引数、名前が値になっている並び
+  （`{"name":"tel","value":"090…"}`。`value` を指定すれば消える）、キーを引用符で囲まない JSON5。
+- ヘッダの値そのもの。`llm.redaction.sensitive_headers` に足す。
+- 他のセンサー（アクセスログ・Zeek・Suricata・Agent）と取り込み API のイベント、指定する前に保存したイベント（`tokiwa data purge` か保持期間で消す）。
+- 属性の中の生の `&`（`name="Smith & Sons"`。整形式の XML なら `&amp;`）は、`&` の後ろが残る。文章の中の URL の対象パラメータは次の `&` まで落とす。
+- フレームワークが名前に接頭辞を付けるとき（例: `1_name`。TODO(verify): どのフレームワークが付けるかは未確認）は、イベントに現れた名前をそのまま指定する。
 
 ## 4. 送信（シッパー）と fail-open
 
@@ -563,6 +625,15 @@ TLS を中継するプロキシ、DNS の乗っ取り）で、ポリシー取得
 | ゲート経由 GET | 530–554 | 40 / 250–265 | 0（約 5000 件 / 50 バッチ） |
 | ゲート経由 POST 2 KB + HTML 注入 | 435 | 57 / 267 | 0 |
 
+**`capture_omit_fields` を設定したときの追加時間**（2026-12-23、同じ種類のサンドボックスで `EventBuilder` だけを計測。未設定なら 0）:
+
+| 入力 | 追加 | 参考: 未設定のときの捕捉全体 |
+|---|---|---|
+| 普通の大きさの要求（本文なしの GET / 205 バイトのフォーム / 1 KiB の JSON。5 項目を指定） | 0.05 / 0.2 / 0.3 ms | 0.3 / 0.6 / 1.7 ms |
+| 8 KiB の本文 + 8 KiB のクエリ（フォーム / JSON、普通の値） | 1.4 ms / 5.8 ms | 20 ms / 14 ms |
+| 同じ大きさで、最も重くなるように作った入力 | 32 ms | 11 ms |
+| 捕捉範囲を超える本文を追う | JSON 約 46 ms/MiB（256 KiB で打ち切るので最大約 12 ms）、フォーム 0〜39 ms/MiB、multipart・マークアップ ほぼ 0 | 9〜57 ms/MiB |
+
 目標（単一プロセス 300 RPS）は満たす。直結との差が小さいのは、負荷生成側（Python/httpx）も律速になっているため。
 
 ```bash
@@ -579,7 +650,8 @@ uv run python scripts/bench_gate.py [--duration 10 --concurrency 32 --inject --p
   TODO(verify): 版ごとの br 対応）を
   確認すること。Gate は br・zstd を展開できない（`gate:req_encoding_unknown` だけ残る）ので、上流がそれらを展開する構成では
   圧縮ボディ内の攻撃は検知されない。
-- 本文の redact は正規表現ベース。未知形式の秘密は残りうる。`capture_body_bytes=0` で本文捕捉を止められる。
+- 本文の redact は正規表現ベース。未知形式の秘密は残りうる。`capture_body_bytes=0` で本文捕捉を止められる。氏名・住所など形のない個人データは
+  `capture_omit_fields` で項目ごとに止める（§3。効かない場所の一覧もそこ）。
 - ディスク退避（§4）のファイルは**平文**で、保存時の暗号化は未実装（Issue #245 の C）。伏字の取りこぼしはディスクにも残る。置き場所・権限・撤去は §4「ディスク退避の保存データの扱い」。
 - 多段構成（CDN → LB → Gate）は `trusted_proxies` に両段を列挙すれば扱える（監査 #22）。列挙しない段の出口 IP が送信元に見える。
 - ヘッダを少しずつ送る slowloris は uvicorn（0.54 にヘッダ読み取りタイムアウトが無い）の段階で起き、Gate では防げない（監査 #39）。

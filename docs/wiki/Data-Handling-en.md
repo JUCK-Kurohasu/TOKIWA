@@ -30,7 +30,7 @@ It is based on the v0.1.0 code and default settings. Anything that could not be 
 
 | Sensor (dataset) | Stored | Redacted | Not stored |
 |---|---|---|---|
-| **Gate** (`gate.http`) | Source / destination IP and port, method, Host, path, query, request headers (up to 64 names; those used for detection are kept wherever they appear) and their order, User-Agent, Referer, Content-Type, **the first `gate.capture_body_bytes` (default 4,096) bytes of text bodies and, for long bodies, the last `gate.capture_tail_chars` (default 4,096) bytes**, body size, status, response size and Content-Type, duration | Values of the headers in `llm.redaction.sensitive_headers` (`Authorization`, `Cookie`, ...) and the "Redacted" items below | Response bodies, response headers (other than Content-Type), binary bodies (only the size is recorded), headers beyond 64 names (only the tag `gate:headers_truncated` and the header count remain) |
+| **Gate** (`gate.http`) | Source / destination IP and port, method, Host, path, query, request headers (up to 64 names; those used for detection are kept wherever they appear) and their order, User-Agent, Referer, Content-Type, **the first `gate.capture_body_bytes` (default 4,096) bytes of text bodies and, for long bodies, the last `gate.capture_tail_chars` (default 4,096) bytes**, body size, status, response size and Content-Type, duration | Values of the headers in `llm.redaction.sensitive_headers` (`Authorization`, `Cookie`, ...), values of the fields named in `gate.capture_omit_fields` (none by default) and the "Redacted" items below | Response bodies, response headers (other than Content-Type), binary bodies (only the size is recorded), headers beyond 64 names (only the tag `gate:headers_truncated` and the header count remain) |
 | **Gate decoy serving** (`gate.deception`) | One more record with the same HTTP content as above (including values typed into a decoy login form) | Same as above | Same as above (these requests are not forwarded to the protected app) |
 | **nginx / Caddy** (`nginx.access` / `caddy.access`) | Source IP and port, method, Host, path, query, headers present in the log, status, size, duration, the original log line (`raw`, after redaction, up to 4 KB) | Header values (as above), values of keys such as `password`, `token`, `cookie`, authenticated user names (nginx `remote_user`, Caddy `user_id`), and the "Redacted" items below | Request bodies (access logs do not contain them) |
 | **Zeek** (`zeek.conn` / `zeek.http` / `zeek.notice`) | Connections (IP, port, bytes, state), HTTP (path, query, UA, Referer, status), notices, the original line (`raw`, up to 4 KB) | Values of keys such as `password` and `username`, and the "Redacted" items below | Logs other than these three |
@@ -54,6 +54,7 @@ Redacted values are replaced with `[REDACTED:<type>]`.
 | Japanese phone numbers (fixed, mobile 070/080/090, IP phone 050, with or without hyphens, `+81` forms; `mask_phones`, default ON). Numbers inside a path (`/users/0312345678`) and ids with a leading 0 are not covered | |
 | My Number (12 digits whose check digit matches; `mask_my_number`, default ON; about 1 in 11 other 12-digit ids is caught too) | |
 | A private key whose `END` line was cut off (masked from `BEGIN` to the end of the string) | |
+| At the Gate, values of the fields named in `gate.capture_omit_fields` (none by default; this is how to stop personal data without a fixed form, such as names and addresses) | Even in a named field: values in the shape of an attack, values inside a path, the text of XML elements, CSV |
 
 ### Where data is copied inside the server
 
@@ -79,6 +80,7 @@ The same personal data is copied into several tables during detection and triage
 ```bash
 # Pass to the Gate process
 export TOKIWA_GATE__CAPTURE_BODY_BYTES=0   # do not store bodies (only the size is recorded); same as --capture-body-bytes 0
+export TOKIWA_GATE__CAPTURE_OMIT_FIELDS='["name","tel","address"]'   # do not store the values of the fields with these names
 # Add headers whose values are masked entirely (list the 7 defaults again as well)
 export TOKIWA_LLM__REDACTION__SENSITIVE_HEADERS='["authorization","cookie","set-cookie","proxy-authorization","x-api-key","x-auth-token","x-csrf-token","x-forwarded-user"]'
 
@@ -87,6 +89,16 @@ export TOKIWA_AGENT__CONNECTIONS=false     # do not send new TCP connections
 export TOKIWA_AGENT__HOST_SENSOR=false     # do not send listening ports and process information
 ```
 
+- **`gate.capture_omit_fields`** takes the names of the fields that hold personal data in the forms, queries, JSON and multipart bodies of your application. What is stored is the
+  name, a length bucket and the kinds of characters, as in `name=[REDACTED:field:le8:latin]` (the request forwarded to the application is unchanged).
+  - **How to write them**: one part of a name. `tel` covers `user[tel]`, `user.tel` and `{"user":{"tel":...}}` in JSON; `address` also covers everything below it.
+    Case, `_` and `-` are ignored. A spelling that could never match, such as `user[tel]` or `na*`, is an error at startup.
+  - **Values in the shape of an attack are kept** (SQLi, XSS, ...). Detection reads what the server stores, so a field that is always empty would be a place for attackers to hide.
+    Conversely, an attack whose shape TOKIWA does not know cannot be detected inside a named field. Name only the fields you really need to.
+  - **If you name fields of an LLM application such as `message`**: a prompt injection is reported by its class, without the value. The detection changes from `llm_app.prompt_injection`
+    to `web.masked_payload` (medium).
+  - **Not covered**: values inside a path (`/users/yamada`), the text of XML elements, CSV, arguments written directly into a GraphQL query,
+    lists in which the name is itself a value (`{"name":"tel","value":"..."}`), events of other sensors and of the ingest API, and events stored before you named the field.
 - If you add `deception.canary_header` (default `X-Debug-Auth`) to `sensitive_headers`, AI canaries can no longer be detected.
 - Do not put Cookie, Authorization or request bodies into the nginx `log_format` (see the note in `lab/nginx/tokiwa-json.conf`).
 - Turning `mask_ips` ON can affect detection and response proposals, so try it in a test environment first (the extent of the impact is unverified).
@@ -237,7 +249,7 @@ Which laws and rules apply, and what they require, must be determined by the org
 The following is a list of general points and is not exhaustive.
 
 - **Purpose of use**: Do you need to specify, notify or publish that data about users of the protected app (form input, IP addresses, etc.) is used for security monitoring?
-- **Minimal collection**: Is storing bodies (`gate.capture_body_bytes`) necessary? Are there unnecessary items in log formats or headers?
+- **Minimal collection**: Is storing bodies (`gate.capture_body_bytes`) necessary? Which fields need not be stored (`gate.capture_omit_fields`)? Are there unnecessary items in log formats or headers?
 - **Providing data to others**: Does sending to the LLM provider or notification services count as outsourcing, provision to a third party, or a transfer abroad? What are the recipients' retention periods and conditions for secondary use?
 - **Retention period**: How many days to keep data. Decide whether the default retention periods (`retention.*`) are enough, and how to handle what is not deleted by default, such as the audit log.
 - **Access rights**: Who gets `viewer` or higher. Manage access on the assumption that reads are not recorded.

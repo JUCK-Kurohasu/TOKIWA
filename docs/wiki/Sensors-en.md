@@ -81,6 +81,7 @@ Settings take precedence in this order: "CLI flags > environment variables `TOKI
 | capture_body_bytes | `--capture-body-bytes` | 4096 | Number of leading bytes of the request body to capture (0 disables capture) |
 | capture_field_chars | (environment variable / YAML) | 8192 | Number of leading characters kept after redaction for paths, queries and header values. Separate from `llm.redaction.max_field_chars` |
 | capture_tail_chars | (environment variable / YAML) | 4096 | Number of trailing characters kept in addition to the head, for the above and for the body (bytes for the body). 0 keeps only the head. Keep it equal to the server's `detection.web.max_inspect_chars` / `inspect_tail_chars`. Storage grows only for requests with long values |
+| capture_omit_fields | (environment variable / YAML) | `[]` | List of names of fields whose value is not stored (names, phone numbers, ...: `TOKIWA_GATE__CAPTURE_OMIT_FIELDS='["name","tel"]'`). Events that lost a value carry the tag `gate:fields_omitted` and the label `gate.omitted_fields` (the configured names only). For the limits see [Data handling](Data-Handling-en) |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | How often to pull the policy (±10% jitter; minimum 0.5). **The upper bound of the delay before an approved block takes effect is about "this value × 1.1"**. Shortening it increases load on the server. The server reads the same `TOKIWA_GATE__POLICY_REFRESH_SECONDS` to decide when a Gate has gone silent (12 × this value, at least 120 s), so when lengthening it set the same value on the server too. See [Response](Response-en) |
 | trust_forwarded_for | `--trust-forwarded-for` | false | Take the source IP from `X-Forwarded-For` (only from `trusted_proxies` peers; read from the right, skipping trusted proxies) |
 | max_request_headers | — (`TOKIWA_GATE__MAX_REQUEST_HEADERS`) | 100 | Requests with more header lines than this get 431 instead of being forwarded (0 disables) |
@@ -168,7 +169,7 @@ Operational knobs that exist only on the CLI: `--upstream-timeout` (30 seconds),
   go first. The number dropped is reported with the next batch that reaches the server as a `gate.health` event, which raises the
   detection `sensor.events_dropped`.
 - **Hidden attack shapes**: when a value the Gate masked or cut (a Cookie / `X-Api-Key` value, the part past a size limit, body bytes past the
-  captured prefix) had the shape of SQLi, XSS, command injection, etc. (for an Authorization header or a JWT in `token=`, shapes read from the header part alone: alg none, a `kid` path, `jku`, and so on), the Gate sends only the class, never the value, in the label
+  captured prefix, or a prompt injection in a field named in `capture_omit_fields`) had the shape of SQLi, XSS, command injection, etc. (for an Authorization header or a JWT in `token=`, shapes read from the header part alone: alg none, a `kid` path, `jku`, and so on), the Gate sends only the class, never the value, in the label
   `gate.hidden_signals` (e.g. `sqli@header:cookie`, `jwt_alg_none@header:authorization`) with tag `gate:hidden_signals`, and the detection `web.masked_payload` (medium) fires.
   The label is ignored on events sent with a token without the `gate` scope.
 - A value after `token=`, `password:` etc. is left unmasked only when it has an attack shape, so the detectors can inspect it (headers masked

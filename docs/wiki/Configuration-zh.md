@@ -210,6 +210,7 @@ deception:
 | `gate.token_file` | 无 | 保存 API 令牌的文件。变化时和收到 401 时重新读取（轮换时无需重启）。可读时优先于 `ingest_token` |
 | `gate.capture_body_bytes` | 4096 | 捕获请求体的前多少字节 |
 | `gate.capture_field_chars` / `gate.capture_tail_chars` | 8192 / 4096 | 路径、查询、请求头的值（以及请求体）保留的开头 / 结尾字符数。超出时省略中间部分，并在标签 `gate:truncated` 和标注 `gate.truncated` 中记录省略的量。请设为与服务器的检查范围（`detection.web.max_inspect_chars` / `inspect_tail_chars`）相同的值。与 `llm.redaction.max_field_chars` 无关 |
+| `gate.capture_omit_fields` | `[]` | **不保存其值的字段名称**（例如 `["name","tel","address"]`）。按表单、查询、JSON、multipart 中的名称，指定被保护应用中存放姓名、电话号码、住址等的字段。事件中只保留名称和值的形态（`[REDACTED:field:le16:digit-symbol]`），转发给上游的请求不变。不区分大小写、`_` 和 `-`，`address` 也包含其下的所有字段。`user[tel]`、`na*` 这样的写法会在启动时报错。具有攻击形态的值会为检测而保留。限制请参阅 [数据处理](Data-Handling-zh) |
 | `gate.trust_forwarded_for` | false | 信任 `X-Forwarded-For` |
 | `gate.max_request_headers` | 100 | 请求头行数超过此值的请求不转发给上游，返回 431（0 表示不限制） |
 | `gate.forward_client_headers` | `[]` | 默认会移除的 `X-Real-IP`、`Forwarded`、`CF-Connecting-IP`、`X-Original-URL` 等请求头中，要原样转发给上游的那些（仅限前置的可信代理所添加的） |
