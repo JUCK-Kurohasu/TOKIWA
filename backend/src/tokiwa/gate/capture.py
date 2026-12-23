@@ -3,31 +3,39 @@
 The gate is the only sensor that sees request *bodies* (access logs do not), which is what makes payload-level
 detection (SQLi in JSON, prompt injection in chat APIs, credential stuffing) possible. Because bodies and
 headers are attacker-controlled *and* may contain real user secrets, everything goes through
-:mod:`tokiwa.llm.redact` here, before the event ever leaves the gate process.
+:mod:`tokiwa.llm.redact` here, before the event ever leaves the gate process. The fields an operator does not want
+stored (``gate.capture_omit_fields``) lose their value first (:mod:`tokiwa.gate.minimise`).
 """
 
 from __future__ import annotations
 
 import codecs
+import logging
 import re
 import time
 import zlib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 
 from tokiwa import payload_shapes
 from tokiwa.config import GateSettings, RedactionSettings
 from tokiwa.deception import honey_label
 from tokiwa.gate.honeyscan import HoneyScanner
+from tokiwa.gate.minimise import GapScan, Hits, Minimiser
 from tokiwa.gate.netmatch import parse_ip
 from tokiwa.llm.redact import redact_headers, redact_text
 from tokiwa.schemas.events import DeceptionInfo, Endpoint, Event, EventKind, HttpInfo
 from tokiwa.schemas.response import DecoyRoute
 from tokiwa.util import utcnow
 
+log = logging.getLogger(__name__)
+
 DATASET_HTTP = "gate.http"
 DATASET_DECEPTION = "gate.deception"
+# gate.capture_omit_fields that applied to the event (the configured names, comma-separated; never a value).
+OMITTED_FIELDS_LABEL = "gate.omitted_fields"
 # Distinct header names kept per event. The web detectors inspect the first 64 entries of ``http.headers``
 # (``detect.web_common.MAX_HEADERS``), so a larger map would hide its tail from them anyway.
 MAX_CAPTURED_HEADERS = 64
@@ -298,21 +306,28 @@ class BodyCapture:
     it entirely, the event says which attack shapes were beyond the limit (classes only). The tail (audit #185)
     makes the common layout "padding, then the payload" visible to the signature detectors themselves; a body that
     fits in head + tail is kept whole (``gap`` = 0, ``prefix`` is all of it).
+
+    ``follow`` (with ``gate.capture_omit_fields``): called with the head once something lies between it and the tail.
+    The scan it returns sees every byte that is not kept, so that it knows which field the tail starts in.
     """
 
     __slots__ = (
         "_buf",
+        "_follow",
         "_scan_tail",
         "_scanned",
         "_tail",
         "beyond_classes",
         "complete",
+        "gap_scan",
         "limit",
         "size",
         "tail_limit",
     )
 
-    def __init__(self, limit: int, tail_limit: int = 0) -> None:
+    def __init__(
+        self, limit: int, tail_limit: int = 0, follow: Callable[[bytes], GapScan] | None = None
+    ) -> None:
         self.limit = max(0, limit)
         self.tail_limit = max(0, tail_limit) if self.limit else 0  # limit 0 = capture off, tail included
         self._buf = bytearray()
@@ -322,6 +337,22 @@ class BodyCapture:
         self.beyond_classes: set[str] = set()
         self._scanned = 0
         self._scan_tail = ""  # end of the previous chunk, so a payload split across chunks is still seen
+        self._follow = follow
+        self.gap_scan: GapScan | None = None  # None: nothing between head and tail yet, or not followed
+
+    def _follow_gap(self, rest: bytes) -> None:
+        """Show the scan the bytes that ``rest`` pushes out of the tail window (they are kept nowhere)."""
+        leaving = len(self._tail) + len(rest) - self.tail_limit
+        if self._follow is None or leaving <= 0:
+            return
+        try:
+            if self.gap_scan is None:
+                self.gap_scan = self._follow(self.head)
+            self.gap_scan.feed(bytes(self._tail[:leaving]) + rest[: max(0, leaving - len(self._tail))])
+        except Exception:
+            # Capture must never break proxying; without a scan the tail is left out of the event.
+            log.exception("gate: lost the position in a request body (gate.capture_omit_fields)")
+            self._follow = self.gap_scan = None
 
     def feed(self, chunk: bytes) -> None:
         if not chunk:
@@ -334,6 +365,7 @@ class BodyCapture:
         else:
             rest = chunk
         if rest and self.tail_limit:
+            self._follow_gap(rest)
             self._tail += rest[-self.tail_limit :]
             if len(self._tail) > self.tail_limit:
                 del self._tail[: -self.tail_limit]
@@ -586,6 +618,7 @@ class EventBuilder:
         capture_field_chars: int = GateSettings.model_fields["capture_field_chars"].default,
         capture_tail_chars: int = GateSettings.model_fields["capture_tail_chars"].default,
         honey: Callable[[], HoneyScanner] | None = None,
+        omit_fields: Iterable[str] = (),
     ) -> None:
         self.sensor_id = sensor_id
         # The scanner of the installed policy (#29); a callable, because the policy changes while the builder lives.
@@ -599,6 +632,17 @@ class EventBuilder:
         self.field_redaction = redaction.model_copy(update={"max_field_chars": 0})
         # e.g. the deception canary header: following the AI-canary instruction must stay visible (#140)
         self.priority_headers = PRIORITY_HEADERS | {h.strip().lower() for h in priority_headers if h.strip()}
+        # gate.capture_omit_fields (ADR-0011 S2). None without any: the capture is then exactly what it was before.
+        names = list(omit_fields)
+        self.minimiser = Minimiser(names) if names else None
+
+    def body_capture(self, content_type: str | None) -> BodyCapture:
+        """The capture for one request body; it follows the part that is not kept when fields have to be left out."""
+        follow = None
+        # A binary body is not shown at all, so there is nothing to follow it for.
+        if self.minimiser is not None and classify_content_type(content_type) is not False:
+            follow = partial(self.minimiser.follow, content_type)
+        return BodyCapture(self.capture_body_bytes, self.capture_tail_chars, follow)
 
     def capture(self, ex: Exchange) -> HeaderCapture:
         """Capture the headers and mark the exchange when the capture is incomplete or the block is malformed."""
@@ -645,12 +689,15 @@ class EventBuilder:
         masked = redact_text(text, self.field_redaction)
         return None if masked is None else self._clip_field(masked, where, cuts)
 
-    def _body_tail(self, ex: Exchange, content_type: str | None, body: DecodedBody) -> str | None:
+    def _body_tail(
+        self, ex: Exchange, content_type: str | None, body: DecodedBody, hits: Hits, cuts: dict[str, int]
+    ) -> str | None:
         """The masked text of the body's last bytes (with a truncation marker in front), or None.
 
         Only for an unencoded textual body with something between the head and the tail: an encoded body (the tail
         of a gzip stream cannot be inflated) and binary data stay head-only. The tail is masked on its own, after
-        its first partial token was dropped (:func:`trim_tail_start`), with the same settings as the head.
+        its first partial token was dropped (:func:`trim_tail_start`), with the same settings as the head. With
+        ``gate.capture_omit_fields`` a tail whose position in the body is unknown is not kept (a bare marker instead).
         """
         tail = ex.body.tail
         if not tail or body.status != "identity":
@@ -660,7 +707,20 @@ class EventBuilder:
             return None
         decoded, skipped = decode_tail(tail)
         text, dropped = trim_tail_start(decoded)
-        left_out = ex.body.gap + skipped + len(dropped.encode("utf-8", "replace"))
+        lead = dropped.encode("utf-8", "replace")
+        if self.minimiser is not None:
+            kept, scan = None, ex.body.gap_scan
+            hits.steps = 0
+            try:
+                if scan is not None:
+                    kept = scan.tail(tail[:skipped] + lead, text.encode("utf-8", "replace"), hits)
+            except Exception:  # costs the tail, not the event
+                log.exception("gate: the end of a request body is left out (gate.capture_omit_fields)")
+            if kept is None:
+                cuts["body"] = ex.body.gap + len(tail)
+                return f"...[truncated {cuts['body']} bytes]"
+            text = kept.decode("utf-8", "replace")
+        left_out = ex.body.gap + skipped + len(lead)
         return f"...[truncated {left_out} bytes]...{redact_text(text, self.field_redaction) or ''}"
 
     def http_info(
@@ -680,21 +740,42 @@ class EventBuilder:
             )
         # An unsupported coding stays opaque bytes: sniffing them could only produce garbage "text".
         text = body_text(body.data, body.truncated, content_type) if body.status != "unknown" else None
+        # ADR-0011 S2: leave out the values of gate.capture_omit_fields, then mask, then cut. The raw values are still
+        # needed below, to say which attack shapes and honey values were in what the event does not show.
+        kept_headers, kept_query, kept_text = headers, ex.query, text
+        omitted = Hits()
+        if self.minimiser is not None:
+            kept_headers = {}
+            for k, v in headers.items():
+                omitted.where = f"header:{k[:48]}"
+                kept_headers[k] = self.minimiser.url(v, omitted)
+            omitted.where = "query"
+            kept_query = self.minimiser.url(ex.query, omitted)
+            omitted.where = "body"
+            if text:
+                kept_body = self.minimiser.body(body.data, content_type, omitted)
+                if kept_body != body.data:
+                    kept_text = decode_prefix(kept_body, body.truncated)
         cuts: dict[str, int] = {}
         shown_headers = {
             k: self._clip_field(v, f"header:{k[:48]}", cuts)
-            for k, v in redact_headers(headers, self.field_redaction).items()
+            for k, v in redact_headers(kept_headers, self.field_redaction).items()
         }
-        shown_body = redact_text(text, self.field_redaction) if text else None
-        shown_tail = self._body_tail(ex, content_type, body) if text else None
+        shown_body = redact_text(kept_text, self.field_redaction) if kept_text else None
+        shown_tail = self._body_tail(ex, content_type, body, omitted, cuts) if text else None
         if shown_body is not None and shown_tail is not None:
             shown_body += shown_tail
         if shown_body is not None and ex.body.gap:
-            cuts["body"] = ex.body.gap
+            cuts.setdefault("body", ex.body.gap)
         shown_path = self._field(ex.path, "path", cuts) or ""
-        shown_query = self._field(ex.query, "query", cuts) if ex.query else None
-        self._mark_hidden(ex, shown_path, shown_query, shown_headers, text, shown_body, shown_tail)
+        shown_query = self._field(kept_query, "query", cuts) if ex.query else None
+        self._mark_hidden(
+            ex, shown_path, shown_query, shown_headers, text, shown_body, shown_tail, omitted.signals
+        )
         self._mark_honey(ex, text, ex.body.tail if text and body.status == "identity" else b"")
+        if omitted:
+            ex.tag("gate:fields_omitted")
+            ex.labels[OMITTED_FIELDS_LABEL] = ",".join(sorted(omitted))[:512]
         if cuts:
             ex.tag("gate:truncated")
             ex.labels["gate.truncated"] = ",".join(f"{k}:{n}" for k, n in sorted(cuts.items()))[:512]
@@ -708,7 +789,7 @@ class EventBuilder:
             header_order=order,
             user_agent=shown_headers.get("user-agent"),
             referrer=shown_headers.get("referer"),
-            content_type=content_type,
+            content_type=kept_headers.get("content-type"),
             request_body_size=body_size,
             request_body=shown_body,
             status=ex.status,
@@ -743,15 +824,16 @@ class EventBuilder:
         body: str | None,
         shown_body: str | None,
         shown_tail: str | None = None,
+        more: dict[str, set[str]] | None = None,
     ) -> None:
         """Label the attack shapes that masking or cutting hid from the server (ADR-0007 C; classes only).
 
         Each value is compared with what the event will carry; only a value that changed is scanned, and only
         classes absent from the shown value count, so a payload the detectors can still read is not reported twice.
         Raw header values are taken from the request itself: a Cookie / X-Api-Key value is replaced wholesale,
-        and a header past the captured set is not in the event at all.
+        and a header past the captured set is not in the event at all. ``more``: classes found on the way, by place.
         """
-        hidden: dict[str, set[str]] = {}
+        hidden: dict[str, set[str]] = {where: set(classes) for where, classes in (more or {}).items()}
 
         def note(where: str, classes: set[str]) -> None:
             if classes:

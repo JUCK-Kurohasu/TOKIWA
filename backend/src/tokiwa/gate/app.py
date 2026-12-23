@@ -43,7 +43,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
 from tokiwa.config import ConfigError, GateSettings, RedactionSettings, get_settings, strict_config_enabled
-from tokiwa.gate.capture import BodyCapture, EventBuilder, Exchange, mime_type
+from tokiwa.gate.capture import EventBuilder, Exchange, mime_type
 from tokiwa.gate.honey import honey_key_from
 from tokiwa.gate.inflight import InflightTracker, progress_event
 from tokiwa.gate.netmatch import IpTable, client_bucket_key, parse_ip, resolve_forwarded_client
@@ -217,6 +217,7 @@ class Gate:
             priority_headers=(get_settings().deception.canary_header,),
             # #29: the honey values of the installed policy, looked for in the raw request before redaction.
             honey=lambda: self.policy.current.honey,
+            omit_fields=settings.capture_omit_fields,
         )
         self._pass_through = frozenset(
             h.strip().lower().encode("latin-1") for h in settings.forward_client_headers if h.strip()
@@ -483,8 +484,8 @@ class Gate:
             server_ip=server[0],
             server_port=server[1],
             http_version=scope.get("http_version"),
-            body=BodyCapture(self.settings.capture_body_bytes, self.settings.capture_tail_chars),
         )
+        ex.body = self.builder.body_capture(ex.header("content-type"))
         if self.settings.trust_forwarded_for:
             xff = ", ".join(v.decode("latin-1") for k, v in headers if k.lower() == b"x-forwarded-for")
             client_ip, ex.forwarded_trusted = resolve_forwarded_client(ex.peer_ip, xff, self._trusted_proxies)

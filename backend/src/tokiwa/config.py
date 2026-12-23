@@ -755,6 +755,15 @@ class GateSettings(BaseModel):
     # sees: llm.redaction.max_field_chars still sizes the prompts. 0 for the tail = head only.
     capture_field_chars: int = Field(default=8192, ge=64)
     capture_tail_chars: int = Field(default=4096, ge=0)
+    # ADR-0011 decision 2 (audit #156): fields of the protected application whose value an event must not keep, e.g.
+    # ["name", "tel", "address"] - form / query parameters, JSON keys (with everything below them) and multipart parts.
+    # The event keeps the name and the shape of the value ("[REDACTED:field:le16:digit-symbol]": a length bucket and
+    # the kinds of characters). A value in an attack shape (tokiwa.payload_shapes) stays, so the server's detectors still
+    # see it; an attack the classifier does not know is invisible in a named field, hence empty by default. One name per
+    # entry, as the application writes it; case, "_" and "-" do not matter, and "tel" also covers user[tel], user.tel and
+    # form1:tel. No wildcards. Headers: llm.redaction.sensitive_headers. Not covered: values in the path, XML elements,
+    # CSV, inline GraphQL arguments, and events of other sensors (docs/gate.md section 3; cost: section 7).
+    capture_omit_fields: list[str] = Field(default_factory=list)
     batch_size: int = 100
     flush_interval_seconds: float = 1.0
     policy_refresh_seconds: float = 5.0
@@ -859,6 +868,31 @@ class GateSettings(BaseModel):
     # 0 = no spool (memory only, as before). A directory that cannot be written is a warning, not an error.
     spool_max_mb: int = Field(default=256, ge=0, le=100_000)
     spool_dir: Path | None = None
+
+    @field_validator("capture_omit_fields")
+    @classmethod
+    def _check_omit_fields(cls, value: list[str]) -> list[str]:
+        """Refuse an entry that can never match a field: a typo must not silently go on storing the values."""
+        out: list[str] = []
+        for raw in value:
+            name = raw.strip()
+            if not name.strip("_- "):
+                raise ValueError("capture_omit_fields has an empty entry")
+            if len(name) > 128:
+                raise ValueError(f"capture_omit_fields entry {name[:40]!r}... is longer than 128 characters")
+            if any(c in "[].$:/" for c in name):
+                raise ValueError(
+                    f"capture_omit_fields entry {name!r}: write one part of the name ('tel' covers user[tel], "
+                    "user.tel, form1:tel and /user/tel)"
+                )
+            if any(c in "*?%&=;,<>(){}#'\"\\" or not c.isprintable() for c in name):
+                raise ValueError(
+                    f"capture_omit_fields entry {name!r}: only a plain field name is allowed (no wildcards, no "
+                    "percent-encoding, no control characters)"
+                )
+            if name not in out:
+                out.append(name)
+        return out
 
 
 class AgentSettings(BaseModel):
