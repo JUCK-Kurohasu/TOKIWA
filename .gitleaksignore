@@ -8,6 +8,8 @@
 #   postgres; docs/audit/2026-11/repro: the audit's lab reproduction scripts (dummy passwords, an alg=none JWT probe).
 #   2026-12-22: backend/tests/llm/test_redact_coverage.py private-key - a dummy, truncated PEM block (placeholder
 #   base64, not a key) that tests the masking of a key cut off before its END line (#36).
+#   2026-12-23: backend/tests/gate/test_gate_minimise.py jwt - an unsigned token, {"alg":"none"} {"sub":"admin"}, as an
+#   attacker sends it: the test that such a value is kept when its field is not stored (ADR-0011 S2).
 #   The values themselves are not repeated here: this file is scanned too.
 # A new finding: fix it (rotate the secret) or, if it is test data, add its fingerprint here with the same care.
 038f71318a6b0d6c7991d5ee5b9374b0dd6c2d67:backend/tests/gate/test_gate_app.py:jwt:28
@@ -27,6 +29,7 @@
 759a7215c2dd3bc491f0aa703e36fe2d8d85d2d0:backend/tests/gate/test_gate_hidden_signals.py:generic-api-key:156
 79f7632e1103986e549b64bba64ddce9ed25f590:backend/tests/gate/test_gate_htmlcheck_server_content.py:generic-api-key:127
 7df3dbc8d01b12b5040e3ff98938cf5b687d99ed:backend/tests/eval/test_sim.py:generic-api-key:70
+99b4e2768de60f3ecaf665303fded2682f978835:backend/tests/gate/test_gate_minimise.py:jwt:661
 9e76359fb84bd788fa211f185812e3cf2b2318f0:backend/tests/sensors/test_sensor_cmdline.py:curl-auth-user:29
 9e76359fb84bd788fa211f185812e3cf2b2318f0:backend/tests/sensors/test_sensor_cmdline.py:curl-auth-user:30
 a871baa8dfb0d19a80e41833fb523d3a1c632a0c:backend/tests/sigma/test_sigma_api.py:generic-api-key:41
