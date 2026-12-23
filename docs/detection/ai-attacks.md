@@ -83,6 +83,33 @@ ingest → pipeline.process_events
   現在窓のスコアは `features.ai_score_current`。
 - 大きいセッション（≥128 観測）への少量追加は最短 2 s 間隔で再スコア（stale 扱い、永続化前に必ず再計算）。
 
+### 資格情報の参照があるとき（`aidetect/credentials.py`、ADR-0009 S3、#49・#192）
+
+セッションのキーは「送信元アドレス + クライアントの指紋」なので、同じ NAT の後ろで同じスクリプトを動かす人たちは 1 つのセッションに混ざる。
+何人分もの要求を合わせると「まとまって来て、間が空く」リズムになり、LLM エージェントに似る。Gate に `gate.credential_ref_key` を設定すると
+（[gate.md](../gate.md) §3）、イベントのラベル `gate.credential_ref` で資格情報の違いが分かるので、次の 3 つの規則で扱う。ラベルが無ければ何も変わらない。
+
+**アドレスとクライアントで決まる「共有セッション」は、今までどおりすべての要求を見る。その上に、行いの良い資格情報の「専用セッション」を重ねる。**
+
+| 規則 | 条件 | 判定に使う要求 |
+|---|---|---|
+| 1. 別々に判定 | 敵対的なものが 1 つも無い | 共有セッションに残っている要求を、サイトが受け入れた（2xx / 304 が 1 件以上）資格情報ごとに採点し、最も高い点を採る。受け入れられていない要求は 1 組にまとめる |
+| 2. 専用セッション | 受け入れられた要求が 5 件あり、怪しいことをしていない資格情報 | その資格情報の要求だけ。**最初の怪しい要求で終わり、その資格情報には二度と作らない** |
+| 3. 全体で判定 | 敵対的なものが 1 つでもある、またはクライアントが AI を名乗っている | 専用セッションに入った分も含む全要求（参照が無いときと同じ） |
+
+- **怪しい**（規則 2）: 攻撃マーカー、クライアントが自分から探しに行った要求（OpenAPI・robots.txt・sitemap・MCP など。ページが読み込む JS は除く）、
+  カナリア・デコイへの接触。
+- **敵対的**（規則 3）: 攻撃マーカー、AI エコシステムの探索（`ai-plugin.json`・MCP・`llms.txt`・`agent.json`）、カナリア・デコイへの接触、追い出し前の
+  セッションから引き継いだこれらの件数。
+  OpenAPI の取得だけ、資格情報の拒否だけでは敵対的としない（CI の契約テストや、期限切れのトークンで戻ってきた人たちも同じ形になる）。
+
+**なぜ「資格情報ごとに 1 セッション」にしないか。** 資格情報を選ぶのはクライアントだから。要求ごとに違うトークンを作って送れば、要求の数だけ短い
+セッションができ、どれも判定に届かない。ADR-0008 A で User-Agent について塞いだのと同じ穴になる。規則 3 があると、攻撃した時点で共有セッションは
+全要求で判定されるので、要求をいくつの資格情報に散らしても点は変わらない。残りの 2 つの規則が決めるのは、そこに **ほかの誰を巻き込むか** だけ。
+
+**検知器の状態**（`web.bola` の「2 つのアカウントで同じ番号を順にたどる」など）はアドレスとクライアントの単位のまま（`detectkit.actor_session_id`）。
+2 つの資格情報を使う攻撃者の足跡が、専用セッションごとに半分ずつに割れないようにするため。キャンペーン（接頭辞 + ホスト + 指紋）も資格情報に依存しない。
+
 ## 4. 特徴量（`aidetect/features.py`、純粋関数）
 
 | グループ | 特徴量 | 定義 |
@@ -107,6 +134,7 @@ ingest → pipeline.process_events
 | | `semantic_token_ratio` | test/verify/probe 等の「意味のある値」の割合（説明用、重みなし） |
 | 指紋 | `client_family`, `client_tool`, `ai_declared_client`, `header_anomalies`, `llm_sdk_headers`, `has_accept_language` | `aidetect/fingerprints.py` |
 | 外部 | `canary_hits`, `decoy_hits`, `llm_app_prompts`, `ip_tool_fingerprints` | deception / llm_app イベント、同一 IP の非ブラウザ指紋数 |
+| 資格情報 | `credentials` | Gate が参照を付けているときだけ（§3）。種類の数、1 つの資格情報が使われたアドレス数の最大、別々に判定したか、専用セッションの数。点には使わない（共有 API キーによる合流などを調べる材料） |
 
 **変種（variant）の定義**: ペイロード署名（パラメータ値をキー順に連結、256 文字まで）が異なり、パラメータ名の
 Jaccard ≥ 0.5、かつ類似度 `max(trigram Jaccard, 0.85 × overlap 係数)` が 0.15 以上 0.97 未満。
@@ -184,6 +212,8 @@ TODO(verify): システムプロンプト抽出・データ漏えいの ATLAS ID
 
 1. **共有 IP（NAT / VPN / CGNAT / 企業プロキシ）**: キーは IP + 指紋なので、同じ UA の複数人が 1 セッションに混ざる
    （リズム特徴が壊れ、誤って burst/think に見えることも、逆に消えることもある）。`ip_tool_fingerprints` も膨らむ。
+   Gate に `gate.credential_ref_key` を設定すると、違う資格情報を使う人は分けて判定できる（§3、下の 15 と 16）。資格情報を送らない要求と、
+   Gate 以外のセンサーの要求は混ざったまま。
 2. **1 つのエージェントが複数セッションに分かれる**: ARTEX のようにツールごとに UA が違う（curl / python / Playwright）と
    指紋が分かれ、各セッションの証拠が薄まる。`multi_tool_source` で一部補うが、IP 横断の「アクター」集約は未実装。
 3. **遅い人間・速い人間**: Burp Repeater で丁寧に変異させる熟練者は H2 を満たしうる（ただしブラウザ一貫性・バースト
@@ -221,7 +251,18 @@ TODO(verify): システムプロンプト抽出・データ漏えいの ATLAS ID
     **3 要求以上** になったら加算する（ピークスコアは引き継がない。1 要求の別利用者が AI 判定を継承する事故を避けるため）。
     もう 1 つは `ai.semantic_recon` / `ai.adaptive_mutation` の状態キーを IPv6 では /64 + 指紋にしたこと（IPv4 は従来どおりセッション）。
     IP を回す攻撃者のセッション単位のスコアは依然として割れる。アクターグループ（S4）は未実装。
-    `nat_api_scripts`（同一 NAT・同一 UA の API スクリプトと CI 契約テスト）は、いまも AI と誤判定される（ai_score 0.74〜0.79、監査は 0.81）。
+    `nat_api_scripts`（同一 NAT・同一 UA の API スクリプトと CI 契約テスト）は、既定のままでは AI と誤判定される（15/15、最大の ai_score は
+    シードにより 0.74〜0.79。監査は 0.81）。Gate に `gate.credential_ref_key` を設定すると 0/15（最大 0.36〜0.45）になり、ほかの 21 プロファイルの
+    AI 判定は 1 件も変わらない（S3。合成データ 4 シード。測定は ADR-0009 末尾）。
+16. **資格情報で分けたときに残るもの（ADR-0009 S3）**:
+    - **攻撃せずに見て回るだけのエージェントは、資格情報を回すと見つけにくくなる。** 攻撃らしい要求をすべて抜いた評価データで、資格情報を 3 種類
+      交互に使わせると、AI 判定は `ai_agent` 38 → 31/40、`ua_rotating_agent` 106 → 69/120 に減る（`mcp_fetch_agent` は 120 → 120。MCP の探索が
+      敵対的に数えられるため）。攻撃を 1 回でもすれば減らない。IP を変えれば今でも同じことができるので、新しい穴ではなく、同じ穴の別の入口。
+    - **攻撃者と同じアドレス・同じクライアントの人は、まだ巻き込まれうる。** 1 人の攻撃者を利用者 15 人の NAT に混ぜると、攻撃者の点は 0.973〜0.992 の
+      まま変わらず、利用者の要求のうち AI と判定されたセッションに入るものは 100 % → 44 % に減る。残るのは、専用セッションになる前の要求
+      （最初の 4 件）と、OpenAPI の取得などで専用セッションを終えた人の要求。
+    - ログインのたびに Cookie が変わるサイトや短命のトークンでは、1 人が順に複数のセッションになる（一覧が長くなるだけで、判定には響かない）。
+    - 検知器の知らない形の攻撃は「怪しい」と数えられないので、専用セッションは続く。
 
 ## 8. 調整ポイント（どこを触るか）
 
@@ -232,6 +273,7 @@ TODO(verify): システムプロンプト抽出・データ漏えいの ATLAS ID
 | 時計ずれの許容・ライブセッション数 | `detection.max_future_skew_seconds`、`detection.max_live_sessions`（追い出しの走査幅は `aidetect/sessions.py` `EVICT_SCAN`） |
 | 時間帯の境界・変異/探索の窓 | `aidetect/features.py`（`BURST_GAP_S`, `THINK_MIN_S`, `THINK_MAX_S`, `MUTATION_*`, `ADAPTIVE_MIN_GAP_S`, `DISCOVERY_WINDOW_S`） |
 | AI 判定の閾値・アイドル | `config.py` `detection.ai_agent_threshold`, `detection.session_idle_timeout_seconds`（env `TOKIWA_DETECTION__...`） |
+| 資格情報で分ける条件 | `aidetect/credentials.py`（専用セッションに要る受理件数 `MIN_ACCEPTED`、1 アドレスあたりの専用セッション数 `MAX_OWN_SESSIONS`、別々に採点する組の数 `MAX_JUDGED`、覚えておく資格情報の数 `MAX_CREDENTIALS`、`is_suspicious` / `is_hostile`）。どの Cookie・方式を資格情報とみなすかは `credential_ref.py`（`SESSION_COOKIES`・`STATIC_SCHEMES`） |
 | 追い出し後の証拠の引き継ぎ |  `aidetect/sessions.py`（`CARRY_FEATURES`, `CARRY_COUNTER_CAP`, `CARRY_MIN_OWN_REQUESTS`, `DEFAULT_CARRY_TTL_S`、件数上限は `max_carry`） |
 | メモリ・永続化頻度 | `enrich/sessionizer.py` `Sessionizer.max_sessions / max_obs / flush_interval_seconds / flush_max_dirty` |
 | UA / SDK ヘッダ / 探索パスの一覧 | UA は `aidetect/ua_catalog.py` `UA_RULES`（`web.scanner_ua` と共通の唯一の表。スキャナ系は `alert` に重大度を書くと Web 検知器も鳴る。`tests/aidetect/test_ua_catalog.py` に見本 UA の追加が必要）、SDK ヘッダは `aidetect/fingerprints.py`、探索パスは `aidetect/recon.py` `_PATH_RULES` |

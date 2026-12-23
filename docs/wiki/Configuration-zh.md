@@ -211,6 +211,8 @@ deception:
 | `gate.capture_body_bytes` | 4096 | 捕获请求体的前多少字节 |
 | `gate.capture_field_chars` / `gate.capture_tail_chars` | 8192 / 4096 | 路径、查询、请求头的值（以及请求体）保留的开头 / 结尾字符数。超出时省略中间部分，并在标签 `gate:truncated` 和标注 `gate.truncated` 中记录省略的量。请设为与服务器的检查范围（`detection.web.max_inspect_chars` / `inspect_tail_chars`）相同的值。与 `llm.redaction.max_field_chars` 无关 |
 | `gate.capture_omit_fields` | `[]` | **不保存其值的字段名称**（例如 `["name","tel","address"]`）。按表单、查询、JSON、multipart 中的名称，指定被保护应用中存放姓名、电话号码、住址等的字段。事件中只保留名称和值的形态（`[REDACTED:field:le16:digit-symbol]`），转发给上游的请求不变。不区分大小写、`_` 和 `-`，`address` 也包含其下的所有字段。`user[tel]`、`na*` 这样的写法会在启动时报错。具有攻击形态的值会为检测而保留。限制请参阅 [数据处理](Data-Handling-zh) |
+| `gate.credential_ref_key` | 未设置 | 设置后，Gate 会在事件中附加请求凭据（会话 Cookie、`Authorization`、API 密钥）的**带密钥引用**，服务器就能分别判定同一 IP 后面的用户（不会发送凭据的值）。适用于许多人在同一 NAT 后面使用相同脚本的网站。十六进制，至少 16 字节：用 `tokiwa gate derive-key` 生成**专用密钥**，通过环境变量或 `TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE` 传入。同一网站前面的**所有 Gate 使用相同的密钥**，**不要提供给服务器**（与 `deception.gate_derive_key` 相同的值会被拒绝）。引用是可以把同一个人的请求关联起来的假名，另请参阅 [数据处理](Data-Handling-zh) |
+| `gate.credential_ref_cookies` | `[]` | 追加用于此功能的会话 Cookie 名称（例如 `["my_session"]`）。`PHPSESSID`、`JSESSIONID`、`sessionid`、`connect.sid` 等已内置。不要填写值会随每次响应变化的 Cookie |
 | `gate.trust_forwarded_for` | false | 信任 `X-Forwarded-For` |
 | `gate.max_request_headers` | 100 | 请求头行数超过此值的请求不转发给上游，返回 431（0 表示不限制） |
 | `gate.forward_client_headers` | `[]` | 默认会移除的 `X-Real-IP`、`Forwarded`、`CF-Connecting-IP`、`X-Original-URL` 等请求头中，要原样转发给上游的那些（仅限前置的可信代理所添加的） |

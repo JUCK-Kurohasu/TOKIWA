@@ -83,6 +83,7 @@ time-to-first-alert・アブレーションは次の節（#238 / #222 / #239）�
 
 ```bash
 uv run tokiwa sim generate --profile ci --seed 7 --benign-ratio 0.9 --out x.jsonl   # 良性が全体の 90%（攻撃セッションはそのまま）
+uv run tokiwa sim generate --profile ci --seed 7 --credential-refs --out y.jsonl      # Gate に gate.credential_ref_key を設定した場合のデータ
 uv run tokiwa eval multiseed --profile ci --seeds 7-11 --jobs 2                       # 5 シード: seeds.md / seeds.json
 uv run tokiwa eval sweep-ratio --ratio 0.5 --ratio 0.9 --ratio 0.95 --seed 7          # ratio-sweep.md（適合率・再現率 vs 良性比率）
 uv run tokiwa eval ablate --dataset x.jsonl --jobs 3                                  # UA・ヘッダ特徴を外したアブレーション
@@ -93,6 +94,9 @@ uv run tokiwa eval run --dataset x.jsonl --llm live --budget-usd 1 --max-session
   変わらない（ratio を指定しない `ci` データセットはバイト単位で同一）。足した良性は `100.64.0.0/10` から 1 セッション 1 アドレスで、
   /24 がばらける（既存の 3 つのドキュメント用 /24 に数百セッションを詰めると、/24 単位で集計する検知（`web.bola` の campaign 単位など）が
   良性に反応する。それはシミュレータのアドレス設計の副作用で、良性トラフィックの性質ではない）。
+- **`--credential-refs`**（`sim generate`、ADR-0009 S3）: 資格情報を持つ要求に、Gate と同じ計算の参照ラベル `gate.credential_ref` を付ける。鍵は
+  評価専用の固定値（シミュレータが作った偽の資格情報にしか使わないので秘密ではない）。ラベルを除けば同じ seed の `ci` と同じ内容なので、
+  2 つを再生すれば参照の有無だけを比べられる。CI は付けない側（製品の既定）を測る。
 - **`eval sweep-ratio`**: 同じ攻撃セッションに良性を増やして再生し、セッション単位の適合率（medium+ のアラートが付いた攻撃 /
   付いた全セッション）・再現率・FPR・アラート適合率・AI の適合率を出す。誤検知 0 だと点推定の適合率はどの比率でも 1.0 になるので、
   再現率の下限と FPR の上限（95% 区間）から出した「悲観値」と、最大の点から良性比率 0.99 / 0.999 / 0.9999 に外挿した適合率

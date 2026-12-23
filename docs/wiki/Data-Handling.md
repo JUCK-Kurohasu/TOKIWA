@@ -30,7 +30,7 @@ TOKIWA が **何を受け取り、何を保存し、何を外部へ送り、ど�
 
 | センサー（dataset） | 保存するもの | 伏字にするもの | 保存しないもの |
 |---|---|---|---|
-| **Gate**（`gate.http`） | 送信元 / 宛先の IP・ポート、メソッド、Host、パス、クエリ、リクエストヘッダ（64 種類まで。検知に使うヘッダは位置に関係なく残す）とその順序、User-Agent、Referer、Content-Type、**テキスト系ボディの先頭 `gate.capture_body_bytes`（既定 4,096）バイトと、長いボディでは末尾 `gate.capture_tail_chars`（既定 4,096）バイト**、ボディのサイズ、ステータス、応答のサイズと Content-Type、処理時間 | `llm.redaction.sensitive_headers` のヘッダ値（`Authorization`・`Cookie` など）、`gate.capture_omit_fields` で指定した項目の値（既定は指定なし）、下の「伏字になるもの」 | 応答の本文、応答ヘッダ（Content-Type 以外）、バイナリのボディ（サイズだけ記録）、64 種類を超えたヘッダ（タグ `gate:headers_truncated` とヘッダ数だけ残る） |
+| **Gate**（`gate.http`） | 送信元 / 宛先の IP・ポート、メソッド、Host、パス、クエリ、リクエストヘッダ（64 種類まで。検知に使うヘッダは位置に関係なく残す）とその順序、User-Agent、Referer、Content-Type、**テキスト系ボディの先頭 `gate.capture_body_bytes`（既定 4,096）バイトと、長いボディでは末尾 `gate.capture_tail_chars`（既定 4,096）バイト**、ボディのサイズ、ステータス、応答のサイズと Content-Type、処理時間、資格情報の鍵付きの参照（`gate.credential_ref_key` を設定したときだけ） | `llm.redaction.sensitive_headers` のヘッダ値（`Authorization`・`Cookie` など）、`gate.capture_omit_fields` で指定した項目の値（既定は指定なし）、下の「伏字になるもの」 | 応答の本文、応答ヘッダ（Content-Type 以外）、バイナリのボディ（サイズだけ記録）、64 種類を超えたヘッダ（タグ `gate:headers_truncated` とヘッダ数だけ残る） |
 | **Gate のデコイ配信**（`gate.deception`） | 上と同じ HTTP の内容をもう 1 件（デコイのログインフォームに入力された値も含む） | 同上 | 同上（このリクエストは守りたいアプリへ転送されない） |
 | **nginx / Caddy**（`nginx.access` / `caddy.access`） | 送信元 IP・ポート、メソッド、Host、パス、クエリ、ログに含まれるヘッダ、ステータス、サイズ、処理時間、元のログ行（`raw`。伏字の後、4 KB まで） | ヘッダ値（同上）、`password`・`token`・`cookie` などのキーの値、認証ユーザー名（nginx `remote_user`・Caddy `user_id`）、下の「伏字になるもの」 | リクエストボディ（アクセスログには含まれない） |
 | **Zeek**（`zeek.conn` / `zeek.http` / `zeek.notice`） | 接続（IP・ポート・バイト数・状態）、HTTP（パス・クエリ・UA・Referer・ステータス）、notice、元の行（`raw`、4 KB まで） | `password`・`username` などのキーの値、下の「伏字になるもの」 | 上の 3 種類以外のログ |
@@ -99,6 +99,11 @@ export TOKIWA_AGENT__HOST_SENSOR=false     # 待ち受けポートとプロセ�
     `web.masked_payload`（medium）に変わります。
   - **効かないもの**: パスの中の値（`/users/yamada`）、XML の要素の中身、CSV、GraphQL のクエリ文に直接書いた引数、
     `{"name":"tel","value":"..."}` のように名前が値になっている並び、他のセンサーと取り込み API のイベント、指定する前に保存したイベント。
+- **`gate.credential_ref_key`**（既定は未設定）を設定すると、保存するものが 1 つ増えます。資格情報の値は今までどおり伏字のままですが、その鍵付きの参照
+  （`cookie:<16 桁の 16 進>` など）がイベントに残ります。値は戻せないものの、**同じ人の要求を結び付けられる仮名** なので、個人データとしてイベントと同じ
+  保持期間・閲覧権限で扱ってください。
+  - 鍵を持つのは Gate だけです。サーバーの DB を読まれても、鍵がなければ弱いパスワードを 1 つずつ試すことはできません。鍵をサーバー・リポジトリ・バックアップに置かないでください。
+  - 鍵を替えると、その後の参照は前のものと結び付きません（過去のイベントの参照は残ります）。
 - `sensitive_headers` に `deception.canary_header`（既定 `X-Debug-Auth`）を入れると、AI カナリアを検知できなくなります。
 - nginx の `log_format` には Cookie・Authorization・リクエストボディを入れないでください（`lab/nginx/tokiwa-json.conf` の注記）。
 - `mask_ips` を ON にすると、検知や対処の提案に影響しうるため、試験環境で確かめてから使ってください（影響の範囲は未確認）。

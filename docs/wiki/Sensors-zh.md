@@ -81,6 +81,8 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | capture_field_chars | （环境变量 / YAML） | 8192 | 路径、查询、请求头的值在脱敏之后保留的开头字符数。与 `llm.redaction.max_field_chars` 无关 |
 | capture_tail_chars | （环境变量 / YAML） | 4096 | 对于上述内容和请求体，在开头之外额外保留的结尾字符数（请求体为字节）。0 表示只保留开头。请设为与服务器的 `detection.web.max_inspect_chars` / `inspect_tail_chars` 相同的值。只有带有很长值的请求才会增加存储量 |
 | capture_omit_fields | （环境变量 / YAML） | `[]` | 不保存其值的字段名称列表（姓名、电话号码等：`TOKIWA_GATE__CAPTURE_OMIT_FIELDS='["name","tel"]'`）。去掉了值的事件会带有标签 `gate:fields_omitted` 和 label `gate.omitted_fields`（只含所配置的名称）。限制请参阅 [数据处理](Data-Handling-zh) |
+| credential_ref_key | （环境变量 / YAML） | 无 | 用于按凭据分别判定同一 IP 后面用户的密钥（`TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE`）。事件会带有 label `gate.credential_ref`（只含种类和 16 位引用）。密钥的指纹显示在 `/__tokiwa/health` 的 `credential_ref_key` 中，可用来比对同一网站前面的各个 Gate。密钥的生成方法和注意事项请参阅 [配置参考](Configuration-zh) |
+| credential_ref_cookies | （环境变量 / YAML） | `[]` | 追加用于此功能的会话 Cookie 名称 |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | 拉取策略的间隔（±10% 的抖动；下限 0.5）。**已批准的封禁生效前的延迟上限约为“此值 × 1.1”**。缩短会增加服务器负载。服务器也读取同一个 `TOKIWA_GATE__POLICY_REFRESH_SECONDS`，用来判断 Gate 是否已中断（此值的 12 倍，最短 120 秒），因此延长时服务器端也要设置相同的值。参见 [处置](Response-zh) |
 | trust_forwarded_for | `--trust-forwarded-for` | false | 从 `X-Forwarded-For` 确定来源 IP（仅限 `trusted_proxies` 中的对端；从右向左读取并跳过可信代理） |
 | max_request_headers | —（`TOKIWA_GATE__MAX_REQUEST_HEADERS`） | 100 | 请求头行数超过此值的请求不转发给上游，返回 431（0 表示不限制） |

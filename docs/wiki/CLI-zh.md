@@ -159,6 +159,8 @@ tokiwa gate policy-key [--json] [--mldsa]
 
 `tokiwa gate derive-key` 会显示用于 `deception.gate_derive_key` 的新随机密钥（64 位十六进制）。加上 `--fingerprint` 则显示该进程中已配置密钥的指纹（密钥 HMAC 的前 8 位；不会显示密钥本身），可用来在服务器和各个 Gate 之间比对（不一致时 Gate 不会下发诱饵。[欺骗防御](Deception-zh)）。
 
+同一命令也可用来生成 `gate.credential_ref_key`（按凭据区分同一 IP 后面的用户）的密钥。这两项设置请使用**不同的密钥**（相同的值会被 Gate 拒绝），后者只提供给 Gate。`--fingerprint` 只查看 `deception.gate_derive_key`；`gate.credential_ref_key` 的指纹显示在各个 Gate 的 `/__tokiwa/health` 中。
+
 ## tokiwa gate spool status / purge
 
 用于查看和清除 Gate 的磁盘退避（服务器不可用期间事件的存放处；**明文**，保存的是脱敏之后的事件）。请用与 Gate 相同的用户运行
@@ -235,7 +237,7 @@ tokiwa sim run      [--profile mixed] [--target http://localhost:8080] [--sessio
                     [--time-scale 1.0] [--spread 60] [--max-requests 2000] [--max-rps 50] \
                     [--spoof-xff] [--record FILE.jsonl] [--loop] [--i-own-this-target]
 tokiwa sim generate --out FILE.jsonl [--profile mixed] [--sessions N] [--seed 1] [--start ISO8601] [--spread 1800] [--no-canary] \
-                    [--benign-ratio 0.9]
+                    [--benign-ratio 0.9] [--credential-refs]
 tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--profile mixed] [--batch-size 200]
 ```
 
@@ -249,6 +251,7 @@ tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--prof
 `--profile` 的指定方式如 `ai_agent`、`ai_agent,scanner`、`ai_agent=2,benign_browser=5`、`mixed`、`ci`（CI 评估用数据集：每个 AI 保留（holdout）配置 30 个会话）。
 `--time-scale` 小于 1 时会更快结束，但请求的节奏会改变，也会影响 AI 判定所用的特征。
 `--benign-ratio r`（`generate`）保持攻击会话不变，补充良性会话，使良性占整体的比例为 `r`（0 到 1 之间；`0.99` 表示良性 99%，即 10 个攻击会话对应 990 个良性会话）。补充的良性会话来自 `100.64.0.0/10` 中互不相同的地址。
+`--credential-refs`（`generate`）会像设置了 `gate.credential_ref_key` 的 Gate 一样附加凭据引用标签。用相同的 `seed` 分别生成带该选项和不带该选项的数据集并回放，即可比较区分同一 IP 后面用户的效果。
 
 ## tokiwa eval
 

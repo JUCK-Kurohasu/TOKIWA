@@ -86,6 +86,8 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | capture_field_chars | （環境変数 / YAML） | 8192 | パス・クエリ・ヘッダ値で、伏字のあとに残す先頭の文字数。`llm.redaction.max_field_chars` とは別 |
 | capture_tail_chars | （環境変数 / YAML） | 4096 | 上の値とボディについて、先頭に加えて残す末尾の文字数（ボディはバイト）。0 で先頭だけ。サーバーの `detection.web.max_inspect_chars` / `inspect_tail_chars` と同じ値にしておく。長い値を持つ要求だけ保存が増える |
 | capture_omit_fields | （環境変数 / YAML） | `[]` | 値を保存しない項目の名前のリスト（氏名・電話番号などの欄。`TOKIWA_GATE__CAPTURE_OMIT_FIELDS='["name","tel"]'`）。落としたイベントにはタグ `gate:fields_omitted` とラベル `gate.omitted_fields`（指定した名前だけ）が付く。限界は [データの取扱い](Data-Handling) を参照 |
+| credential_ref_key | （環境変数 / YAML） | なし | 同じ IP の利用者を資格情報で分けて判定するための鍵（`TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE`）。イベントにはラベル `gate.credential_ref`（種類と 16 桁の参照だけ）が付く。鍵の指紋が `/__tokiwa/health` の `credential_ref_key` に出るので、同じサイトの前の Gate で揃っているか見比べられる。鍵の作り方と注意は [設定リファレンス](Configuration) を参照 |
+| credential_ref_cookies | （環境変数 / YAML） | `[]` | 上で使うセッション Cookie の名前の追加 |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | ポリシーを取りに行く間隔（±10% のゆらぎ。下限 0.5）。**承認した遮断が効くまでの遅延の上限は約「この値 × 1.1」**。短くするとサーバーの負荷が増える。サーバーも同じ `TOKIWA_GATE__POLICY_REFRESH_SECONDS` を読み、Gate が途絶えたかの判定（この値の 12 倍、最短 120 秒）に使うので、長くするときはサーバーにも同じ値を設定する。[対処](Response)参照 |
 | trust_forwarded_for | `--trust-forwarded-for` | false | `X-Forwarded-For` から送信元 IP を決める（`trusted_proxies` の接続元からだけ。右から読み、信頼プロキシを飛ばす） |
 | max_request_headers | —（`TOKIWA_GATE__MAX_REQUEST_HEADERS`） | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431（0 で無効） |

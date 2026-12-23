@@ -72,7 +72,7 @@ users / tokens の変更はすべて `audit_log` に記録（パスワード・�
 
 ## アクターセッション（`routes/sessions.py`）
 | GET | /sessions | user | `?min_ai_score&classification&source_ip&limit&offset` → `Page[ActorSession]` |
-| GET | /sessions/{id} | user | → `{session: ActorSession, events: Event[] (最大200), timeline:[{t, path, status, gap_ms, method, kind, event_id, error, band}]}`（`gap_ms` = 直前の HTTP 要求からの ms、`band` = burst/mid/think/long。`features.indicators/scores` は docs/detection/ai-attacks.md） |
+| GET | /sessions/{id} | user | → `{session: ActorSession, events: Event[] (最大200), timeline:[{t, path, status, gap_ms, method, kind, event_id, error, band}]}`（`gap_ms` = 直前の HTTP 要求からの ms、`band` = burst/mid/think/long。`features.indicators/scores` は docs/detection/ai-attacks.md）。`features.credentials` は Gate が資格情報の参照を付けているときだけ（ADR-0009 S3）: 共有セッションなら `{seen, max_addresses, judged_apart, own_sessions}`（これまでに見た資格情報の種類数・1 つの資格情報が使われたアドレス数の最大・いまのスコアを資格情報ごとに別々に出したか（真偽）・いま専用セッションに分けている数）、1 つの資格情報だけのセッションなら `{seen, max_addresses, shared_session, returned}`（`shared_session` = 同じアドレスの共有セッションの ID、`returned` = 怪しい要求があって専用セッションを終えた）。参照値そのものは入らない |
 
 ## ダッシュボード（`routes/dashboard.py`）
 | GET | /dashboard/summary | user | → `{alerts_24h:{total, by_severity:{}}, open_incidents, ai_sessions_24h, events_24h, llm_cost_today_usd, llm_budget_usd, pending_actions, kev_matches, top_sources:[{ip,count,ai_score}], top_rules:[{rule_id,title,count}], recent_incidents: Incident[]}` |

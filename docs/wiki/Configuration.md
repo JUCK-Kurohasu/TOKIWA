@@ -213,6 +213,8 @@ deception:
 | `gate.capture_body_bytes` | 4096 | 捕捉するボディの先頭バイト数 |
 | `gate.capture_field_chars` / `gate.capture_tail_chars` | 8192 / 4096 | パス・クエリ・ヘッダ値（とボディ）で残す先頭 / 末尾の文字数。超えた間は省き、`gate:truncated` とラベル `gate.truncated` に省いた量を残す。サーバーの検査範囲（`detection.web.max_inspect_chars` / `inspect_tail_chars`）と同じ値にしておく。`llm.redaction.max_field_chars` とは別 |
 | `gate.capture_omit_fields` | `[]` | **値を保存しない項目の名前**（例 `["name","tel","address"]`）。守りたいアプリの氏名・電話番号・住所などの欄を、フォーム・クエリ・JSON・multipart の名前で指定する。イベントには名前と値の形（`[REDACTED:field:le16:digit-symbol]`）だけが残り、上流へ転送する要求は変わらない。大文字小文字・`_`・`-` は区別せず、`address` はその下の項目も含む。`user[tel]` や `na*` のような書き方は起動時にエラー。攻撃の形をした値は検知のために残す。限界は [データの取扱い](Data-Handling) を参照 |
+| `gate.credential_ref_key` | 未設定 | 設定すると、Gate が要求の資格情報（セッション Cookie・`Authorization`・API キー）の**鍵付きの参照**をイベントに付け、サーバーが同じ IP の利用者を分けて判定できる（値そのものは送らない）。同じ NAT の後ろで何人もが同じスクリプトを使うサイト向け。16 バイト以上の 16 進で、`tokiwa gate derive-key` で**専用の鍵**を作り、環境変数か `TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE` で渡す。同じサイトの前にある**全 Gate に同じ鍵**を入れ、**サーバーには入れない**（`deception.gate_derive_key` と同じ値は拒否される）。参照は同じ人の要求を結び付けられる仮名なので、[データの取扱い](Data-Handling) も参照 |
+| `gate.credential_ref_cookies` | `[]` | 上で使うセッション Cookie の名前の追加（例 `["my_session"]`）。`PHPSESSID`・`JSESSIONID`・`sessionid`・`connect.sid` などは最初から入っている。応答のたびに値が変わる Cookie は書かない |
 | `gate.trust_forwarded_for` | false | `X-Forwarded-For` を信頼する |
 | `gate.max_request_headers` | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431 を返す（0 で無効） |
 | `gate.forward_client_headers` | `[]` | 既定では除去する `X-Real-IP`・`Forwarded`・`CF-Connecting-IP`・`X-Original-URL` 等のうち、そのまま上流へ渡すもの（前段の信頼できるプロキシが付けるものだけ） |

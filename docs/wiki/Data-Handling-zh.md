@@ -30,7 +30,7 @@
 
 | 传感器（dataset） | 保存的内容 | 遮盖的内容 | 不保存的内容 |
 |---|---|---|---|
-| **Gate**（`gate.http`） | 来源 / 目标的 IP 与端口、方法、Host、路径、查询、请求头（最多 64 种；用于检测的请求头无论位置都会保留）及其顺序、User-Agent、Referer、Content-Type、**文本类请求体的前 `gate.capture_body_bytes`（默认 4,096）字节，以及较长请求体的结尾 `gate.capture_tail_chars`（默认 4,096）字节**、请求体大小、状态码、响应大小与 Content-Type、处理时间 | `llm.redaction.sensitive_headers` 中请求头的值（`Authorization`、`Cookie` 等）、`gate.capture_omit_fields` 所指定字段的值（默认不指定），以及下文“会被遮盖”的项目 | 响应正文、响应头（Content-Type 除外）、二进制请求体（只记录大小）、超过 64 种的请求头（只保留标签 `gate:headers_truncated` 和请求头数量） |
+| **Gate**（`gate.http`） | 来源 / 目标的 IP 与端口、方法、Host、路径、查询、请求头（最多 64 种；用于检测的请求头无论位置都会保留）及其顺序、User-Agent、Referer、Content-Type、**文本类请求体的前 `gate.capture_body_bytes`（默认 4,096）字节，以及较长请求体的结尾 `gate.capture_tail_chars`（默认 4,096）字节**、请求体大小、状态码、响应大小与 Content-Type、处理时间、凭据的带密钥引用（仅在设置了 `gate.credential_ref_key` 时） | `llm.redaction.sensitive_headers` 中请求头的值（`Authorization`、`Cookie` 等）、`gate.capture_omit_fields` 所指定字段的值（默认不指定），以及下文“会被遮盖”的项目 | 响应正文、响应头（Content-Type 除外）、二进制请求体（只记录大小）、超过 64 种的请求头（只保留标签 `gate:headers_truncated` 和请求头数量） |
 | **Gate 的诱饵响应**（`gate.deception`） | 与上面相同的 HTTP 内容再记录一条（包括输入到诱饵登录表单中的值） | 同上 | 同上（这些请求不会转发给受保护的应用） |
 | **nginx / Caddy**（`nginx.access` / `caddy.access`） | 来源 IP 与端口、方法、Host、路径、查询、日志中包含的请求头、状态码、大小、处理时间、原始日志行（`raw`，脱敏后，最多 4 KB） | 请求头的值（同上）、`password`、`token`、`cookie` 等键的值、认证用户名（nginx `remote_user`、Caddy `user_id`），以及下文“会被遮盖”的项目 | 请求体（访问日志中不包含） |
 | **Zeek**（`zeek.conn` / `zeek.http` / `zeek.notice`） | 连接（IP、端口、字节数、状态）、HTTP（路径、查询、UA、Referer、状态码）、notice、原始行（`raw`，最多 4 KB） | `password`、`username` 等键的值，以及下文“会被遮盖”的项目 | 上述 3 种以外的日志 |
@@ -98,6 +98,10 @@ export TOKIWA_AGENT__HOST_SENSOR=false     # 不发送监听端口和进程信�
   - **指定 LLM 应用的 `message` 等字段时**：提示注入只传递类别，不保留值。检测会从 `llm_app.prompt_injection` 变为 `web.masked_payload`（medium）。
   - **不适用于**：路径中的值（`/users/yamada`）、XML 元素的内容、CSV、直接写在 GraphQL 查询语句中的参数、名称本身就是值的列表
     （`{"name":"tel","value":"..."}`）、其他传感器和摄取 API 的事件，以及在指定之前已经保存的事件。
+- **`gate.credential_ref_key`**（默认未设置）会使保存的内容增加一项。凭据的值仍像以前一样被遮盖，但事件中会保存它的带密钥引用（如 `cookie:<16 位十六进制>`）。
+  虽然无法从中还原凭据的值，但它是**可以把同一个人的请求关联起来的假名**，因此请作为个人数据处理，保留期限和访问权限与事件相同。
+  - 只有 Gate 持有密钥。即使服务器的数据库被读取，没有密钥也无法逐个尝试弱密码。请不要把密钥放在服务器、代码仓库或备份中。
+  - 更换密钥后，新的引用不再与旧引用对应（过去事件中的引用会保留）。
 - 如果把 `deception.canary_header`（默认 `X-Debug-Auth`）加入 `sensitive_headers`，将无法检测 AI 金丝雀。
 - 请不要在 nginx 的 `log_format` 中加入 Cookie、Authorization 或请求体（见 `lab/nginx/tokiwa-json.conf` 中的注释）。
 - 开启 `mask_ips` 可能影响检测和处置提议，请先在测试环境中确认后再使用（影响范围未确认）。

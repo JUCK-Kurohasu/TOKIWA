@@ -39,6 +39,8 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | capture_field_chars | env / YAML | 8192 | パス・クエリ・各ヘッダ値（UA・Referer・Host も）で、伏字のあとに残す先頭の文字数（#185）。`llm.redaction.max_field_chars`（2048、LLM プロンプトの大きさ）とは別 |
 | capture_tail_chars | env / YAML | 4096 | 上の値と本文について、先頭に加えて残す末尾の文字数（本文はバイト）。0 で先頭だけ。既定の 8192 / 4096 はサーバーの検査範囲（`detection.web.max_inspect_chars` / `inspect_tail_chars`）に揃えてある。サーバーより小さくすると検知の範囲が Gate の側で狭まり、大きくしても保存が増えるだけで検査はされない |
 | capture_omit_fields | env / YAML | `[]` | **値を保存しない項目の名前**（保護対象アプリの氏名・電話番号・住所の欄など。`["name", "tel", "address"]`）。フォーム・クエリのパラメータ、JSON のキー（その下も全部）、multipart のパートに効き、イベントには名前と値の形（長さの区分・文字種）だけが残る。攻撃の形をした値は残す。上流へ転送する要求は変えない。環境変数は `TOKIWA_GATE__CAPTURE_OMIT_FIELDS`（JSON リスト）。使えない名前は**起動拒否**。詳細と限界は §3「個人データの項目を保存しない」 |
+| credential_ref_key / credential_ref_key_file | env / YAML | なし | 設定すると、要求の資格情報（セッション Cookie・`Authorization`・API キー）の**鍵付きの参照**をラベル `gate.credential_ref` に付ける。サーバーは同じアドレスの利用者を分けて判定できる（値は送らない）。16 バイト以上の 16 進で、`tokiwa gate derive-key` で**専用の鍵**を作る。同じサイトの前にある Gate すべてに同じ鍵を入れ、**サーバーには入れない**（`deception.gate_derive_key` と同じ値は拒否）。環境変数は `TOKIWA_GATE__CREDENTIAL_REF_KEY`、ファイルなら `TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE`。詳細と限界は §3「同じアドレスの利用者を資格情報で分ける」 |
+| credential_ref_cookies | env / YAML | `[]` | 上で使うセッション Cookie の名前の追加（`["my_session"]`）。よくある名前は最初から入っている。応答のたびに値が変わる Cookie は書かない |
 | batch_size / flush_interval_seconds | `--batch-size` / `--flush-interval` | 100 / 1.0 | |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | ±10% ジッタ |
 | trust_forwarded_for | `--trust-forwarded-for` | false | 信頼できる LB の背後でのみ |
@@ -63,7 +65,8 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 
 ヘルスチェック: `GET /__tokiwa/health` → `{"status":"ok"}`。ループバック/プライベート IP からは
 ポリシー版・シッパー統計・処理件数・**処理中の要求**（`inflight`: `count`=いま処理中の件数、`oldest_seconds`=最古の経過秒数（tarpit の
-意図した待ちは除く）、`reported` / `suppressed`=「進行中」イベントを送った / 上限で送らなかった累計）も返す（インターネットには内部情報を出さない）。
+意図した待ちは除く）、`reported` / `suppressed`=「進行中」イベントを送った / 上限で送らなかった累計）、`credential_ref_key`（資格情報の参照に使う鍵の指紋 8 桁。未設定なら `null`。
+同じサイトの前にある Gate で同じ値になっているかを見比べる）も返す（インターネットには内部情報を出さない）。
 プロキシもイベント化もしない。
 
 **degraded（#190）**: サーバーがポリシーを確認しない状態（不達・応答の拒否）が `server_degraded_after_minutes`（既定 2 分、0 で無効）続くと、
@@ -171,7 +174,8 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   `gate:tarpit_overflow`（tarpit の枠が埋まっていて 429）、
   `gate:protected_path`（`gate.protected_paths` に一致して Gate が 404 を返した。ラベルは下）
 - labels: `gate.action`（proxy/blocked/rate_limited/decoy/deceive/protected_path/upstream_error/websocket/too_many_headers/tarpit_overflow/client_disconnect）, `gate.rule`, `gate.protected_path`（一致した `gate.protected_paths` の項目）, `gate.policy`,
-  `gate.tarpit_ms`, `gate.upstream_ms`, `gate.decoy_asset`, `gate.peer_ip`（XFF 採用時の実ピア）, `gate.error`
+  `gate.tarpit_ms`, `gate.upstream_ms`, `gate.decoy_asset`, `gate.peer_ip`（XFF 採用時の実ピア）, `gate.error`,
+  `gate.credential_ref`（資格情報の鍵付きの参照。`gate.credential_ref_key` を設定したときだけ。下の「同じアドレスの利用者を資格情報で分ける」）
 
 **送信前に `tokiwa.llm.redact`** を適用: ヘッダ（`sensitive_headers` は値を丸ごとマスク）、パス、クエリ、Referer、UA、本文。
 切り詰めは `llm.redaction.max_field_chars`（LLM プロンプト用、2048）ではなく `capture_field_chars` / `capture_tail_chars` /
@@ -250,6 +254,45 @@ name=山田太郎&tel=090-1234-5678&plan=basic
 - 他のセンサー（アクセスログ・Zeek・Suricata・Agent）と取り込み API のイベント、指定する前に保存したイベント（`tokiwa data purge` か保持期間で消す）。
 - 属性の中の生の `&`（`name="Smith & Sons"`。整形式の XML なら `&amp;`）は、`&` の後ろが残る。文章の中の URL の対象パラメータは次の `&` まで落とす。
 - フレームワークが名前に接頭辞を付けるとき（例: `1_name`。TODO(verify): どのフレームワークが付けるかは未確認）は、イベントに現れた名前をそのまま指定する。
+
+### 同じアドレスの利用者を資格情報で分ける（`credential_ref_key`、ADR-0009 S3、#49・#192）
+
+サーバーは「送信元アドレス + クライアントの指紋」を 1 つのセッションとして見る。同じ NAT の後ろで何人もが同じスクリプトを動かすと、全員が
+1 つのセッションに混ざり、合わせた要求のリズムが LLM エージェントに似てしまう。人を見分ける手掛かりは各自が送る資格情報だが、Gate はその値を
+伏字にする。そこで、値の代わりに **鍵付きの参照** を付けられるようにした。
+
+```bash
+tokiwa gate derive-key > gate_credential_ref_key     # この用途だけの鍵を 1 つ作り、同じサイトの前の全 Gate に渡す
+TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE=/run/secrets/gate_credential_ref_key
+```
+
+```text
+Cookie: PHPSESSID=…          → gate.credential_ref = cookie:<16 桁の 16 進>
+Authorization: Bearer …      → gate.credential_ref = authorization:<16 桁の 16 進>
+```
+
+参照は `HMAC-SHA256(鍵, 用途 | 種類 | 値)` の先頭 64 ビット。同じ値なら同じ参照になるので「同じ資格情報を使った」ことだけが分かり、値は戻せない。
+
+- **どの値を使うか**: 1 要求に 1 つ。セッション Cookie、`Authorization`、API キーのヘッダ（`X-Api-Key`・`Api-Key`・`X-Auth-Token`）の順に、最初に
+  あったもの。Cookie が先なのは、ブラウザは Cookie を全部の要求に付けるのに、ページのスクリプトは `Authorization` を一部にしか付けないため
+  （逆にすると 1 人が 2 人に見える）。
+- **セッション Cookie の名前**: 最初から見るのは `PHPSESSID`・`JSESSIONID`・`ASP.NET_SessionId`・`.AspNetCore.Session`・`sessionid`・`connect.sid`・
+  `session_id`・`sid`（各フレームワークの既定名は記憶によるもの。TODO(verify)）。ほかの名前は
+  `TOKIWA_GATE__CREDENTIAL_REF_COOKIES='["my_session"]'` で足す。書くのは名前だけ。値ごと貼ると拒否する（そのとき値は表示しない）。
+- **参照を付けないもの**: 要求ごとに署名する方式（AWS の署名 V4・Digest・OAuth 1・Hawk など）、同じヘッダが 2 本ある要求、セッションの中身を値に
+  持つ Cookie（Flask / Rails の `session` など）、空・`null`・`undefined`。どれも要求ごとに別の値になりえて、1 人が大勢に見えるため。
+- **鍵は Gate だけに置く**: サーバーは参照どうしを比べるだけなので鍵は要らない。サーバーにも置くと、DB と鍵を両方読んだ者が「この弱いパスワード
+  では」と 1 つずつ試せてしまう。だから `deception.gate_derive_key`（サーバーも持つ鍵）と同じ値は拒否し、Compose はこの鍵をサーバーへ渡さない
+  （`tokiwa config check-env` は Gate のトークンと同じく「サーバーには渡さない」と表示する。直す必要はない）。
+- **使えない鍵・名前**: 参照なしで動き続け、ログ（ERROR）と `/__tokiwa/health` の `degraded`（`credential_ref_key: …`）で知らせる。
+  `TOKIWA_STRICT_CONFIG=1` なら起動を拒否する。
+- **鍵を替えるとき**: 全 Gate をまとめて替える。替えた後の参照は前のものと結び付かず、利用者はいったん新しい資格情報として数え直される。
+
+サーバーがこの参照で何をするか（と、しないか）は [detection/ai-attacks.md](detection/ai-attacks.md) §3「資格情報の参照があるとき」。信じるのは
+`gate` スコープのトークンで届いた `gate.*` イベントのラベルだけで、ほかのセンサーが同じラベルを付けても数えない。
+
+**参照は名寄せできる仮名。** 値は戻せないが、保存されたイベントから「同じ人の要求」を集められる。個人データとして、ほかのイベントと同じ保持期間・
+閲覧権限で扱う（[Wiki のデータの取扱い](wiki/Data-Handling.md)）。
 
 ## 4. 送信（シッパー）と fail-open
 
