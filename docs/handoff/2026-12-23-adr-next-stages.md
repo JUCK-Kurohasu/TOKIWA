@@ -43,3 +43,18 @@ HANDOFF.md の「次の一手」（ADR-0009 S3・ADR-0010 S3・ADR-0011 S2・ADR
 
 **失敗した試み**: 最初は「末尾の先頭 1 トークンを捨てる」既存の規則を広げるだけで済ませようとしたが、JSON の文字列や multipart のパートは
 トークンの境界と一致しないので漏れた。捨てる部分を実際に読んで位置を確かめる方式に変えた。
+
+**結果**:
+
+| 確認 | 結果 |
+|---|---|
+| 全テスト（`e488550`） | 4,277 件: 失敗 0・skip 1（起点は 4,142 件） |
+| CI と同じ評価（シード 7、設定は空） | `tolerances: ok`、`benign-check`・`canary-reach` も成功。`MEASURED` は起点と完全に一致 |
+| 個人項目 21 種の値を落としたデータでの同じ評価 | `tolerances: ok`、`MEASURED` は起点と完全に一致（下の直しのあと） |
+
+最後の行は、最初は失敗した。`llm_app_attacker` の検知が 3/3 → 0/3 になったが、原因は検知器ではなく評価の側だった。`split_truth()` が正解ラベルと一緒に
+Gate のラベル（`gate.hidden_signals`）まで消していたので、本番なら `web.masked_payload` が見るはずの情報が届いていなかった。許可リスト
+（`SENSOR_LABELS`）に載せたセンサーのラベルだけを残すように直し、正解が漏れないことをテストで固定した。
+
+**環境で気をつけること**: `GateSettings` に項目を足したら、`deploy/compose.yaml` の `gate` サービスの環境変数一覧にも足す。この一覧は手書きで、
+`tokiwa config server-env --write` では更新されない。足し忘れると設定が Gate に黙って届かない（`tests/core/test_compose_secrets.py` が検査する）。
