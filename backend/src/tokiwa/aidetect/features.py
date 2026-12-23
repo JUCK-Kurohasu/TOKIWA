@@ -65,6 +65,9 @@ class RequestObs:
     prev_status: int | None = None
     is_variant: bool = False
     variant_similarity: float | None = None
+    # --- which credential the request used (a keyed reference from the Gate, ADR-0009 S3; None: none, or no key set)
+    credential: str | None = None
+    other_credential: bool = False  # the relation above is to a request that used another credential
 
     @property
     def endpoint(self) -> str:
@@ -73,6 +76,14 @@ class RequestObs:
     @property
     def is_error(self) -> bool:
         return self.status is not None and self.status >= 400
+
+
+def is_client_discovery(o: RequestObs) -> bool:
+    """The client went looking (spec, robots, MCP, JS ...). JS fetched *by a browser page* (with Referer) is normal page
+    loading, not discovery by the client."""
+    return o.discovery in DISCOVERY_SOURCE_KINDS and not (
+        o.discovery in ("js", "source_map") and o.has_referer
+    )
 
 
 def observe_http(event: Event) -> RequestObs | None:
@@ -338,10 +349,7 @@ def discovery_features(obs: Sequence[RequestObs]) -> dict[str, Any]:
                 eco += 1
             if o.is_js:
                 js += 1
-            # JS fetched *by a browser page* (with Referer) is normal page loading, not discovery by the client
-            if o.discovery in DISCOVERY_SOURCE_KINDS and not (
-                o.discovery in ("js", "source_map") and o.has_referer
-            ):
+            if is_client_discovery(o):
                 last_disc = o.t
             seen.add(o.template)
             continue

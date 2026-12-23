@@ -6,13 +6,26 @@ from __future__ import annotations
 import ipaddress
 
 from tokiwa.aidetect.fingerprints import actor_key
+from tokiwa.aidetect.sessions import current_tracker
 from tokiwa.schemas.events import Event
+
+
+def actor_session_id(event: Event) -> str | None:
+    """The session a detector keeps its state under: one address and one client fingerprint.
+
+    Not always the event's own session: that can be the session of a single credential (ADR-0009 S3), and a client with
+    two accounts (a BOLA check needs two) would leave half of its trail in each.
+    """
+    tracker = current_tracker()
+    if event.session_id is None or tracker is None:
+        return event.session_id
+    return tracker.actor_id(event.session_id)
 
 
 def event_actor_key(event: Event) -> str:
     h = event.http
     ua = (h.user_agent or (h.headers or {}).get("user-agent")) if h else None
-    return actor_key(event.session_id, event.source_ip, ua, h.headers if h else None)
+    return actor_key(actor_session_id(event), event.source_ip, ua, h.headers if h else None)
 
 
 def ipv6_scope(ip: str | None) -> str | None:

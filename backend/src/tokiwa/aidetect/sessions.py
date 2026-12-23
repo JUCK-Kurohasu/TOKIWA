@@ -27,7 +27,14 @@ Bounds (memory is O(max_sessions * max_obs) small records):
   counters such as ``request_count`` are whole-session);
 - at most ``max_endpoints`` endpoints remembered for mutation analysis, 10k path hashes for ``unique_paths``;
 - at most ``max_carry`` carry-over summaries of ended sessions (ADR-0009 S2, #219), each a handful of counters and
-  dropped ``carry_ttl_s`` of event time after the session ended (see :class:`CarrySummary`).
+  dropped ``carry_ttl_s`` of event time after the session ended (see :class:`CarrySummary`);
+- per address and client at most ``MAX_CREDENTIALS`` credential references and ``MAX_OWN_SESSIONS`` sessions of single
+  credentials (ADR-0009 S3), which count as live sessions like any other.
+
+Several clients can share an address and a fingerprint (NAT). When a Gate says which credential a request used, a
+credential in good standing gets a session of its own **on top of** the shared one: the shared session keeps seeing every
+request of the address and client, exactly as without references, and is judged on all of them as soon as one of them is
+hostile. The rules and their reasons are in :mod:`tokiwa.aidetect.credentials`. Without references none of it runs.
 
 Scores are recomputed once per touched session per batch (not per event). Large sessions receiving a trickle of
 events are rescored at most every ``RESCORE_MIN_INTERVAL_S`` and always before persistence.
@@ -45,11 +52,27 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from tokiwa.aidetect.credentials import (
+    MAX_CREDENTIALS,
+    MAX_OWN_SESSIONS,
+    CredentialUse,
+    alone,
+    by_credential,
+    is_hostile,
+    is_suspicious,
+)
 from tokiwa.aidetect.features import RequestObs, SessionExtras, annotate, compute_features, observe_http
 from tokiwa.aidetect.fingerprints import ClientFamily, FingerprintInfo, fingerprint_info
-from tokiwa.aidetect.scoring import DEFAULT_AI_THRESHOLD, MIN_REQUESTS_FOR_VERDICT, score_features
+from tokiwa.aidetect.scoring import (
+    DEFAULT_AI_THRESHOLD,
+    MIN_REQUESTS_FOR_VERDICT,
+    ScoreResult,
+    score_features,
+)
+from tokiwa.credential_ref import trusted_ref
+from tokiwa.deception.honey_label import trusted_hits
 from tokiwa.schemas.common import ActorType
-from tokiwa.schemas.events import Event, EventKind
+from tokiwa.schemas.events import Event, EventKind, HttpInfo
 from tokiwa.util import new_id
 
 RESCORE_BIG_SESSION = 128
@@ -83,6 +106,13 @@ CARRY_COUNTER_CAP = 64
 # an AI verdict from the counters alone: measured on the unit test, 1 request + counters gave ai_score 0.89, 0.06 without.
 CARRY_MIN_OWN_REQUESTS = 3
 DEFAULT_CARRY_TTL_S = 4 * 3600.0
+# Addresses remembered per credential reference, and references remembered for that (LRU): a feature that shows a
+# credential many people share, or one that is used from many places (ADR-0009 decision 2).
+MAX_ADDRESSES = 16
+MAX_ADDRESS_REFS = 4096
+# Ended sessions of single credentials whose shared session is still known (LRU): the detectors look at the events of a
+# batch after the whole batch went through the tracker.
+MAX_ENDED_OWN = 4096
 
 
 @dataclass(slots=True)
@@ -130,9 +160,28 @@ class LiveSession:
     stale: bool = False
     new_since_rescore: int = 0
     last_rescore_mono: float = 0.0
-    sensor: str = ""  # sensor that observed the latest activity (its clock decides idle expiry)
+    # The latest activity, and the sensor that observed it (its clock decides idle expiry). Of a shared session that
+    # includes requests counted for a session of their own (ADR-0009 S3), so it can be later than ``last_seen``.
+    last_active: datetime = field(init=False)
+    sensor: str = ""
     carry: CarrySummary | None = None  # inherited from the previous session of the key (ADR-0009 S2)
     window_counts: dict[str, int] = field(default_factory=dict)  # CARRY_FEATURES of this session's own window
+    # ADR-0009 S3. Of a shared session: what each credential did in it (least recently used first), the live sessions of
+    # the credentials that got their own, whether a request used a decoy value, and whether the session is judged on all
+    # requests although there are several credentials.
+    credentials: OrderedDict[str, CredentialUse] = field(default_factory=OrderedDict)
+    credentials_seen: int = 0
+    own: dict[str, LiveSession] = field(default_factory=dict)
+    trapped: bool = False
+    judged_whole: bool = False
+    # Of a session of one credential: the credential, the shared session it belongs to, and whether it ended because the
+    # credential did something suspicious.
+    credential: str | None = None
+    shared: LiveSession | None = None
+    returned: bool = False
+
+    def __post_init__(self) -> None:
+        self.last_active = self.last_seen
 
     @property
     def unique_paths(self) -> int:
@@ -219,6 +268,9 @@ class SessionTracker:
         self._pending: dict[str, SessionSnapshot] = {}
         # Summaries of ended sessions by session key, oldest first; consumed when the key opens a new session.
         self._carry: OrderedDict[str, CarrySummary] = OrderedDict()
+        # ADR-0009 S3: credential reference -> source addresses; ended session of a credential -> its shared session.
+        self._addresses: OrderedDict[str, set[str]] = OrderedDict()
+        self._ended_own: OrderedDict[str, str] = OrderedDict()
         # Reference "now" for idle expiry: max event time, capped at wall clock + skew; global and per sensor.
         self.max_event_ts = 0.0
         self._sensor_ts: OrderedDict[str, float] = OrderedDict()
@@ -233,6 +285,8 @@ class SessionTracker:
             "future_capped": 0,
             "carry_saved": 0,
             "carry_applied": 0,
+            "own_sessions": 0,
+            "own_returned": 0,
         }
 
     # ------------------------------------------------------------------ lookup
@@ -245,12 +299,40 @@ class SessionTracker:
     def sessions(self) -> list[LiveSession]:
         return list(self._by_key.values())
 
+    def judged_with(self, session_id: str | None) -> tuple[LiveSession, ...]:
+        """The live sessions whose verdict an event of ``session_id`` can change.
+
+        Its own, and the shared one behind it while that is judged on all requests of the address and client (S3).
+        """
+        s = self.get(session_id)
+        if s is None:
+            return ()
+        return (s, s.shared) if s.shared is not None and s.shared.judged_whole else (s,)
+
+    def actor_id(self, session_id: str) -> str:
+        """The session that stands for the address and client: the shared one for a session of a single credential.
+
+        Detectors keep their state under it; a client could split its trail over several credentials otherwise.
+        """
+        s = self._by_id.get(session_id)
+        if s is None:
+            return self._ended_own.get(session_id, session_id)
+        return s.shared.id if s.shared is not None else session_id
+
     @property
     def dirty_count(self) -> int:
         return len(self._pending) + sum(1 for s in self._by_key.values() if s.dirty)
 
     # ------------------------------------------------------------------ lifecycle
-    def _create(self, key: str, ip: str, fp: FingerprintInfo, ua: str | None, ts: datetime) -> LiveSession:
+    def _create(
+        self,
+        key: str,
+        ip: str,
+        fp: FingerprintInfo,
+        ua: str | None,
+        ts: datetime,
+        shared: LiveSession | None = None,
+    ) -> LiveSession:
         s = LiveSession(
             id=new_id(),
             key=key,
@@ -268,8 +350,9 @@ class SessionTracker:
         self._by_ip.setdefault(ip, set()).add(key)
         self.stats["created"] += 1
         while len(self._by_key) > self.max_sessions:
-            # ``s`` has no requests counted yet (the caller observes the event after creation): never pick it.
-            victim = self._pick_victim(exclude=s)
+            # ``s`` has no requests counted yet (the caller observes the event after creation): never pick it, nor the
+            # shared session it belongs to (which would take it along).
+            victim = self._pick_victim(exclude=(s, shared))
             if victim is None:
                 break
             if self._protected(victim) or victim.request_count >= MIN_REQUESTS_FOR_VERDICT:
@@ -287,7 +370,7 @@ class SessionTracker:
             or s.extras.decoy_hits > 0
         )
 
-    def _pick_victim(self, exclude: LiveSession) -> LiveSession | None:
+    def _pick_victim(self, exclude: tuple[LiveSession | None, ...]) -> LiveSession | None:
         """Choose a session to evict, oldest first but cheapest first (audit #88).
 
         Walks the LRU order from the oldest entry, examining at most ``EVICT_SCAN`` sessions:
@@ -305,7 +388,7 @@ class SessionTracker:
         for cand in self._by_key.values():
             if examined >= EVICT_SCAN:
                 break
-            if cand is exclude:
+            if any(cand is x for x in exclude):
                 continue
             examined += 1
             if self._protected(cand):
@@ -326,11 +409,22 @@ class SessionTracker:
         return victim
 
     def _finalize(self, s: LiveSession) -> None:
+        if self._by_id.get(s.id) is not s:
+            return  # already ended, together with the shared session it belongs to
         if s.dirty or s.stale:
             if s.stale or s.new_since_rescore:
                 self._rescore(s, force=True)
             self._pending[s.id] = SessionSnapshot.of(s)
-        self._save_carry(s)
+        for own in list(s.own.values()):  # only now: the verdict above leaves out what is judged in them
+            self._finalize(own)
+        if s.shared is None:
+            self._save_carry(s)
+        else:  # nothing to carry: a session of one credential holds nothing suspicious
+            s.shared.own.pop(s.credential or "", None)
+            self._ended_own[s.id] = s.shared.id
+            if len(self._ended_own) > MAX_ENDED_OWN:
+                self._ended_own.popitem(last=False)
+            s.shared = None
         self._by_key.pop(s.key, None)
         self._by_id.pop(s.id, None)
         keys = self._by_ip.get(s.source_ip)
@@ -417,7 +511,7 @@ class SessionTracker:
     def expire_idle(self) -> int:
         idle = self.idle_timeout_s
         expired = [
-            s for s in self._by_key.values() if s.last_seen.timestamp() < self.reference_ts(s.sensor) - idle
+            s for s in self._by_key.values() if s.last_active.timestamp() < self.reference_ts(s.sensor) - idle
         ]
         for s in expired:
             self._finalize(s)
@@ -436,7 +530,7 @@ class SessionTracker:
         key = f"{ip}|{fp.fingerprint}"
         s = self._by_key.get(key)
         ts = e.timestamp
-        if s is not None and ts.timestamp() - s.last_seen.timestamp() > self.idle_timeout_s:
+        if s is not None and ts.timestamp() - s.last_active.timestamp() > self.idle_timeout_s:
             self._finalize(s)
             s = None
         if s is None:
@@ -447,19 +541,26 @@ class SessionTracker:
                 s.fp = fp  # richer header capture later in the session
         return s
 
-    def _recent_for_ip(self, ip: str, ts: float) -> LiveSession | None:
+    def _recent_for_ip(self, ip: str, ts: float, credential: str | None = None) -> LiveSession | None:
+        """The most recent session of the address, one that knows ``credential`` first. Never one of a single credential."""
         best: LiveSession | None = None
+        best_rank: tuple[bool, datetime] | None = None
         for key in self._by_ip.get(ip, ()):
             s = self._by_key.get(key)
-            if s is None or ts - s.last_seen.timestamp() > self.idle_timeout_s:
+            if s is None or s.shared is not None:
                 continue
-            if best is None or s.last_seen > best.last_seen:
-                best = s
+            active = s.last_active
+            if ts - active.timestamp() > self.idle_timeout_s:
+                continue
+            rank = (credential in s.credentials, active)
+            if best_rank is None or rank > best_rank:
+                best, best_rank = s, rank
         return best
 
     def _add_obs(self, s: LiveSession, o: RequestObs) -> None:
         prev = s.last_by_endpoint.get(o.endpoint)
         annotate(prev, o)
+        o.other_credential = prev is not None and prev.credential != o.credential
         if prev is not None:
             prev.payload_sig = ""  # only the latest request per endpoint needs its payload signature
         s.last_by_endpoint[o.endpoint] = o
@@ -483,39 +584,122 @@ class SessionTracker:
         else:
             s.obs.append(o)
 
-    def _observe_http(self, e: Event) -> LiveSession | None:
+    # ------------------------------------------------------------------ clients behind one address (ADR-0009 S3)
+    def _note_credential(self, s: LiveSession, ref: str) -> CredentialUse:
+        """What the shared session ``s`` knows about a credential that was just used."""
+        use = s.credentials.get(ref)
+        if use is None:
+            use = s.credentials[ref] = CredentialUse()
+            s.credentials_seen += 1
+            while len(s.credentials) > MAX_CREDENTIALS:
+                s.credentials.popitem(last=False)
+        else:
+            s.credentials.move_to_end(ref)
+        addresses = self._addresses.setdefault(ref, set())
+        self._addresses.move_to_end(ref)
+        if len(addresses) < MAX_ADDRESSES:
+            addresses.add(s.source_ip)
+        while len(self._addresses) > MAX_ADDRESS_REFS:
+            self._addresses.popitem(last=False)
+        return use
+
+    def _distrust(self, s: LiveSession, ref: str) -> None:
+        """The credential did something suspicious: from now on it stays in the shared session ``s``."""
+        self._note_credential(s, ref).suspicious = True
+        own = s.own.get(ref)
+        if own is not None:
+            own.returned = own.stale = True  # its row says how it ended
+            self._finalize(own)
+            self.stats["own_returned"] += 1
+
+    def _own_session(self, s: LiveSession, o: RequestObs, ts: datetime, *, trap: bool) -> LiveSession | None:
+        """The session of its own for the credential of ``o``, or None when the request counts for the shared one.
+
+        ``s`` has already seen the request.
+        """
+        ref = o.credential
+        assert ref is not None
+        use = self._note_credential(s, ref)
+        use.note(o)
+        if trap or is_suspicious(o):
+            self._distrust(s, ref)
+        if use.suspicious:
+            return None
+        idle_since = ts.timestamp() - self.idle_timeout_s
+        own = s.own.get(ref)
+        if own is not None and own.last_seen.timestamp() < idle_since:
+            self._finalize(own)
+            own = None
+        if own is not None:
+            self._by_key.move_to_end(own.key)
+            self._add_obs(own, alone(o))
+            return own
+        if not use.established or len(s.own) >= MAX_OWN_SESSIONS:
+            return None
+        if not s.own and not any(u.accepted for r, u in s.credentials.items() if r != ref):
+            return None  # nobody to be told apart from
+        mine = [alone(x) for x in s.obs if x.credential == ref and x.t >= idle_since]
+        own = self._create(f"{s.key}|{ref}", s.source_ip, s.fp, s.user_agent, ts, shared=s)
+        own.credential, own.shared, own.credentials_seen = ref, s, 1
+        s.own[ref] = own
+        own.obs.extend(mine)
+        own.last_by_endpoint.update((x.endpoint, x) for x in mine)
+        self.stats["own_sessions"] += 1
+        return own
+
+    def _observe_http(self, e: Event) -> tuple[LiveSession, ...]:
+        """Put the event into its session; returns the sessions to rescore."""
         s = self._session_for_http(e)
         if s is None:
-            return None
-        e.session_id = s.id
+            return ()
         h = e.http
         assert h is not None
-        if e.timestamp >= s.last_seen:
-            s.last_seen = e.timestamp
+        own: LiveSession | None = None
+        o = observe_http(e)
+        if o is not None:
+            o.credential = trusted_ref(e.dataset, e.labels)
+            self._add_obs(s, o)
+            if o.credential is not None:
+                trap = bool(trusted_hits(e.dataset, e.labels))
+                s.trapped |= trap
+                own = self._own_session(s, o, e.timestamp, trap=trap)
+        self._count(own or s, e, h)
+        if own is None:
+            return (s,)
+        self._active(s, e)
+        s.new_since_rescore += 1
+        return (own, s) if s.judged_whole else (own,)
+
+    @staticmethod
+    def _active(s: LiveSession, e: Event) -> None:
+        if e.timestamp >= s.last_active:
+            s.last_active = e.timestamp
             s.sensor = e.sensor_id or ""
+
+    def _count(self, s: LiveSession, e: Event, h: HttpInfo) -> None:
+        e.session_id = s.id
+        s.last_seen = max(s.last_seen, e.timestamp)
+        self._active(s, e)
         s.request_count += 1
         if h.status is not None and h.status >= 400:
             s.error_count += 1
         if len(s.path_hashes) < MAX_PATH_HASHES:
             s.path_hashes.add(hash((h.path or "/").split("?", 1)[0]))
-        o = observe_http(e)
-        if o is not None:
-            self._add_obs(s, o)
         s.recent_event_ids.append(e.id)
         s.dirty = True
         s.new_since_rescore += 1
-        return s
 
     def _observe_other(self, e: Event) -> LiveSession | None:
         ip = e.source_ip
         if not ip:
             return None
         ts = e.timestamp
-        s = self._recent_for_ip(ip, ts.timestamp())
+        credential = trusted_ref(e.dataset, e.labels)
+        s = self._recent_for_ip(ip, ts.timestamp(), credential)
         if s is None and e.kind == EventKind.LLM_APP:
             key = f"{ip}|{LLM_APP_FINGERPRINT}"
             s = self._by_key.get(key)
-            if s is not None and ts.timestamp() - s.last_seen.timestamp() > self.idle_timeout_s:
+            if s is not None and ts.timestamp() - s.last_active.timestamp() > self.idle_timeout_s:
                 self._finalize(s)
                 s = None
             if s is None:
@@ -523,10 +707,11 @@ class SessionTracker:
                 s = self._create(key, ip, fp, None, ts)
         if s is None:
             return None
+        if e.kind == EventKind.DECEPTION and credential is not None and credential in s.credentials:
+            self._distrust(s, credential)
         e.session_id = s.id
-        if ts >= s.last_seen:
-            s.last_seen = ts
-            s.sensor = e.sensor_id or ""
+        s.last_seen = max(s.last_seen, ts)
+        self._active(s, e)
         if e.kind == EventKind.DECEPTION:
             kind = (e.deception.asset_kind if e.deception else None) or "unknown"
             # A served canary route is decisive only for a deliberate canary-header follow: a link or an <img>
@@ -557,14 +742,12 @@ class SessionTracker:
         ceiling = self._clock() + self.max_future_skew_s
         for e in http:
             self._advance_clock(e.timestamp.timestamp(), ceiling, e.sensor_id or "")
-            s = self._observe_http(e)
-            if s is not None:
-                touched[s.id] = s
+            touched.update((s.id, s) for s in self._observe_http(e))
         for e in other:
             self._advance_clock(e.timestamp.timestamp(), ceiling, e.sensor_id or "")
-            s = self._observe_other(e)
-            if s is not None:
-                touched[s.id] = s
+            other_s = self._observe_other(e)
+            if other_s is not None:
+                touched[other_s.id] = other_s
         for s in touched.values():
             if s.id in self._by_id:  # may have been evicted within this batch
                 self._rescore(s)
@@ -573,10 +756,10 @@ class SessionTracker:
     # ------------------------------------------------------------------ scoring
     def _tool_fingerprints(self, s: LiveSession) -> int:
         fps: set[str] = set()
-        ref = s.last_seen.timestamp()
+        ref = s.last_active.timestamp()
         for key in self._by_ip.get(s.source_ip, ()):
             o = self._by_key.get(key)
-            if o is None or abs(ref - o.last_seen.timestamp()) > self.idle_timeout_s:
+            if o is None or abs(ref - o.last_active.timestamp()) > self.idle_timeout_s:
                 continue
             if (
                 o.fp.family not in (ClientFamily.BROWSER, ClientFamily.BOT)
@@ -598,11 +781,7 @@ class SessionTracker:
         s.extras.ip_tool_fingerprints = self._tool_fingerprints(s)
         s.extras.request_count_total = s.request_count
         s.extras.unique_paths_total = s.unique_paths
-        feats = compute_features(list(s.obs), fp=s.fp, extras=s.extras)
-        s.window_counts = {k: int(feats.get(k) or 0) for k in CARRY_FEATURES}
-        if s.carry is not None and len(s.obs) >= CARRY_MIN_OWN_REQUESTS:
-            _apply_carry(feats, s.carry)
-        res = score_features(feats, threshold=self.threshold)
+        feats, res = self._judge(s)
         prev_cls = s.classification
         s.ai_score_current = res.ai_score
         if res.ai_score >= s.ai_score:
@@ -626,6 +805,44 @@ class SessionTracker:
         self.stats["rescored"] += 1
         if cls != prev_cls:
             self.significant_change = True
+
+    def _judge(self, s: LiveSession) -> tuple[dict[str, Any], ScoreResult]:
+        """Features and scores of the session's window; of its most suspicious client when it holds several."""
+        clients = None
+        if s.credentials:
+            carried = s.carry.counts if s.carry else None
+            s.judged_whole = s.fp.ai_declared or s.trapped or is_hostile(s.obs, s.extras, carried)
+            if not s.judged_whole:
+                clients = by_credential(s.obs, s.credentials, s.own)
+        if clients is None:
+            feats = compute_features(list(s.obs), fp=s.fp, extras=s.extras)
+            s.window_counts = {k: int(feats.get(k) or 0) for k in CARRY_FEATURES}
+            if s.carry is not None and len(s.obs) >= CARRY_MIN_OWN_REQUESTS:
+                _apply_carry(feats, s.carry)
+            res = score_features(feats, threshold=self.threshold)
+        else:
+            judged = []
+            for obs in clients:
+                feats = compute_features(obs, fp=s.fp, extras=s.extras)
+                judged.append((feats, score_features(feats, threshold=self.threshold)))
+            feats, res = max(judged, key=lambda j: (j[1].ai_score, j[0]["n_requests"]))
+            s.window_counts = {k: int(feats.get(k) or 0) for k in CARRY_FEATURES}
+        if s.credentials_seen:
+            feats["credentials"] = self._credential_features(s, apart=clients is not None)
+        return feats, res
+
+    def _credential_features(self, s: LiveSession, *, apart: bool) -> dict[str, Any]:
+        """Counts only: the references themselves stay in the events (ADR-0009 decision 2)."""
+        refs = [s.credential] if s.credential is not None else list(s.credentials)
+        out: dict[str, Any] = {
+            "seen": s.credentials_seen,
+            "max_addresses": max((len(self._addresses.get(r or "", ())) for r in refs), default=0),
+        }
+        if s.credential is None:
+            out |= {"judged_apart": apart, "own_sessions": len(s.own)}
+        else:
+            out |= {"shared_session": s.shared.id if s.shared is not None else None, "returned": s.returned}
+        return out
 
     # ------------------------------------------------------------------ persistence hand-off
     def drain_dirty(self) -> list[SessionSnapshot]:
