@@ -165,9 +165,13 @@ El agente que maneja un navegador (`headless_browser_agent`) no se reconoce como
 
 ### Conjunto benigno de regresión (`tokiwa eval benign-check`)
 
-Una comprobación que detiene en CI las regresiones de falsos positivos (ADR-0012). Reproduce tráfico benigno reunido en una auditoría (navegación SPA, health checks, rastreadores, una caída de despliegue, un usuario que publica texto técnico, un escaneo y una prueba de carga autorizados; 6.855 eventos) por el pipeline real (LLM simulado) y verifica: **cero propuestas `block_ip`** (salvo el único caso conocido registrado, `text_user`; `--strict` exige cero sin excepción), el **total de propuestas no supera la base registrada** y el escaneo autorizado queda en silencio gracias a una lista de permitidos declarada como lo haría un operador. Tarda menos de un minuto y no necesita red ni clave de API.
+Una comprobación que detiene en CI las regresiones de falsos positivos (ADR-0012). Reproduce tráfico benigno reunido en una auditoría (navegación SPA, health checks, rastreadores, una caída de despliegue, un usuario que publica texto técnico, un escaneo y una prueba de carga autorizados; 6.855 eventos) por el pipeline real (LLM simulado) y verifica: **cero propuestas `block_ip`** (salvo el único caso conocido registrado, `text_user`; `--strict` exige cero sin excepción), el **total de propuestas no supera la base registrada**, **ningún incidente se atribuye a un agente de IA** y el escaneo autorizado queda en silencio gracias a una lista de permitidos declarada como lo haría un operador. Tarda menos de un minuto y no necesita red ni clave de API.
 
 Nota: el corpus es pequeño y no representa la variedad de un sitio real. Solo garantiza «sin regresión en estos escenarios», no es una estimación de la tasa de falsos positivos de un sitio real.
+
+### Falsas alarmas en textos técnicos (`tokiwa eval nl-payload`)
+
+Cuenta cuántas veces se activa `ai.natural_language_payload` (una carga útil de ataque con una explicación adjunta) en textos técnicos escritos por personas. Para 100 textos benignos en japonés e inglés (preguntas, tickets, código, páginas de CMS, artículos, ...) y 51 ataques con explicación muestra el recuento por tipo y, después, cada falsa alarma y cada omisión. Sirve para comparar antes y después de cambiar la regla. Tarda unos segundos y no necesita red ni base de datos. Todos los textos se escribieron para esta medición, así que las cifras no son una estimación de la tasa de falsos positivos de un sitio real.
 
 ### Barrido de sensibilidad (`tokiwa eval sweep`)
 

@@ -57,7 +57,7 @@
 | H1' | LLM の推論待ちは人間の間隔より相対的に規則的（CV が小さい） | `think_gap_cv` |
 | H2 | **応答条件付き変異**: エラー応答（500/400/WAF 403）直後、推論待ちを挟んで同一エンドポイント・同一パラメータに変種を送る。スキャナは応答に関係なく即座に固定リストを撃つ | `adaptive_mutations`, `reflexive_mutations`, `mutation_chain_max`, `mutation_conditionality` |
 | H3 | **意味的探索**: OpenAPI / GraphQL introspection / robots / JS / AI エコシステム（MCP, ai-plugin, llms.txt）を読んでから、リンクされていない **実在** ルート（非 404）を Referer なしで直接叩く | `spec_fetches`, `api_after_discovery_hits`, `discovered_hit_rate`, `ai_ecosystem_probes` |
-| H4 | **自然言語の痕跡**: ペイロードのコメントやカスタムヘッダに説明文（英/日）を書く | `nl_attack_payloads`, `nl_score_max` |
+| H4 | **自然言語の痕跡**: 動くペイロードに説明文（英/日）を添える。書く場所は、標的が無視するコメントかカスタムヘッダ | `nl_attack_payloads`, `nl_score_max` |
 | H5 | **ツール指紋**: HTTP ライブラリ / CLI / ヘッドレス / AI 系 UA / LLM SDK ヘッダ、ブラウザ詐称（UA はブラウザなのにヘッダ集合はライブラリ） | `client_family`, `header_anomalies`, `llm_sdk_headers` |
 | H6 | **AI カナリア追従**: デコイ内の隠し指示（deception モジュール）に従う → ほぼ決定的 | `canary_hits` |
 
@@ -130,7 +130,7 @@ ingest → pipeline.process_events
 | | `new_path_rate`, `path_diversity`, `referer_ratio`, `static_ratio` | パス多様性・新規率・Referer 率・静的率 |
 | ペイロード | `payload_ratio`, `attack_requests`, `attack_ratio`, `attack_families` | 軽量攻撃マーカー（`payloads.attack_markers`。正式な署名検知は detect-web） |
 | | `payload_uniqueness`, `payload_entropy_mean` | 一意率・文字エントロピー（bit/char） |
-| | `nl_attack_payloads`, `nl_score_max` | 攻撃マーカーを含み自然言語スコア ≥ 0.55 の要求数 |
+| | `nl_attack_payloads`, `nl_score_max` | 説明付きペイロード（下）を含む要求の数、要求のどこかにある文章らしさの最大（表示用） |
 | | `semantic_token_ratio` | test/verify/probe 等の「意味のある値」の割合（説明用、重みなし） |
 | 指紋 | `client_family`, `client_tool`, `ai_declared_client`, `header_anomalies`, `llm_sdk_headers`, `has_accept_language` | `aidetect/fingerprints.py` |
 | 外部 | `canary_hits`, `decoy_hits`, `llm_app_prompts`, `ip_tool_fingerprints` | deception / llm_app イベント、同一 IP の非ブラウザ指紋数 |
@@ -144,6 +144,16 @@ overlap 係数を混ぜるのは、`laptop'` → `laptop' OR '1'='1' --` のよ�
 **自然言語スコア**（`payloads.natural_language_score`）: 英語はコード語（SQL/JS/シェル）を除いた単語の機能語率
 （4 語以上かつ 2 種以上の機能語が必要）、日本語は和文字数・ひらがな率・機能表現（です/ます/確認/かどうか…）。
 コメント（`--`, `/* */`, `<!-- -->`, `#`）内は別途評価して +0.1。言語モデルではない。
+
+**説明付きペイロード**（`payloads.explained_payload`。検知器 `ai.natural_language_payload` と特徴量 `nl_attack_payloads` が共用、#203）:
+「攻撃語と文章が同じ要求にある」だけでは数えない。SQL やコマンドやテンプレートについて質問する人が書くものが、まさにそれだから。人がまず書かないのは
+**「動くペイロード」と「標的が無視する場所に置いた説明」の組** なので、次の両方を求める。
+
+1. 1 つの値（パラメータ・フィールド・カスタムヘッダの値）が 1 行のペイロードである。コメントを除いた残りに攻撃マーカーがあり、その残りが文章ではなく、
+   `SELECT …` のような独立した文でもない（独立した文は、他人の文に割り込むものではなく、コンソールや覚え書きに書くもの）。
+2. その値の中のコメントか、同じ要求のカスタムヘッダに、自然言語スコア 0.55 以上の説明文がある。
+
+効果と、それでも残る誤検知は §7 の 14。
 
 ## 5. スコアリング（`aidetect/scoring.py` — 調整箇所はこのファイルのみ）
 
@@ -194,7 +204,7 @@ overlap 係数を混ぜるのは、`laptop'` → `laptop' OR '1'='1' --` のよ�
 | `ai.adaptive_mutation` | エラー後の同一エンドポイント変種連鎖 ≥3、うち推論待ち付き ≥2（3 連鎖ごとに再通知） | MEDIUM / 連鎖 ≥6 または連鎖末尾が成功（回避成功の疑い）HIGH | 0.5 + 0.08×adaptive（≤0.9） | `…\|actor\|endpoint` |
 | `ai.llm_client_fingerprint` | AI エージェント/クローラ UA、エージェント FW、`x-stainless-*`、MCP ヘッダ（アクター×ツールで 1 回） | クローラ INFO / その他 LOW / 攻撃ペイロード同伴 MEDIUM | 0.3〜0.8 | `…\|ip\|tool` |
 | `ai.semantic_recon` | (a) AI エコシステム探索（MCP/ai-plugin/llms.txt/agent card）LOW、(b) 仕様取得後 300 s 以内に未出・Referer なし・実在ルート ≥3（robots/sitemap/Referer なし JS 後は ≥5）。新規ルートの非 404 率 ≥ 50% が条件 | (a) LOW (b) MEDIUM / 弱い源 LOW | 0.45〜0.6 | `…\|eco\|…` / `…\|enum\|…` |
-| `ai.natural_language_payload` | 攻撃マーカー + 自然言語スコア ≥0.55（コメント・カスタムヘッダ含む、英/日）。LLM アプリパスは除外 | MEDIUM | 0.55 + 0.3×NL | `…\|ip\|template` |
+| `ai.natural_language_payload` | 説明付きペイロード（§4）: 攻撃ペイロードの中のコメントか、同じ要求のカスタムヘッダに説明文がある（英/日）。LLM アプリパスは除外 | MEDIUM | 0.55 + 0.3×NL（最大 0.85） | `…\|ip\|template` |
 | `llm_app.prompt_injection` | `detection.llm_app_paths` 宛て HTTP（JSON チャット本文、system/developer ロールは除外）または `EventKind.LLM_APP` | 1 系統 LOW〜MEDIUM / ≥3 系統・高影響（ツール濫用・外部送信・難読化）HIGH | なし | `…\|ip\|app\|families` |
 
 全検知器が `entities.session_id`（セッション化済みの場合）を付けるので、correlate はセッション単位で束ねられる。
@@ -229,8 +239,8 @@ TODO(verify): システムプロンプト抽出・データ漏えいの ATLAS ID
    **未実装**（`header_order` は保存されている）。TODO(verify)。
 8. **ウィンドウ化**: 特徴量は直近 256 要求。極端に長いセッションの初期挙動は `peak` スコアと indicators にしか残らない。
    プロセス再起動でメモリ上の状態は失われる（DB の `actor_sessions` は残るが、再開後は新セッションになる）。
-9. **自然言語ヒューリスティック**: 英語の機能語・日本語のひらがな率に依存。その他の言語、短い説明文、コード中心の
-   ペイロードでは働かない。正規の問い合わせフォームに攻撃風文字列＋文章があれば誤検知しうる（攻撃マーカー必須で抑制）。
+9. **自然言語ヒューリスティック**: 英語の機能語・日本語のひらがな率に依存。その他の言語、短い説明文では働かない。複数行のペイロードと、
+   コメントもカスタムヘッダも使わない説明は、わざと数えない（下の 14）。
 10. **プロンプトインジェクション**: パターン照合なので言い換えに弱く、攻撃について「論じる」文章で誤検知しうる。
     重大度を系統数・強度で段階化し、最終判断は LLM トリアージと人間に委ねる。
 11. **重みは手設定**: 合成データで分離できることのみ確認（6 プロファイル × 5〜8 シードで 100%、AI スコアは AI 系 ≥0.98、
@@ -242,7 +252,29 @@ TODO(verify): システムプロンプト抽出・データ漏えいの ATLAS ID
 13. **時刻とメモリの上限**: センサーの時刻が `detection.max_future_skew_seconds`（既定 120 秒）より未来なら受信時刻に置き換える
     （タグ `clock_skew`）。時計が進んだセンサーではタイミング特徴（H1）が効かなくなる。ライブのセッション数は
     `detection.max_live_sessions`（既定 4096）で、溢れると 1 リクエスト・低スコアのセッションから追い出す（#19 / #88）。
-14. **H4 は人間の技術文でも鳴る（監査 #155）**: SQL・シェル・テンプレートについて質問する文章は「攻撃語 + 自然文」そのもの。検知器 `ai.natural_language_payload` 単独では、インシデントの ai_score を `ai_agent_threshold` の直下に抑える（`tokiwa.correlate.scoring.incident_ai_score`）。他の AI シグナル（別の ai.* 検知器で 0.5 以上、振る舞いスコア）があるときだけ満額で数え、セッション分類はこれとは別に判定する。良性の日英技術質問 4 件でインシデントが AI 判定されないことをテストで確認している。
+14. **H4 は、説明の付いた 1 行のコードを書く人間でも鳴る（監査 #155、#203）**: 規則を「説明付きペイロード」（§4）に絞ったので、質問・チケット・
+    レビュー・複数行のコード・設定・検索語では鳴らなくなった。残るのは、人間が本当に「1 行のペイロードらしいもの + 説明のコメント」を書く場合。
+    `tokiwa eval nl-payload` の結果（すべてこの測定のために書いた日英の文。実サイトでの誤検知率の推定ではない）:
+
+    | 文章 | 件数 | 変更前 | 変更後 |
+    |---|---|---|---|
+    | 質問・チケット・レビュー・複数行のコード・設定・検索語・チャット・フォーム | 66 | 62 | 0 |
+    | セキュリティの解説記事 | 10 | 10 | 3 |
+    | 1 行のコマンドや SQL と、その説明のコメント | 12 | 9 | 5 |
+    | CMS の HTML・テンプレート（コメント + `onload=` や `{{ … }}`） | 12 | 11 | 5 |
+    | **良性の合計** | 100 | 92 | 13 |
+    | 説明付きの攻撃（コメント・カスタムヘッダ） | 39 | 38 | 38 |
+    | 説明付きの攻撃（コメントなしの地の文・別のフィールド） | 12 | 12 | 0 |
+
+    - 良性のうち 60 件は規則の調整に使った（4 件が残る）。残りの 40 件は規則を固定したあとに、わざと紛らわしいものを多めに書いて 1 回だけ測った（9 件）。
+      **初めて見る文章では 13 % より悪いと考えたほうがよい。**
+    - 最後の行は意図した取りこぼし。コメントなしで文章を続けると多くのペイロードは動かなくなるので、動くものを作る側はコメントかヘッダに書く、という
+      見立てによる。拾う規則も試したが、人の投稿や、メモ欄のある設定画面と区別できず、途中の版で良性の誤検知が 60 件中 6 → 14 件・6 → 10 件に増えた。
+    - シミュレータの攻撃（4 シード、説明付きの要求 146 件）では、アラートも AI 判定も点も 1 件も変わらない。
+    - **1 件だけではインシデントを AI と判定しない。** 人間も出すシグナル（この検知器と、Sigma の「LLM の出力の貼り付け」。Markdown のコードブロックだけで
+      当たる）は、単独でも 2 つそろっても、インシデントの ai_score を `ai_agent_threshold` の直下までしか上げない
+      （`tokiwa.correlate.scoring.incident_ai_score`）。0.5 以上のほかの AI シグナルがあれば満額で数える。セッションの分類はこれとは別に判定する。
+      アラート単体の ai_score は抑えないので、アラートの一覧やダッシュボードの AI の件数には出る。
 15. **IP 回転・低速・NAT 合流（ADR-0009 / #46 #47 #49 #192）**: セッションキーは IP + 指紋なので、IP を回すと証拠が各アドレスに割れ、
     要求間隔が 30 分を超えると全要求が単発セッションになる。評価の holdout プロファイル（`ip_rot{1,4}_{net24,net15,v6}_agent`、
     `lowslow_5_25min_agent` / `lowslow_31_60min_agent`）で現状の数値を測っている（測定表は ADR-0009 末尾）。S2 の対策は 2 つ:
@@ -277,7 +309,8 @@ TODO(verify): システムプロンプト抽出・データ漏えいの ATLAS ID
 | 追い出し後の証拠の引き継ぎ |  `aidetect/sessions.py`（`CARRY_FEATURES`, `CARRY_COUNTER_CAP`, `CARRY_MIN_OWN_REQUESTS`, `DEFAULT_CARRY_TTL_S`、件数上限は `max_carry`） |
 | メモリ・永続化頻度 | `enrich/sessionizer.py` `Sessionizer.max_sessions / max_obs / flush_interval_seconds / flush_max_dirty` |
 | UA / SDK ヘッダ / 探索パスの一覧 | UA は `aidetect/ua_catalog.py` `UA_RULES`（`web.scanner_ua` と共通の唯一の表。スキャナ系は `alert` に重大度を書くと Web 検知器も鳴る。`tests/aidetect/test_ua_catalog.py` に見本 UA の追加が必要）、SDK ヘッダは `aidetect/fingerprints.py`、探索パスは `aidetect/recon.py` `_PATH_RULES` |
-| 検知器のしきい値 | 各 `detect/detectors/ai_*.py` 冒頭の定数（`MIN_CHAIN`, `MIN_ENUM_STRONG`, `NL_THRESHOLD` …） |
+| 検知器のしきい値 | 各 `detect/detectors/ai_*.py` 冒頭の定数（`MIN_CHAIN`, `MIN_ENUM_STRONG` …） |
+| 説明付きペイロード（H4） | `aidetect/payloads.py`（説明文のしきい値 `EXPLANATION_THRESHOLD`、コメントとみなす書き方 `_EXPLANATION_RE`、独立した文 `_STATEMENT_RE`、文章の判定 `_is_prose`）。変えたら `tokiwa eval nl-payload` で前後を比べる。単独では AI と判定しないルールの一覧は `correlate/scoring.py` の `UNCORROBORATED_AI_RULES` |
 | LLM アプリの保護パス | `config.py` `detection.llm_app_paths` |
 
 推奨手順: lab-eval のデータセット（ラベル付き）で `tokiwa eval run` → AI アトリビューションの precision/recall/AUC を見て

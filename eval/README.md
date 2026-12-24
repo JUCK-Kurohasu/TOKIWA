@@ -137,6 +137,18 @@ uv run tokiwa eval run --dataset x.jsonl --llm live --budget-usd 1 --max-session
   意図して条件を変えた比較（検知器を 1 つ外した効果を見る等）は `--allow-mismatch` を付ける。
   `comparability` の無い古い `metrics.json` との比較も「比較不能」になるので、ベースラインを取り直す。
 
+## 技術的な文章での誤検知（`eval nl-payload`、#203）
+
+```bash
+uv run tokiwa eval nl-payload      # 数秒。ネットワークも DB も使わない
+```
+
+`tokiwa/eval/nl_corpus.py` の文を `ai.natural_language_payload` の規則に通し、言語と種類ごとの件数と、誤検知・見逃しを 1 件ずつ表示する。
+コーパスは 4 つ: 良性の技術文（60 件）と説明付きの攻撃（35 件）は規則を決めるときに使ったもの、名前に `not seen before` の付く 40 件と 16 件は規則を
+固定したあとに書いたもの。**あとの 2 つには規則を合わせない**（合わせた時点で、初めて見る文章での数字ではなくなる。調整に使いたいときは新しい文を書いて
+前の 2 つに足す）。件数の上限と下限は `backend/tests/aidetect/test_nl_payload_corpus.py` で固定している。
+文はすべてこの測定のために書いたもので、実サイトの誤検知率の推定ではない。
+
 ## 保留（holdout）プロファイル
 
 `api_only_agent`（API だけを叩く LLM ツールループ）と `slow_rotating_agent`（ブラウザ駆動・長い推論待ち・送信元 IP の回転）は、

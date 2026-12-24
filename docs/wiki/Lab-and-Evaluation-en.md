@@ -163,9 +163,13 @@ The browser-driven agent (`headless_browser_agent`) is not recognised as AI (as 
 
 ### Benign regression set (`tokiwa eval benign-check`)
 
-A check that stops false-positive regressions in CI (ADR-0012). It replays benign traffic collected by an audit (SPA browsing, health checks, crawlers, a deploy outage, a user posting technical text, an authorised scan and load test; 6,855 events) through the real pipeline (mock LLM) and verifies: **zero `block_ip` proposals** (except the one recorded known gap, `text_user`; `--strict` demands zero with no exception), the **total number of proposals is at or below the recorded baseline**, and the authorised scan is quiet thanks to an allowlist declared the way an operator does it. It takes under a minute and needs no network or API key.
+A check that stops false-positive regressions in CI (ADR-0012). It replays benign traffic collected by an audit (SPA browsing, health checks, crawlers, a deploy outage, a user posting technical text, an authorised scan and load test; 6,855 events) through the real pipeline (mock LLM) and verifies: **zero `block_ip` proposals** (except the one recorded known gap, `text_user`; `--strict` demands zero with no exception), the **total number of proposals is at or below the recorded baseline**, **no incident is attributed to an AI agent**, and the authorised scan is quiet thanks to an allowlist declared the way an operator does it. It takes under a minute and needs no network or API key.
 
 Note: the corpus is small and does not represent the variety of a real site. It guarantees only "no regression on these scenarios", not an estimate of a real site's false-positive rate.
+
+### False alarms on technical texts (`tokiwa eval nl-payload`)
+
+Counts how often `ai.natural_language_payload` (an attack payload with an explanation attached) fires on technical texts that people write. For 100 benign texts in Japanese and English (questions, tickets, code, CMS pages, articles, ...) and 51 explained attacks it prints the counts per kind, then every false alarm and every miss. Use it to compare before and after a change of the rule. It takes a few seconds and needs no network and no database. All texts were written for this measurement, so the numbers are no estimate of a real site's false-positive rate.
 
 ### Sensitivity sweep (`tokiwa eval sweep`)
 
