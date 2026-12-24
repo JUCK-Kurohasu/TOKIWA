@@ -10,6 +10,7 @@ import pytest
 from gate_helpers import FakeServer, GateFactory, client_for, events_of
 
 from tokiwa import payload_shapes
+from tokiwa.gate import capture
 
 LABEL = payload_shapes.HIDDEN_SIGNALS_LABEL
 
@@ -73,6 +74,37 @@ async def test_payload_in_cookie_is_labelled(make_gate: GateFactory, fake_server
     )
     assert event["http"]["headers"]["cookie"].startswith("[REDACTED")
     assert ("sqli", "header:cookie") in payload_shapes.parse_label(event["labels"][LABEL])
+
+
+async def test_payload_behind_as_many_headers_as_a_web_server_takes_is_labelled(
+    make_gate: GateFactory, fake_server: FakeServer
+) -> None:
+    """Apache's defaults (100 lines of 8190 bytes): the last line is not in the event, and still classified."""
+    headers = [(f"x-pad-{i}", "a" * 8000) for i in range(90)] + [("x-last", "1' OR 1=1--")]
+    event = await _event(make_gate, fake_server, method="GET", url="/", headers=headers)
+    assert "x-last" not in event["http"]["headers"]
+    assert ("sqli", "header:x-last") in payload_shapes.parse_label(event["labels"][LABEL])
+
+
+async def test_hidden_header_text_is_searched_up_to_a_limit(
+    make_gate: GateFactory, fake_server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One value was always cut, a hundred of them were not: megabytes of headers held the Gate for a second."""
+    limit = 100_000
+    monkeypatch.setattr(capture, "MAX_HIDDEN_HEADER_CHARS", limit)
+    searched: list[int] = []
+    real = payload_shapes.hidden_classes
+
+    def spy(raw: str | None, shown: str | None) -> set[str]:
+        if raw and raw != shown:
+            searched.append(min(len(raw), payload_shapes.MAX_SCAN_CHARS))
+        return real(raw, shown)
+
+    monkeypatch.setattr(payload_shapes, "hidden_classes", spy)
+    # 95 names, of which 64 minus the client's own are in the event: these are past them, so all of their text is hidden.
+    headers = [(f"x-pad-{i}", "a" * 9000) for i in range(95)]
+    await _event(make_gate, fake_server, method="GET", url="/", headers=headers)
+    assert limit <= sum(searched) < limit + 9000
 
 
 async def test_payload_padded_past_the_capture_limit(make_gate: GateFactory, fake_server: FakeServer) -> None:

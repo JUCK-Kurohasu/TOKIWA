@@ -45,6 +45,10 @@ MAX_CAPTURED_HEADERS = 64
 MAX_ORDER_REPEATS = 2
 # Repeated header lines are joined into one value; the join stops growing here (one header sent 10,000 times).
 MAX_JOINED_HEADER_CHARS = 8192
+# Header text searched for hidden attack shapes, per request. One value is cut at ``payload_shapes.MAX_SCAN_CHARS``, but a
+# hundred lines of that size (``max_request_headers``) would still hold the Gate for a second. More than a web server takes
+# for all headers together by default (Apache 100 x 8190 bytes, Go 1 MiB), so what is skipped would hardly reach an upstream.
+MAX_HIDDEN_HEADER_CHARS = 1024 * 1024
 
 # Captured wherever they appear in the request (audit #140): before, only the first 64 header lines were kept,
 # so 64 dummy headers in front made User-Agent, Referer, Sec-Fetch-* ... vanish from the event while the
@@ -859,9 +863,16 @@ class EventBuilder:
         ] = {}  # repeated lines are joined in the capture: compare the joined value
         for k, v in ex.raw_headers:
             joined.setdefault(k.decode("latin-1").lower(), []).append(v.decode("latin-1"))
+        budget = MAX_HIDDEN_HEADER_CHARS
         for name, values in joined.items():
             raw_value = ", ".join(values)
-            note(f"header:{name[:48]}", payload_shapes.hidden_classes(raw_value, shown_headers.get(name)))
+            shown_value = shown_headers.get(name)
+            if raw_value == shown_value:
+                continue
+            if budget <= 0:
+                break
+            budget -= min(len(raw_value), payload_shapes.MAX_SCAN_CHARS)
+            note(f"header:{name[:48]}", payload_shapes.hidden_classes(raw_value, shown_value))
         note("body", payload_shapes.hidden_classes(body, shown_body))
         # The tail the server reads (audit #185) is no longer beyond the capture: only what it does not show is hidden.
         note("body_beyond", set(ex.body.beyond_classes) - payload_shapes.classify(shown_tail))
