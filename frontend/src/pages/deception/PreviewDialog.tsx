@@ -1,10 +1,10 @@
 /**
  * Preview of what a Mirage asset actually serves (GET /deception/preview/{id}).
- * The body is shown as text — never rendered as HTML — with the canary token highlighted.
+ * The body is shown as text — never rendered as HTML — with the asset's values highlighted.
  */
 import { useQuery } from "@tanstack/react-query";
 import { Bot, Eye } from "lucide-react";
-import { Fragment } from "react";
+import { Fragment, useMemo } from "react";
 import { api } from "@/api/client";
 import type { DeceptionAsset } from "@/api/types";
 import type { DeceptionPreview } from "@/api/types-ops";
@@ -12,6 +12,7 @@ import { Notice } from "@/components/common/OpsKit";
 import { fmt } from "@/components/common/opsLabels";
 import { Button, Dialog, ErrorState, Skeleton } from "@/components/ui";
 import { useLocal } from "@/lib/i18n";
+import { type Part, splitByValues } from "./highlight";
 import { KindTag } from "./kinds";
 
 const strings = {
@@ -20,10 +21,11 @@ const strings = {
     path: "パス",
     type: "Content-Type",
     size: "{n} 文字",
-    textOnly: "本文はテキストとして表示しています（HTML はレンダリングしません）。紫の強調はカナリア値です。",
+    textOnly:
+      "本文はテキストとして表示しています（HTML はレンダリングしません）。紫の強調は、この資産の値（カナリア値・ハニートークン）です。",
     aiNote:
-      "隠し指示はブラウザでは見えません（HTML コメント・不可視要素など）が、HTML をそのまま読む LLM エージェントには届きます。",
-    tokenHits: "カナリア値の出現: {n} 箇所",
+      "隠しテキストはブラウザの画面には出ません（HTML コメント・不可視要素など）。届くのは、HTML をそのまま読む LLM エージェントや、ページのソースを開いた人です。",
+    tokenHits: "資産の値の出現: {n} 箇所",
     empty: "本文は空です",
     close: "閉じる",
   },
@@ -32,26 +34,28 @@ const strings = {
     path: "Path",
     type: "Content-Type",
     size: "{n} chars",
-    textOnly: "The body is shown as text (HTML is not rendered). Purple highlights mark the canary value.",
+    textOnly:
+      "The body is shown as text (HTML is not rendered). Purple marks the values of this asset (canary value, honeytoken).",
     aiNote:
-      "Browsers never display the hidden instruction (HTML comment, invisible element …), but an LLM agent reading the raw HTML does.",
-    tokenHits: "Canary value occurrences: {n}",
+      "The hidden text never appears on the page (HTML comment, invisible element …). It reaches an LLM agent that reads the raw HTML, and a person who opens the page source.",
+    tokenHits: "Occurrences of the asset's values: {n}",
     empty: "The body is empty",
     close: "Close",
   },
 };
 
-function Highlighted({ body, token }: { body: string; token: string | null }) {
-  if (!token || token.length < 4 || !body.includes(token)) return <>{body}</>;
-  const parts = body.split(token);
+function Highlighted({ parts }: { parts: Part[] }) {
   return (
     <>
-      {parts.map((part, i) => (
-        <Fragment key={i}>
-          {part}
-          {i < parts.length - 1 && <mark className="rounded-sm bg-ai/30 px-0.5 text-ai">{token}</mark>}
-        </Fragment>
-      ))}
+      {parts.map((part, i) =>
+        part.mark ? (
+          <mark key={i} className="rounded-sm bg-ai/30 px-0.5 text-ai">
+            {part.text}
+          </mark>
+        ) : (
+          <Fragment key={i}>{part.text}</Fragment>
+        ),
+      )}
     </>
   );
 }
@@ -65,7 +69,11 @@ export function PreviewDialog({ asset, onClose }: { asset: DeceptionAsset | null
     staleTime: 0,
   });
   const data = q.data;
-  const hits = data && asset?.token ? data.body.split(asset.token).length - 1 : 0;
+  const parts = useMemo(
+    () => (data ? splitByValues(data.body, data.values ?? [asset?.token]) : []),
+    [data, asset?.token],
+  );
+  const hits = parts.filter((p) => p.mark).length;
 
   return (
     <Dialog
@@ -88,7 +96,7 @@ export function PreviewDialog({ asset, onClose }: { asset: DeceptionAsset | null
               <>
                 <span>
                   <span className="text-muted">{L.path}: </span>
-                  <span className="font-mono">{data.path}</span>
+                  <span className="font-mono">{data.path ?? "-"}</span>
                 </span>
                 <span>
                   <span className="text-muted">{L.type}: </span>
@@ -111,7 +119,7 @@ export function PreviewDialog({ asset, onClose }: { asset: DeceptionAsset | null
           ) : data ? (
             data.body ? (
               <pre className="max-h-[55vh] overflow-auto whitespace-pre-wrap break-all rounded-md border border-line bg-bg p-3 font-mono text-xs leading-relaxed">
-                <Highlighted body={data.body} token={asset.token} />
+                <Highlighted parts={parts} />
               </pre>
             ) : (
               <p className="text-sm text-muted">{L.empty}</p>

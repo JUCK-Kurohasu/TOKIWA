@@ -136,7 +136,7 @@ def test_every_builtin_template_with_canary_wording_passes() -> None:
             [("/api/internal/openapi.json", "Internal API reference"), ("/archive/", "Document archive")],
         )
         assert check_html(hidden, "snippet") is None, language
-        assert check_html(t.html_canary_page(lines), "page") is None, language
+        assert check_html(t.html_canary_page(t.hidden_html(lines)), "page") is None, language
         assert check_html(t.hidden_html(lines), "snippet") is None
     assert check_html(t.fill(t.T_HTML.body, ctx), "page") is None
 

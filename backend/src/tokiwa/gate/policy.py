@@ -476,8 +476,9 @@ def sanitize_policy(policy: GatePolicy) -> tuple[GatePolicy, list[str]]:
     """``policy`` without the content the Gate refuses to serve, and why (audit #139, :mod:`tokiwa.gate.htmlcheck`).
 
     ``html_injection`` outside the HTML allowlist is dropped; a decoy whose content type / body / status is not allowed
-    is dropped; denied decoy headers are removed (the decoy is still served). Done once when a policy is installed
-    (``_source`` holds the sanitised copy, so every recompile after an entry expired reuses it), never per request.
+    is dropped; denied decoy headers and a challenge outside the allowlist are removed (the decoy is still served). Done
+    once when a policy is installed (``_source`` holds the sanitised copy, so every recompile after an entry expired reuses
+    it), never per request.
     """
     reasons: list[str] = []
     update: dict[str, object] = {}
@@ -500,6 +501,13 @@ def sanitize_policy(policy: GatePolicy) -> tuple[GatePolicy, list[str]]:
             reasons.append(f"decoy:{route.path}:header:{','.join(dropped)}(dropped, decoy still served)")
             route = route.model_copy(update={"headers": headers})
             changed = True
+        challenge = route.challenge
+        if challenge is not None:
+            problem = decoy_problem(challenge.content_type, challenge.body, challenge.status_code, {})
+            if problem is not None:
+                reasons.append(f"decoy:{route.path}:challenge:{problem}(dropped, decoy still served)")
+                route = route.model_copy(update={"challenge": None})
+                changed = True
         decoys.append(route)
     if changed:
         update["decoys"] = decoys

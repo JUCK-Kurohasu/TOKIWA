@@ -149,8 +149,13 @@ UNCORROBORATED_AI_RULES = frozenset(
         # rules/sigma/ai/ai_llm_artifact_in_payload.yml: a Markdown code fence or a pasted chatbot answer in a request
         # body. Its score is the default threshold itself, so a blog post with a code block was an AI agent (#203).
         "sigma:d2d481f5-8c00-48b7-b5ee-7fdc9656fe94",
+        # The value of a hidden development note was used (ADR-0010 S3): hidden content was read and tried, which a human
+        # tester reading the page source does too.
+        "deception.discovery",
     }
 )
+# What counts as "another AI signal of its own weight". A canary hit that a link can cause scores below it on purpose
+# (``detect.detectors.deception_trip.PASSIVE_CANARY_AI_SCORE``; a test pins the order).
 CORROBORATION_MIN_SCORE = 0.5
 
 

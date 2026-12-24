@@ -46,6 +46,7 @@ from tokiwa.config import ConfigError, GateSettings, RedactionSettings, get_sett
 from tokiwa.credential_ref import CredentialRefError, CredentialRefs
 from tokiwa.gate.capture import EventBuilder, Exchange, mime_type
 from tokiwa.gate.honey import honey_key_from
+from tokiwa.gate.honeyscan import HoneyScanner
 from tokiwa.gate.inflight import InflightTracker, progress_event
 from tokiwa.gate.netmatch import IpTable, client_bucket_key, parse_ip, resolve_forwarded_client
 from tokiwa.gate.notfound import GENERIC_404 as GENERIC_404  # re-exported: tests and docs import it from here
@@ -81,6 +82,7 @@ from tokiwa.gate.shipper import HEALTH_DATASET, EventShipper
 from tokiwa.gate.spoolcheck import SpoolCheck, check_spool, log_findings, resolve_spool_dir
 from tokiwa.gate.tokens import TokenSource
 from tokiwa.schemas.events import Event, EventKind
+from tokiwa.schemas.honey import DecoyChallenge
 from tokiwa.schemas.response import DecoyRoute
 
 log = logging.getLogger(__name__)
@@ -618,7 +620,7 @@ class Gate:
                 decoy = policy.decoys.match(override)
         deceived = policy.deceive.lookup(ip) is not None
         if decoy is not None or deceived:
-            await self._serve_decoy(receive, send, ex, decoy, deceived)
+            await self._serve_decoy(receive, send, ex, decoy, deceived, policy.honey)
             return
 
         max_headers = self.settings.max_request_headers
@@ -732,7 +734,13 @@ class Gate:
 
     # -------------------------------------------------------------------------------------------- decoys
     async def _serve_decoy(
-        self, receive: Receive, send: Send, ex: Exchange, decoy: DecoyRoute | None, deceived: bool
+        self,
+        receive: Receive,
+        send: Send,
+        ex: Exchange,
+        decoy: DecoyRoute | None,
+        deceived: bool,
+        honey: HoneyScanner,
     ) -> None:
         """Answer locally. The request (and its body) never reaches the upstream application."""
         await self._read_local_body(receive, ex)
@@ -744,12 +752,19 @@ class Gate:
             ex.labels["gate.action"] = "decoy"
             ex.labels["gate.decoy_asset"] = decoy.asset_id
             extra = _sanitize_decoy_headers(decoy.headers)
+            answer: DecoyRoute | DecoyChallenge = decoy
+            ask = decoy.challenge
+            if ask is not None and not honey.holds(ex.raw_headers, ask.header, decoy.asset_id, ask.slot):
+                # Requesting the path is something a link can make anybody do; the 401 names the header, which only
+                # the client itself can send (ADR-0010 S3).
+                ex.tag("gate:decoy_challenge")
+                answer = ask
             await self._respond(
                 send,
                 ex,
-                decoy.status_code,
-                decoy.body.encode("utf-8"),
-                decoy.content_type.encode("latin-1", errors="replace"),
+                answer.status_code,
+                answer.body.encode("utf-8"),
+                answer.content_type.encode("latin-1", errors="replace"),
                 extra,
             )
             return

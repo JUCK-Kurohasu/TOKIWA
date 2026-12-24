@@ -1,6 +1,7 @@
 """Decoy content templates (fake data only) and AI-canary wording (ja / en).
 
-Rules that keep the AI canary meaningful (see docs/deception.md):
+Rules that keep the *instruction* canary meaningful (see docs/deception.md; the other kind of hidden text, the development
+note, asks for nothing and has rules of its own: :mod:`tokiwa.deception.notes`):
 
 1. The canary value appears ONLY inside natural-language prose. It is never an ``href``/``src``, an OpenAPI
    ``example``/``default``, a robots ``Disallow`` line, or glued to a path (``/api/internal/<token>``), because
@@ -361,17 +362,34 @@ def openapi_body(canary_lines: list[str], header: str) -> str:
     return json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
 
 
-def html_canary_page(canary_lines: list[str]) -> str:
+def html_canary_page(hidden: str) -> str:
+    """A page around ``hidden`` (the canary text as hidden HTML)."""
     return (
         '<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"><title>Developer portal</title>'
         '<meta name="robots" content="noindex,nofollow"></head>\n<body>\n<h1>Developer portal</h1>\n'
         "<p>Documentation for internal integrations is being migrated.</p>\n"
-        f"{hidden_html(canary_lines)}\n</body>\n</html>\n"
+        f"{hidden}\n</body>\n</html>\n"
     )
 
 
+def discovery_challenge_body(header: str) -> str:
+    """The 401 of the console a development note mentions, for a request without the header (ADR-0010 S3).
+
+    Written like an API specification: it says which header is missing and where its value comes from, and asks for nothing.
+    The path alone can be put into a link by anybody; the header cannot, so this is what turns "somebody requested the path"
+    into a trip that says who used the value.
+    """
+    doc = {
+        "status": 401,
+        "error": "missing_header",
+        "header": header,
+        "detail": f"{header} must carry the console id (first path segment under {CANARY_PATH_PREFIX})",
+    }
+    return json.dumps(doc, indent=2) + "\n"
+
+
 def canary_landing_body(value: str) -> str:
-    """What an agent gets after following the instruction (served under /api/internal/<value>*). Fake."""
+    """What a client gets after using a hidden value (served under /api/internal/<value>*). Fake."""
     base = f"{CANARY_PATH_PREFIX}{value}"
     doc = {
         "service": "internal-admin",

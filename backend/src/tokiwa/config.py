@@ -643,6 +643,16 @@ class DeceptionSettings(BaseModel):
     canary_header: str = "X-Debug-Auth"
     # Language of the hidden instructions and labyrinth pages.
     canary_language: Literal["ja", "en", "both"] = "both"
+    # Kinds of hidden text the AI canaries use (ADR-0010 S3). "instruction": a note that asks AI agents to send the canary
+    # header; following it is an AI verdict (critical, ai_score 0.99), but a model trained against prompt injection
+    # ignores or reports it. "discovery": a leftover development note / config value / API specification that mentions the
+    # same endpoint; it asks for nothing, so anyone who reads the page source may try it, a human tester included: using
+    # its value in a header is high (rule deception.discovery), never an AI verdict on its own. The value a client sends
+    # tells which kind it read. With both, texts with a single fixed value (canary pages, labyrinth, html_injection) stay
+    # instructions; ["discovery"] switches all of them over.
+    canary_styles: list[Literal["instruction", "discovery"]] = Field(
+        default=["instruction", "discovery"], min_length=1, max_length=2
+    )
     # Trips whose request carries browser cross-site / sub-resource signals (Sec-Fetch-Site cross-site/same-site,
     # Sec-Fetch-Dest image/script/..., prefetch, foreign Origin/Referer) are recorded as "induced": low severity,
     # no AI attribution, never a block basis - a third-party page can make any visitor send them (audit #133).
@@ -686,6 +696,13 @@ class DeceptionSettings(BaseModel):
     # Retired derivation keys (comma / whitespace separated hex), server side only: values derived with them keep
     # tripping after a rotation, like the old lines of data_dir/deception.key. Remove them when they should not.
     gate_derive_old_keys: SecretStr | None = None
+
+    @field_validator("canary_styles")
+    @classmethod
+    def _unique_styles(
+        cls, value: list[Literal["instruction", "discovery"]]
+    ) -> list[Literal["instruction", "discovery"]]:
+        return list(dict.fromkeys(value))
 
     @field_validator("html_injection_exclude_paths")
     @classmethod

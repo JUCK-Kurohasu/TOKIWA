@@ -199,6 +199,9 @@ def decisive_canary_hit(event: Event) -> bool:
     source into an AI agent with score 0.99 (#133). Decisive only when the client sent a known canary value in
     the canary header itself and the request does not look browser-induced. Events without HTTP details keep the
     old behaviour (no evidence either way).
+
+    "Canary value" means the one of the *instruction*. The value of a hidden development note (``Slot.DISCOVERY``) in the
+    same header says "read hidden content and used it", which is not an AI verdict (ADR-0010 S3).
     """
     h = event.http
     if h is None:
@@ -231,7 +234,9 @@ def decisive_canary_hit(event: Event) -> bool:
     if not value:
         return False  # page / path fetch only: a link or an <img> can make anyone do that
     if index is None or index.empty:
-        return True  # no index yet: the header name alone only appears in the canary text
+        # No index yet, so nothing says which kind of text the value comes from. The header name alone is decisive only
+        # while nothing but the instruction names it.
+        return "discovery" not in cfg.canary_styles
     return any(
-        (ref := index.tokens.get(v)) is not None and ref.slot == Slot.CANARY for v in index.find_tokens(value)
+        (ref := index.resolve(v)) is not None and ref.slot == Slot.CANARY for v in index.find_tokens(value)
     )

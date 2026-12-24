@@ -26,7 +26,7 @@ from tokiwa.schemas.honey import HoneyRef
 
 log = logging.getLogger(__name__)
 
-MAX_REFS = 2000  # values per policy (a handful of assets x 6 slots in practice)
+MAX_REFS = 2000  # values per policy (a handful of assets x 7 slots in practice)
 MAX_HEADER_LINES = 512
 MAX_HEADER_CHARS = 8192  # one header line
 MAX_HEADERS_TOTAL = 64 * 1024
@@ -97,6 +97,12 @@ class HoneyScanner:
             for m in self._pattern.finditer(v):
                 out.update(self._by_value.get(m.group(0).casefold(), ()))
         return out
+
+    def holds(self, headers: list[tuple[bytes, bytes]], name: str, asset_id: str, slot: str) -> bool:
+        """Does a request header ``name`` carry the asset's value of ``slot``? (:class:`tokiwa.schemas.honey.DecoyChallenge`)"""
+        key = name.lower().encode("latin-1", errors="replace")
+        lines = [v for k, v in headers[:MAX_HEADER_LINES] if k.lower() == key]
+        return any((asset_id, slot) in self.find(v[:MAX_HEADER_CHARS].decode("latin-1")) for v in lines)
 
     def _name(self, raw: str) -> str:
         """A header / parameter name for the label; a name that itself holds a honey value is not echoed."""

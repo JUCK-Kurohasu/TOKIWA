@@ -166,6 +166,12 @@ def entry_expiries(
     return out
 
 
+def _route_doc(route: DecoyRoute) -> dict[str, Any]:
+    """A decoy as it enters the version hash. ``challenge`` (ADR-0010 S3) is left out while a route has none, so a server
+    update alone does not change the version of a policy whose content is the same."""
+    return route.model_dump(mode="json", exclude={"challenge"} if route.challenge is None else None)
+
+
 def policy_version(
     blocked: list[str],
     rate_limited: dict[str, int],
@@ -184,7 +190,7 @@ def policy_version(
         "rate_limited": rate_limited,
         "tarpit": tarpit,
         "deceive": deceive,
-        "decoys": [d.model_dump(mode="json") for d in decoys],
+        "decoys": [_route_doc(d) for d in decoys],
         "html_injection": html_injection,
     }
     if entry_expires_at:

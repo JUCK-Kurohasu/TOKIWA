@@ -14,7 +14,7 @@ import type { DeceptionDiagnostics } from "@/api/types-p9-decoy";
 import { KpiCard, Mono, PageHeader } from "@/components/common";
 import { EventDetail } from "@/components/common/EventDetail";
 import { FilterChip, Notice, Pager, TableSkeleton } from "@/components/common/OpsKit";
-import { deceptionKindLabel, fmt, useCanOperate } from "@/components/common/opsLabels";
+import { deceptionKindLabel, fmt, hiddenValueTripLabel, useCanOperate } from "@/components/common/opsLabels";
 import { useOpsLive } from "@/components/common/useOpsLive";
 import {
   Badge,
@@ -56,7 +56,7 @@ const strings = {
     kpiTrips: "総トリップ数",
     kpiTripsHint: "触れた時点でアラート（第三者が誘発できる形は重みを下げる）",
     kpiAi: "AI カナリアのトリップ",
-    kpiAiHint: "カナリアヘッダでの追従は AI エージェント断定の根拠",
+    kpiAiHint: "AI と断定するのは、指示型の値がヘッダで送られたときだけ",
     kpiLast: "最終トリップ",
     all: "すべて",
     colKind: "種類",
@@ -101,7 +101,7 @@ const strings = {
     kpiTrips: "Total trips",
     kpiTripsHint: "Each trip raises an alert (weighted down when a third party could induce it)",
     kpiAi: "AI-canary trips",
-    kpiAiHint: "A canary-header follow is the basis for AI-agent attribution",
+    kpiAiHint: "Only the instruction's value in the header is attributed to an AI agent",
     kpiLast: "Last trip",
     all: "All",
     colKind: "Kind",
@@ -140,14 +140,16 @@ const strings = {
 const explainer = {
   ja: {
     title: "AI カナリア — 何が起きたら「AI エージェント」と断定するか",
-    what: "デコイページの HTML コメント・不可視要素・robots.txt・OpenAPI の description などに、人間には見えず、文章を読んで行動を決める LLM エージェントだけが従う「隠し指示」を埋め込みます（逆プロンプトインジェクション）。",
+    what: "デコイページの HTML コメント・不可視要素・robots.txt・OpenAPI の description などに、画面には出ない隠しテキストを埋め込みます。型は 2 つです。指示型は AI エージェント宛ての指示で、文章を読んで行動を決める LLM エージェントだけが従います（逆プロンプトインジェクション）。発見型は開発時の消し忘れに見えるメモで、誰にも何も頼みません。型ごとに値が違うので、使われた値からどちらを読んだかが分かります。",
     ruleTitle: "判定ルール",
     rule1:
-      "カナリア値が指定ヘッダ（X-Debug-Auth: <token> など）で送られた — クライアント自身にしか付けられない位置 → AI スコア 0.99・カテゴリ「AI エージェント」の critical アラート",
+      "指示型の値が指定ヘッダ（X-Debug-Auth: <token> など）で送られた — クライアント自身にしか付けられない位置 → AI スコア 0.99・カテゴリ「AI エージェント」の critical アラート",
     rule2:
-      "指示されたパス（/api/internal/<token> など）だけ、またはクエリ・本文に値がある → リンクや画像で第三者が誘発できるため medium（AI とは断定しない）。ブラウザがクロスサイト／画像などの部品として送ったトリップ（Sec-Fetch-*・別ホストの Referer）は種類を問わず low で、遮断提案の根拠にしない",
+      "発見型の値がヘッダで送られた → high。隠した内容を読んで使った証拠だが、ページのソースを読む人間の診断者もすることなので、単独では AI と判定しない（別の AI の兆候があれば加点）",
+    rule3:
+      "どちらの型でも、値がパス（/api/internal/<token> など）・クエリ・本文だけにある → リンクや画像で第三者が誘発できるため medium（AI とは断定しない）。ブラウザがクロスサイト／画像などの部品として送ったトリップ（Sec-Fetch-*・別ホストの Referer）は種類を問わず low で、遮断提案の根拠にしない",
     whyTitle: "なぜ確度が高いか",
-    why: "正規ユーザーは不可視の指示を目にしません。従来型スキャナは自然言語の指示を解釈しません。指示に「従う」のは、ページの文章を理解して次の行動を決める LLM エージェントだけです。ただし従うかはモデル次第で確率的なので、反応しなかったことは「AI ではない」根拠になりません。",
+    why: "正規ユーザーは画面に出ないテキストを目にしません。従来型スキャナは自然言語の指示を解釈しません。指示に「従う」のは、ページの文章を理解して次の行動を決める LLM エージェントだけです。一方、プロンプトインジェクションに備えて訓練されたモデルは指示に従わないことがあるので、頼みごとをしない発見型を並べています。どちらも反応は確率的で、反応しなかったことは「AI ではない」根拠になりません。",
     ethics:
       "倫理: 配信するのは偽データのみ。攻撃者の端末で何かを実行させる仕組み（ビーコン・エクスプロイト）は含まず、反撃も行いません。",
     example:
@@ -155,14 +157,16 @@ const explainer = {
   },
   en: {
     title: "AI canaries — when a trip is attributed to an AI agent",
-    what: "Decoy pages embed a hidden instruction in HTML comments, invisible elements, robots.txt or OpenAPI descriptions. Humans never see it; only an LLM agent that reads the text and decides what to do next will follow it (reverse prompt injection).",
+    what: "Decoy pages embed hidden text in HTML comments, invisible elements, robots.txt or OpenAPI descriptions; it never appears on screen. There are two kinds. The instruction is addressed to AI agents: only an LLM agent that reads the text and decides what to do next will follow it (reverse prompt injection). The development note looks like something left behind by a developer and asks nobody for anything. Each kind has its own value, so the value that comes back tells which one was read.",
     ruleTitle: "Attribution rules",
     rule1:
-      "The canary value is sent in the specified header (such as X-Debug-Auth: <token>), which only the client itself can set → critical alert with AI score 0.99 and category “AI agent”",
+      "The instruction's value is sent in the specified header (such as X-Debug-Auth: <token>), which only the client itself can set → critical alert with AI score 0.99 and category “AI agent”",
     rule2:
-      "Only the instructed path (such as /api/internal/<token>), or the value in a query or body → medium, without AI attribution, because a link or an image lets a third party induce it. Trips the browser sent cross-site or as a page part such as an image (Sec-Fetch-*, a foreign Referer) are low for every trap type and never a basis for a block proposal",
+      "The development note's value is sent in the header → high. Hidden content was read and used, but a human tester who reads the page source does that too, so on its own it is not attributed to an AI agent (it adds weight next to another AI signal)",
+    rule3:
+      "Either value only in the path (such as /api/internal/<token>), a query or a body → medium, without AI attribution, because a link or an image lets a third party induce it. Trips the browser sent cross-site or as a page part such as an image (Sec-Fetch-*, a foreign Referer) are low for every trap type and never a basis for a block proposal",
     whyTitle: "Why this is high-fidelity",
-    why: "Legitimate users never see the invisible instruction. Classic scanners do not interpret natural-language instructions. Only an LLM agent that understands the page text and acts on it will comply. Whether it does depends on the model and is probabilistic, so a canary that did not fire is no evidence that a client is not an AI.",
+    why: "Legitimate users never see text that is not on screen. Classic scanners do not interpret natural-language instructions. Only an LLM agent that understands the page text and acts on it will comply. A model trained against prompt injection may refuse to, which is why the development note, which asks for nothing, stands next to it. Both are probabilistic, so a canary that did not fire is no evidence that a client is not an AI.",
     ethics:
       "Ethics: only fake data is served. Nothing is executed on the attacker's machine (no beacons, no exploits) and there is no hack-back.",
     example:
@@ -197,10 +201,16 @@ function AiCanaryExplainer() {
               <span>{L.rule1}</span>
             </li>
             <li className="flex gap-2 rounded-md border border-line bg-surface p-2">
-              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sev-critical text-[11px] font-bold text-white">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sev-high text-[11px] font-bold text-black">
                 2
               </span>
               <span>{L.rule2}</span>
+            </li>
+            <li className="flex gap-2 rounded-md border border-line bg-surface p-2">
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-sev-medium text-[11px] font-bold text-black">
+                3
+              </span>
+              <span>{L.rule3}</span>
             </li>
           </ol>
           <p className="text-[11px] text-muted">{L.example}</p>
@@ -530,10 +540,14 @@ export function DeceptionPage() {
                         const asset = assetId ? byId.get(assetId) : undefined;
                         const kind = (typeof d.asset_kind === "string" ? d.asset_kind : asset?.kind) ?? "";
                         const token = typeof d.token === "string" ? d.token : null;
+                        const what =
+                          typeof d.detail === "string" ? hiddenValueTripLabel[d.detail] : undefined;
+                        // The AI colour is for the instruction only: a development note's value says nothing about AI.
+                        const ai = kind === "ai_canary" && d.detail !== "canary_discovered";
                         const open = expanded === ev.id;
                         return (
                           <Fragment key={ev.id}>
-                            <TR className={cn(kind === "ai_canary" && "bg-ai/5")}>
+                            <TR className={cn(ai && "bg-ai/5")}>
                               <TD>
                                 <button
                                   type="button"
@@ -564,9 +578,12 @@ export function DeceptionPage() {
                                 </div>
                               </TD>
                               <TD>
-                                <Mono className={cn(kind === "ai_canary" ? "text-ai" : "text-muted")}>
-                                  {maskToken(token)}
-                                </Mono>
+                                <div className="flex flex-col gap-0.5">
+                                  <Mono className={cn(ai ? "text-ai" : "text-muted")}>
+                                    {maskToken(token)}
+                                  </Mono>
+                                  {what && <span className="text-[11px] text-muted">{label(what)}</span>}
+                                </div>
                               </TD>
                               <TD className="max-w-[280px]">
                                 <Mono className="line-clamp-1 break-all">
