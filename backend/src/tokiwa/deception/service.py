@@ -38,11 +38,11 @@ from tokiwa.db.models.response import DeceptionAssetRow
 from tokiwa.db.session import session_scope
 from tokiwa.deception import render
 from tokiwa.deception.gate_derive import (
-    DERIVATION_VERSION,
     GateDeriveError,
     GateKeys,
     load_gate_keys,
     usable_id,
+    version_for,
 )
 from tokiwa.deception.labyrinth import normalize_base
 from tokiwa.deception.matcher import DeceptionIndex, Trip, match_event
@@ -289,9 +289,7 @@ async def gate_honey_refs() -> list[HoneyRef]:
     if cache.gate_error is not None or not (routes or html):
         return []
     if cache.honey_refs is None:
-        served = "\n".join(
-            [html or "", *(f"{r.path}\n{r.body}\n" + "\n".join(r.headers.values()) for r in routes)]
-        )
+        served = "\n".join(_served_texts(routes, html))
         derived = cache.gate_keys is not None
         refs: list[HoneyRef] = []
         site = cache.site(for_gate=True)
@@ -305,12 +303,30 @@ async def gate_honey_refs() -> list[HoneyRef]:
     return [r.model_copy() for r in cache.honey_refs]
 
 
+def _served_texts(routes: list[DecoyRoute], html: str | None) -> list[str]:
+    """Every text of the policy a visitor may get."""
+    out = [html] if html else []
+    for r in routes:
+        out += [r.path, r.body, *r.headers.values()]
+        if r.challenge is not None:
+            out.append(r.challenge.body)
+    return out
+
+
 async def gate_derivation() -> HoneyDerivation | None:
-    """What the policy says about derived values (audit #233); None = the values are in the policy (or none served)."""
+    """What the policy says about derived values (audit #233); None = the values are in the policy (or none served).
+
+    The version is the lowest one a Gate needs for what this policy holds: a Gate from before the development notes would
+    serve their placeholder as text, so it has to refuse such a policy (and says so), while every other policy stays usable
+    for it.
+    """
     cache = await get_cache()
     if cache.gate_keys is None or cache.gate_error is not None:
         return None
-    return HoneyDerivation(version=DERIVATION_VERSION, key_fingerprint=cache.gate_keys.fingerprint)
+    routes, html = await gate_decoys()
+    return HoneyDerivation(
+        version=version_for(_served_texts(routes, html)), key_fingerprint=cache.gate_keys.fingerprint
+    )
 
 
 # ---------------------------------------------------------------------------------------------------------

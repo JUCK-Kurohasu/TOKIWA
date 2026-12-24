@@ -43,8 +43,10 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
 from tokiwa.config import ConfigError, GateSettings, RedactionSettings, get_settings, strict_config_enabled
-from tokiwa.gate.capture import BodyCapture, EventBuilder, Exchange, mime_type
+from tokiwa.credential_ref import CredentialRefError, CredentialRefs
+from tokiwa.gate.capture import EventBuilder, Exchange, mime_type
 from tokiwa.gate.honey import honey_key_from
+from tokiwa.gate.honeyscan import HoneyScanner
 from tokiwa.gate.inflight import InflightTracker, progress_event
 from tokiwa.gate.netmatch import IpTable, client_bucket_key, parse_ip, resolve_forwarded_client
 from tokiwa.gate.notfound import GENERIC_404 as GENERIC_404  # re-exported: tests and docs import it from here
@@ -80,6 +82,7 @@ from tokiwa.gate.shipper import HEALTH_DATASET, EventShipper
 from tokiwa.gate.spoolcheck import SpoolCheck, check_spool, log_findings, resolve_spool_dir
 from tokiwa.gate.tokens import TokenSource
 from tokiwa.schemas.events import Event, EventKind
+from tokiwa.schemas.honey import DecoyChallenge
 from tokiwa.schemas.response import DecoyRoute
 
 log = logging.getLogger(__name__)
@@ -207,6 +210,8 @@ class Gate:
             spool_max_bytes=settings.spool_max_mb * 1024 * 1024,
         )
         self.limiter = TokenBucketLimiter(clock=clock)
+        self.credential_ref_problem: str | None = None
+        self.credential_refs = self._load_credential_refs()
         self.builder = EventBuilder(
             sensor_id=settings.sensor_id,
             capture_body_bytes=settings.capture_body_bytes,
@@ -217,6 +222,8 @@ class Gate:
             priority_headers=(get_settings().deception.canary_header,),
             # #29: the honey values of the installed policy, looked for in the raw request before redaction.
             honey=lambda: self.policy.current.honey,
+            omit_fields=settings.capture_omit_fields,
+            credential_refs=self.credential_refs,
         )
         self._pass_through = frozenset(
             h.strip().lower().encode("latin-1") for h in settings.forward_client_headers if h.strip()
@@ -247,6 +254,17 @@ class Gate:
         )
         self._tasks: list[asyncio.Task[None]] = []
         self._upstream_server: bytes | None = None  # mimicked on gate-generated responses
+
+    def _load_credential_refs(self) -> CredentialRefs | None:
+        """``gate.credential_ref_key``: a key that cannot be used is reported, never silently ignored (like #233)."""
+        try:
+            return CredentialRefs.from_settings(self.settings, get_settings().deception)
+        except CredentialRefError as exc:
+            log.error("gate: %s; requests get no credential reference", exc)
+            if strict_config_enabled():
+                raise ConfigError(f"{exc} (TOKIWA_STRICT_CONFIG is set)") from None
+            self.credential_ref_problem = str(exc)
+            return None
 
     @property
     def token(self) -> str | None:
@@ -378,6 +396,10 @@ class Gate:
             reasons.append(
                 f"deception_derive_key: {self.policy.honey_problem} (decoys and the AI canary of this policy are not served)"
             )
+        if self.credential_ref_problem:
+            reasons.append(
+                f"credential_ref_key: {self.credential_ref_problem} (clients behind one address are not told apart)"
+            )
         if self.policy.content_rejections:
             reasons.append(
                 f"policy_content_rejected: {len(self.policy.content_rejections)} item(s) refused by the HTML / "
@@ -401,6 +423,8 @@ class Gate:
                 policy=self.policy.stats(),
                 # #246: which "not found" answer protected paths / the deceive 404 get; never the body or the paths.
                 not_found=self.not_found.mode,
+                # ADR-0009 S3: must be the same on every Gate in front of a site. None = off.
+                credential_ref_key=self.credential_refs.fingerprint if self.credential_refs else None,
                 shipper=self.shipper.snapshot(),
                 inflight=self.active.snapshot(),
                 requests=dict(self.counters),
@@ -483,8 +507,8 @@ class Gate:
             server_ip=server[0],
             server_port=server[1],
             http_version=scope.get("http_version"),
-            body=BodyCapture(self.settings.capture_body_bytes, self.settings.capture_tail_chars),
         )
+        ex.body = self.builder.body_capture(ex.header("content-type"))
         if self.settings.trust_forwarded_for:
             xff = ", ".join(v.decode("latin-1") for k, v in headers if k.lower() == b"x-forwarded-for")
             client_ip, ex.forwarded_trusted = resolve_forwarded_client(ex.peer_ip, xff, self._trusted_proxies)
@@ -596,7 +620,7 @@ class Gate:
                 decoy = policy.decoys.match(override)
         deceived = policy.deceive.lookup(ip) is not None
         if decoy is not None or deceived:
-            await self._serve_decoy(receive, send, ex, decoy, deceived)
+            await self._serve_decoy(receive, send, ex, decoy, deceived, policy.honey)
             return
 
         max_headers = self.settings.max_request_headers
@@ -710,7 +734,13 @@ class Gate:
 
     # -------------------------------------------------------------------------------------------- decoys
     async def _serve_decoy(
-        self, receive: Receive, send: Send, ex: Exchange, decoy: DecoyRoute | None, deceived: bool
+        self,
+        receive: Receive,
+        send: Send,
+        ex: Exchange,
+        decoy: DecoyRoute | None,
+        deceived: bool,
+        honey: HoneyScanner,
     ) -> None:
         """Answer locally. The request (and its body) never reaches the upstream application."""
         await self._read_local_body(receive, ex)
@@ -722,12 +752,19 @@ class Gate:
             ex.labels["gate.action"] = "decoy"
             ex.labels["gate.decoy_asset"] = decoy.asset_id
             extra = _sanitize_decoy_headers(decoy.headers)
+            answer: DecoyRoute | DecoyChallenge = decoy
+            ask = decoy.challenge
+            if ask is not None and not honey.holds(ex.raw_headers, ask.header, decoy.asset_id, ask.slot):
+                # Requesting the path is something a link can make anybody do; the 401 names the header, which only
+                # the client itself can send (ADR-0010 S3).
+                ex.tag("gate:decoy_challenge")
+                answer = ask
             await self._respond(
                 send,
                 ex,
-                decoy.status_code,
-                decoy.body.encode("utf-8"),
-                decoy.content_type.encode("latin-1", errors="replace"),
+                answer.status_code,
+                answer.body.encode("utf-8"),
+                answer.content_type.encode("latin-1", errors="replace"),
                 extra,
             )
             return

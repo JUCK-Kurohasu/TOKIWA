@@ -82,3 +82,6 @@ class DeceptionPreview(BaseModel):
     served: bool = True
     # Other routes produced by the same asset (e.g. the AI-canary landing prefix, labyrinth pages)
     extra_paths: list[str] = Field(default_factory=list)
+    # The asset's values (canary, honeytoken) that occur in ``body``: what the UI marks. Not only ``token`` - with
+    # ``gate_derive_key`` or a development note (ADR-0010 S3) the text holds another value.
+    values: list[str] = Field(default_factory=list)

@@ -128,6 +128,11 @@ def generate(
         help="Add benign sessions until they are this share of all sessions (0 < r < 1; 0.99 = 99 % benign). "
         "The attack sessions are unchanged; extras use their own addresses (100.64.0.0/10). Default: the mix as given",
     ),
+    credential_refs: bool = typer.Option(
+        False,
+        "--credential-refs",
+        help="Label requests with a reference to their credential, as a Gate with gate.credential_ref_key does",
+    ),
 ) -> None:
     """Generate a labelled dataset offline (simulator + virtual victim; no network)."""
     mix = _mix(profile, sessions)
@@ -145,6 +150,7 @@ def generate(
             spread_seconds=spread,
             canary=not no_canary,
             extra_benign=extra,
+            credential_refs=credential_refs,
         )
     )
     info = write_dataset(
@@ -158,6 +164,7 @@ def generate(
             "spread": spread,
             "canary": not no_canary,
             **({"benign_ratio": benign_ratio, "extra_benign": extra} if benign_ratio is not None else {}),
+            **({"credential_refs": True} if credential_refs else {}),
         },
     )
     s = info["summary"]

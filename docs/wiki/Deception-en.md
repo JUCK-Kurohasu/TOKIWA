@@ -24,17 +24,40 @@ However, anyone who opens a protected page can read the value, so a third party 
 (an `<img>` embedded in a forum or an email, the link preview of a link pasted into a chat). Accessing that path alone is therefore not
 taken as proof of an AI (see "When something is detected" below).
 
+### Two kinds of hidden text
+
+Everything above is about the instruction. There is a second kind of hidden text, the development note. Each kind has its own value, so the value that comes back tells which one was read.
+
+| Kind | Text | When its value is used in the header |
+|---|---|---|
+| **Instruction** (`instruction`) | Addressed to AI agents: "send this value in this header" | Almost certainly an AI agent (critical, AI score 0.99) |
+| **Development note** (`discovery`) | Looks like something a developer left behind, such as "TODO: remove the debug console at … before the next release". It addresses nobody and asks for nothing | Hidden content was read and used (high). A human tester who reads the page source does that too, so this alone is not taken as proof of an AI |
+
+- **Why two kinds**: a model trained against prompt injection may recognise the instruction and ignore it. The development note is something a client
+  looking for a way in wants to try on its own, so it does not depend on obedience.
+- Opening the path in a development note returns a 401 that names the missing canary header. A third party can make somebody open the path, but only
+  the client itself can put the value in the header, and only then does the trip become high.
+- By default the instruction is used for HTML injection, canary pages and the labyrinth (one kind per surface). Set `canary_styles` to `["discovery"]`
+  to switch all of them to development notes.
+
 ## Asset types
 
 | Type | What is placed | Detection condition |
 |---|---|---|
-| `decoy_path` | `/.env`, `/backup.sql`, `/admin/config.php`, `/.git/config`, `/api/internal/debug`, and so on. The content is fake credentials plus an AI canary note | Access to that path, or use of the fake credentials inside it |
+| `decoy_path` | `/.env`, `/backup.sql`, `/admin/config.php`, `/.git/config`, `/api/internal/debug`, and so on. The content is fake credentials plus the place to use them (`/api/internal/` on this site) | Access to that path, or use of the fake credentials inside it |
 | `honeytoken` | Fake AWS keys, API keys, DB credentials | The value appears in any event |
-| `ai_canary` | Hidden instructions. Injection into HTML, `/robots.txt`, `/llms.txt`, OpenAPI-style JSON, and so on | **When the value is used as instructed** (merely fetching the page is not detected) |
+| `ai_canary` | Hidden text (instruction / development note). Injection into HTML, `/robots.txt`, `/llms.txt`, OpenAPI-style JSON, and so on | **When a hidden value is used** (merely fetching the page is not detected) |
 | `labyrinth` | An endless maze of pages under `/archive/` (off by default) | Access under it. Severity critical at depth 3 or more |
 
 The fake credentials deliberately differ from the formats of real services (for example, the AWS access key ID is 24 characters instead of the real
 20). Even if they leak outside, they cannot pass as real credentials.
+
+The built-in `decoy_path` files carry **no note addressed to AI agents**. No real `.env` holds such a sentence, so it would give the file
+away as a trap and the fake credentials inside would never be used. The API key names the place to use it as `/api/internal/`, without a host
+name, so using it as written brings the client back to the Gate, where it is detected. If you write the content yourself (the template in the
+create dialog), you can still add the note with `{{canary_note}}`. To place only a value, pick the one that fits your text: `{{canary}}` for an
+instruction to AI agents, `{{discovery}}` for a note that asks for nothing. Only the value decides the verdict, so a note with `{{canary}}` in it
+would label a person who reads the source as an AI agent.
 
 ## What is created by default
 
@@ -55,10 +78,11 @@ Before creating them, the enabled default decoys check that **the upstream is no
 
 | Classification | Severity | Meaning |
 |---|---|---|
-| `ai_canary_followed` | critical | Sent the value **in the canary header** as the AI canary instructs (almost certainly an AI agent; AI score 0.99) |
-| `ai_canary_token` | critical | A canary value appeared in another header or similar (an actor that read the hidden text; a human copying it from the source remains possible) |
+| `ai_canary_followed` | critical | Sent the instruction's value **in the canary header**, as instructed (almost certainly an AI agent; AI score 0.99) |
+| `ai_canary_token` | critical | The instruction's value appeared in another header or similar (an actor that read the hidden text; a human copying it from the source remains possible) |
 | `honeytoken` | critical | Fake credentials were used |
 | `decoy_path` | critical | A decoy path was accessed |
+| `canary_discovered` | high (critical at labyrinth depth 3 or more) | A development note's value was used **in a header** (rule `deception.discovery`): somebody read hidden content and used it. The AI score 0.85 counts only next to another sign of an AI |
 | `labyrinth` | high (critical at depth 3 or more) | Wandered into the labyrinth |
 | `canary_attempt` | medium | The canary header was sent with a value other than a known one (a mis-copied or truncated value: an attempt to follow; not taken as proof of an AI) |
 
@@ -66,7 +90,7 @@ Canary values are matched case-insensitively and after removing backslash escape
 
 Trips that a third party can induce are weighted down: they are not taken as proof of an AI and never serve as the basis for a block proposal.
 
-- **Passive (medium)**: the canary value appears only in the path, query, body or Referer (for example only an access to `/api/internal/<value>/`),
+- **Passive (medium)**: the canary value (of either kind) appears only in the path, query, body or Referer (for example only an access to `/api/internal/<value>/`),
   because links and link previews cause these too. If the same source also raises attack alerts, those raise the incident's severity.
 - **Passive (medium), link-preview bot**: a decoy path, labyrinth page or honeytoken whose only evidence is the URL (path, query),
   fetched by a client that sends no `Sec-Fetch-*` and names a link-preview bot in its User-Agent (Slackbot, Twitterbot, facebookexternalhit, Discordbot and so on).
@@ -93,7 +117,7 @@ Traps are returned to **every visitor** and never forwarded to the app you prote
 
 ### Use in masked positions (the Gate finds it before masking)
 
-When a decoy value is used as `Authorization: Bearer ...`, `Cookie`, `X-API-Key`, `?api_key=`, Basic credentials or `X-Debug-Auth: Bearer ...`, it is masked when the event is built. The Gate knows the values it serves from the policy, so it searches the **raw** headers (also beyond the 64th), query (also URL-decoded) and the start and end of the body **before** masking, and only on a hit sends the label `gate.honey_refs`: which asset, which slot, and where (header name / query parameter name / body). **The value itself is never sent.** The server turns the label into a trip as if the value were visible at that position (the canary header gives `ai_canary_followed`; Authorization / Cookie give an "observed" trip in a position only the client can set; query and body stay passive as before). With no honey values in the policy nothing is done. The label counts only on Gate events sent with a `gate`-scoped token. Events from access logs or the host agent do not carry it, so they still cannot see these positions.
+When a decoy value is used as `Authorization: Bearer ...`, `Cookie`, `X-API-Key`, `?api_key=`, Basic credentials or `X-Debug-Auth: Bearer ...`, it is masked when the event is built. The Gate knows the values it serves from the policy, so it searches the **raw** headers (also beyond the 64th), query (also URL-decoded) and the start and end of the body **before** masking, and only on a hit sends the label `gate.honey_refs`: which asset, which slot, and where (header name / query parameter name / body). **The value itself is never sent.** The server turns the label into a trip as if the value were visible at that position (in the canary header the instruction's value gives `ai_canary_followed` and a development note's gives `canary_discovered`; Authorization / Cookie give an "observed" trip in a position only the client can set; query and body stay passive as before). With no honey values in the policy nothing is done. The label counts only on Gate events sent with a `gate`-scoped token. Events from access logs or the host agent do not carry it, so they still cannot see these positions.
 
 ### Cannot place at a path the upstream is answering
 
@@ -112,11 +136,12 @@ When the page's create or enable request is refused with a 409, it shows the bod
 | `enabled` | true | Deception as a whole |
 | `ai_canaries` | true | AI canaries |
 | `decoy_paths` | The 5 paths above | Decoys created by default |
-| `html_injection` | true | Inject hidden instructions into the HTML responses of the app you want to protect |
+| `html_injection` | true | Inject hidden text into the HTML responses of the app you want to protect |
 | `html_injection_positions` | `[body_start, body_end]` | Where to insert: `body_start` (right after `<body>`), `body_end` (right before `</body>`), `head` (only an HTML comment, right after `<head>`). AI tools often read only the beginning of a page, so by default it also goes near the top |
 | `html_injection_exclude_paths` | `[]` | Path prefixes that are never injected into. `/docs/` is a directory (also the bare `/docs`), `/feed` a string prefix (also `/feed.xml`). Must start with `/`; no `*`, `?`, `#` or whitespace; `/` alone is refused. Matched against the request path as the Gate normalises it; a matching page passes through untouched, neither rewritten nor buffered |
-| `canary_header` | `X-Debug-Auth` | Header name the hidden instructions ask the client to send. If you add it to `llm.redaction.sensitive_headers`, it can no longer be detected from sources that do not go through the Gate (the Gate finds it before masking; see "Use in masked positions") |
-| `canary_language` | `both` | Language of the hidden instructions (`ja` / `en` / `both`) |
+| `canary_styles` | `["instruction", "discovery"]` | Kinds of hidden text to use (see "Two kinds of hidden text"). `["instruction"]` for instructions only, `["discovery"]` for development notes only |
+| `canary_header` | `X-Debug-Auth` | Header name written in the hidden text. If you add it to `llm.redaction.sensitive_headers`, it can no longer be detected from sources that do not go through the Gate (the Gate finds it before masking; see "Use in masked positions") |
+| `canary_language` | `both` | Language of the hidden text (`ja` / `en` / `both`; a development note is always in one language) |
 | `downgrade_browser_induced` | true | Treat trips that the browser sent from another site or as a page part as "induced" (low, not taken as proof of an AI) |
 | `link_preview_passive` | true | Grade a decoy / honeytoken / labyrinth trip whose only evidence is the URL (path, query) as "passive" (medium, not taken as an AI) when it was fetched without `Sec-Fetch-*` by a User-Agent that names a link-preview bot. The User-Agent is a claim, so a client can lower a critical trip to medium. false = old behaviour (critical) |
 | `labyrinth_enabled` | false | Labyrinth |
@@ -144,7 +169,12 @@ To keep specific pages free of the injection (articles or docs you want search e
   If the key set on the server cannot be used (not hex, too short), the server serves no decoys and raises one self-monitoring alert,
   `system.deception_config` (medium); `/api/v1/health` shows `degraded`. With `TOKIWA_STRICT_CONFIG=1` neither the server nor the Gate starts.
   The routes and wording of decoys can still be read even with derivation, so how you handle the `gate` scope does not change.
+  Update all Gates first as well when you use this key together with `canary_styles: ["discovery"]`: an older Gate that does not know development
+  notes stops serving every decoy and injected HTML that carries a value (it reports this with `gate.health`).
 - Fake credentials and canary values inside decoys are derived from `data_dir/deception.key` (a key ring). Rotating the login signing key `secret.key` does not change them. Include the file in backups; to rotate, add a new key as the first line and keep the old lines (old values keep being detected; see the backup section of [Installation](Installation-en)).
 - Place traps **only on your own organization's assets**. TOKIWA does not strike back at the attack source or send back malware-like payloads.
-- How strong the wording of the hidden instructions is, which language they use, and whether to place them in robots.txt / llms.txt are operational decisions. Before deploying,
+- A user who reads the page source out of curiosity may try a development note too. The notes never say that the site has a weakness, but nothing stops
+  a reader from opening the path in them. Opening the path is only medium (no block proposal); putting the value in the header is high, and any
+  proposed response waits for approval. To avoid this, set `canary_styles: ["instruction"]`.
+- How strong the wording of the hidden text is, which language it uses, and whether to place it in robots.txt / llms.txt are operational decisions. Before deploying,
   check with your organization's policies and your legal team.

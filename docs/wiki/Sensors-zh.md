@@ -80,6 +80,9 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | capture_body_bytes | `--capture-body-bytes` | 4096 | 捕获请求体的前多少字节（0 表示不捕获） |
 | capture_field_chars | （环境变量 / YAML） | 8192 | 路径、查询、请求头的值在脱敏之后保留的开头字符数。与 `llm.redaction.max_field_chars` 无关 |
 | capture_tail_chars | （环境变量 / YAML） | 4096 | 对于上述内容和请求体，在开头之外额外保留的结尾字符数（请求体为字节）。0 表示只保留开头。请设为与服务器的 `detection.web.max_inspect_chars` / `inspect_tail_chars` 相同的值。只有带有很长值的请求才会增加存储量 |
+| capture_omit_fields | （环境变量 / YAML） | `[]` | 不保存其值的字段名称列表（姓名、电话号码等：`TOKIWA_GATE__CAPTURE_OMIT_FIELDS='["name","tel"]'`）。去掉了值的事件会带有标签 `gate:fields_omitted` 和 label `gate.omitted_fields`（只含所配置的名称）。限制请参阅 [数据处理](Data-Handling-zh) |
+| credential_ref_key | （环境变量 / YAML） | 无 | 用于按凭据分别判定同一 IP 后面用户的密钥（`TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE`）。事件会带有 label `gate.credential_ref`（只含种类和 16 位引用）。密钥的指纹显示在 `/__tokiwa/health` 的 `credential_ref_key` 中，可用来比对同一网站前面的各个 Gate。密钥的生成方法和注意事项请参阅 [配置参考](Configuration-zh) |
+| credential_ref_cookies | （环境变量 / YAML） | `[]` | 追加用于此功能的会话 Cookie 名称 |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | 拉取策略的间隔（±10% 的抖动；下限 0.5）。**已批准的封禁生效前的延迟上限约为“此值 × 1.1”**。缩短会增加服务器负载。服务器也读取同一个 `TOKIWA_GATE__POLICY_REFRESH_SECONDS`，用来判断 Gate 是否已中断（此值的 12 倍，最短 120 秒），因此延长时服务器端也要设置相同的值。参见 [处置](Response-zh) |
 | trust_forwarded_for | `--trust-forwarded-for` | false | 从 `X-Forwarded-For` 确定来源 IP（仅限 `trusted_proxies` 中的对端；从右向左读取并跳过可信代理） |
 | max_request_headers | —（`TOKIWA_GATE__MAX_REQUEST_HEADERS`） | 100 | 请求头行数超过此值的请求不转发给上游，返回 431（0 表示不限制） |
@@ -162,7 +165,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
   `<object>`、`<embed>`、`on*` 属性、`javascript:` 或指向外部的 URL 等不会返回，策略的其余部分照常强制执行。被拒绝的内容会出现在 ERROR 日志和
   `/__tokiwa/health` 的 `policy.content_rejected` / `content_rejections` 中。服务器默认创建的金丝雀和诱饵全部通过。自己编写的
   `content_template` 中的 HTML 可能被拒绝（`<style>`、脚本、`id` / `class` 属性等）。
-- **被隐藏的攻击形态**：如果 Gate 遮蔽或截断的值（Cookie、`X-Api-Key` 的内容、超出长度上限的部分、采集范围之后的请求体）具有 SQLi、XSS、
+- **被隐藏的攻击形态**：如果 Gate 遮蔽或截断的值（Cookie、`X-Api-Key` 的内容、超出长度上限的部分、采集范围之后的请求体、`capture_omit_fields` 所指定字段中的提示注入）具有 SQLi、XSS、
   命令注入等形态（对于 Authorization 请求头或 `token=` 中的 JWT，则是仅读取头部得到的 alg none、kid 路径、jku 等形态），Gate 不发送值本身，只通过标签 `gate.hidden_signals`（例如 `sqli@header:cookie`、`jwt_alg_none@header:authorization`）和标签 `gate:hidden_signals` 传递类别，
   并产生检测 `web.masked_payload`（medium）。来自没有 `gate` 作用域的令牌的标签会被忽略。
 - `token=`、`password:` 等之后的值，只有在具有攻击形态时才不遮蔽（以便检测器直接检查。按请求头名称遮蔽的 Cookie、Authorization 等不受影响）。

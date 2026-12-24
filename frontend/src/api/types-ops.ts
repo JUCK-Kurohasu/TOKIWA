@@ -141,9 +141,11 @@ export interface DeceptionAssetIn {
 
 /** GET /deception/preview/{id} */
 export interface DeceptionPreview {
-  path: string;
+  path: string | null;
   content_type: string;
   body: string;
+  /** The asset's values that occur in `body` (absent from a server older than ADR-0010 S3). */
+  values?: string[];
 }
 
 export const ALERT_STATUSES: AlertStatus[] = [

@@ -30,7 +30,7 @@ Se basa en el código y los valores por defecto de la v0.1.0. Lo que no se pudo 
 
 | Sensor (dataset) | Se guarda | Se enmascara | No se guarda |
 |---|---|---|---|
-| **Gate** (`gate.http`) | IP y puerto de origen / destino, método, Host, ruta, consulta, encabezados de la solicitud (hasta 64 nombres; los que se usan para la detección se conservan estén donde estén) y su orden, User-Agent, Referer, Content-Type, **los primeros `gate.capture_body_bytes` (por defecto 4.096) bytes de los cuerpos de texto y, en los cuerpos largos, los últimos `gate.capture_tail_chars` (por defecto 4.096) bytes**, tamaño del cuerpo, estado, tamaño y Content-Type de la respuesta, duración | Valores de los encabezados de `llm.redaction.sensitive_headers` (`Authorization`, `Cookie`, ...) y los elementos de "Se enmascara" más abajo | Cuerpos de respuesta, encabezados de respuesta (salvo Content-Type), cuerpos binarios (solo se registra el tamaño), encabezados más allá de 64 nombres (solo quedan la etiqueta `gate:headers_truncated` y el número de encabezados) |
+| **Gate** (`gate.http`) | IP y puerto de origen / destino, método, Host, ruta, consulta, encabezados de la solicitud (hasta 64 nombres; los que se usan para la detección se conservan estén donde estén) y su orden, User-Agent, Referer, Content-Type, **los primeros `gate.capture_body_bytes` (por defecto 4.096) bytes de los cuerpos de texto y, en los cuerpos largos, los últimos `gate.capture_tail_chars` (por defecto 4.096) bytes**, tamaño del cuerpo, estado, tamaño y Content-Type de la respuesta, duración, una referencia con clave a la credencial (solo con `gate.credential_ref_key`) | Valores de los encabezados de `llm.redaction.sensitive_headers` (`Authorization`, `Cookie`, ...), valores de los campos indicados en `gate.capture_omit_fields` (ninguno por defecto) y los elementos de "Se enmascara" más abajo | Cuerpos de respuesta, encabezados de respuesta (salvo Content-Type), cuerpos binarios (solo se registra el tamaño), encabezados más allá de 64 nombres (solo quedan la etiqueta `gate:headers_truncated` y el número de encabezados) |
 | **Señuelos servidos por Gate** (`gate.deception`) | Un registro más con el mismo contenido HTTP (incluidos los valores escritos en un formulario de inicio de sesión señuelo) | Igual que arriba | Igual que arriba (estas solicitudes no se reenvían a la aplicación protegida) |
 | **nginx / Caddy** (`nginx.access` / `caddy.access`) | IP y puerto de origen, método, Host, ruta, consulta, encabezados presentes en el log, estado, tamaño, duración, la línea de log original (`raw`, tras el enmascaramiento, hasta 4 KB) | Valores de encabezados (como arriba), valores de claves como `password`, `token`, `cookie`, nombres de usuario autenticados (nginx `remote_user`, Caddy `user_id`) y los elementos de "Se enmascara" más abajo | Cuerpos de solicitud (los logs de acceso no los contienen) |
 | **Zeek** (`zeek.conn` / `zeek.http` / `zeek.notice`) | Conexiones (IP, puerto, bytes, estado), HTTP (ruta, consulta, UA, Referer, estado), notices, la línea original (`raw`, hasta 4 KB) | Valores de claves como `password` y `username`, y los elementos de "Se enmascara" más abajo | Logs distintos de estos tres |
@@ -54,6 +54,7 @@ Los valores enmascarados se sustituyen por `[REDACTED:<tipo>]`.
 | Teléfonos japoneses (fijos, móviles 070/080/090, telefonía IP 050, con o sin guiones, formas `+81`; `mask_phones`, activado por defecto). No se cubren los números dentro de una ruta (`/users/0312345678`) ni los ID que empiezan por 0 | |
 | My Number (12 dígitos cuyo dígito de control coincide; `mask_my_number`, activado por defecto; aproximadamente 1 de cada 11 ID de 12 dígitos distintos también se enmascara) | |
 | Una clave privada cuya línea `END` quedó cortada (se enmascara desde `BEGIN` hasta el final de la cadena) | |
+| En Gate, los valores de los campos indicados en `gate.capture_omit_fields` (ninguno por defecto; así se detienen los datos personales sin una forma fija, como nombres y direcciones) | Incluso en un campo indicado: valores con forma de ataque, valores dentro de una ruta, el texto de elementos XML, CSV |
 
 ### Dónde se copian los datos dentro del servidor
 
@@ -79,6 +80,7 @@ Los mismos datos personales se copian en varias tablas durante la detección y e
 ```bash
 # Pasar al proceso de Gate
 export TOKIWA_GATE__CAPTURE_BODY_BYTES=0   # no guardar cuerpos (solo se registra el tamaño); igual que --capture-body-bytes 0
+export TOKIWA_GATE__CAPTURE_OMIT_FIELDS='["name","tel","address"]'   # no guardar los valores de los campos con estos nombres
 # Añadir encabezados cuyo valor se oculta por completo (vuelva a listar también los 7 por defecto)
 export TOKIWA_LLM__REDACTION__SENSITIVE_HEADERS='["authorization","cookie","set-cookie","proxy-authorization","x-api-key","x-auth-token","x-csrf-token","x-forwarded-user"]'
 
@@ -87,6 +89,21 @@ export TOKIWA_AGENT__CONNECTIONS=false     # no enviar conexiones TCP nuevas
 export TOKIWA_AGENT__HOST_SENSOR=false     # no enviar puertos en escucha ni información de procesos
 ```
 
+- **`gate.capture_omit_fields`** recibe los nombres de los campos que contienen datos personales en los formularios, consultas, JSON y multipart de su aplicación. Solo se guardan el
+  nombre, un intervalo de longitud y las clases de caracteres, como en `name=[REDACTED:field:le8:latin]` (la solicitud reenviada a la aplicación no cambia).
+  - **Cómo escribirlos**: una sola parte del nombre. `tel` cubre `user[tel]`, `user.tel` y `{"user":{"tel":...}}` en JSON; `address` cubre también todo lo que contiene.
+    No se distinguen mayúsculas, `_` ni `-`. Una escritura que nunca coincidiría, como `user[tel]` o `na*`, da error al iniciar.
+  - **Los valores con forma de ataque se conservan** (SQLi, XSS, etc.). La detección lee lo que guarda el servidor, y un campo siempre vacío sería un escondite para los atacantes.
+    A la inversa, un ataque cuya forma TOKIWA no conoce no se puede detectar dentro de un campo indicado. Indique solo los campos que realmente necesite.
+  - **Si indica campos de una aplicación LLM, como `message`**: de una inyección de prompts solo se comunica la clase, sin el valor. La detección pasa de `llm_app.prompt_injection`
+    a `web.masked_payload` (medium).
+  - **No cubre**: valores dentro de una ruta (`/users/yamada`), el texto de elementos XML, CSV, argumentos escritos directamente en una consulta GraphQL,
+    listas en las que el nombre es a su vez un valor (`{"name":"tel","value":"..."}`), eventos de otros sensores y de la API de ingesta, ni eventos guardados antes de indicar el campo.
+- **`gate.credential_ref_key`** (sin definir por defecto) añade un elemento a lo que se guarda. El valor de la credencial sigue enmascarado como antes, pero en el evento queda
+  una referencia con clave (como `cookie:<16 dígitos hexadecimales>`). A partir de ella no se puede recuperar el valor, pero es un **seudónimo que vincula las solicitudes
+  de una misma persona**: trátela como dato personal, con la misma retención y los mismos permisos de acceso que los eventos.
+  - Solo los Gate tienen la clave. Quien lea la base de datos del servidor no puede probar contraseñas débiles una por una sin ella. No guarde la clave en el servidor, en un repositorio ni en copias de seguridad.
+  - Tras cambiar la clave, las referencias nuevas ya no coinciden con las antiguas (las de los eventos pasados se conservan).
 - Si añade `deception.canary_header` (por defecto `X-Debug-Auth`) a `sensitive_headers`, los canarios de IA dejan de detectarse.
 - No incluya Cookie, Authorization ni cuerpos de solicitud en el `log_format` de nginx (véase la nota de `lab/nginx/tokiwa-json.conf`).
 - Activar `mask_ips` puede afectar a la detección y a las propuestas de respuesta; pruébelo antes en un entorno de pruebas (el alcance del efecto no está verificado).
@@ -241,7 +258,7 @@ Qué leyes y normas se aplican y qué exigen debe determinarlo la organización 
 Lo siguiente es una lista de aspectos generales y no es exhaustiva.
 
 - **Finalidad del uso**: ¿hay que especificar, notificar o publicar que los datos de los usuarios de la aplicación protegida (entradas de formularios, direcciones IP, etc.) se usan para la monitorización de seguridad?
-- **Recopilación mínima**: ¿es necesario guardar los cuerpos (`gate.capture_body_bytes`)? ¿Hay elementos innecesarios en los formatos de log o en los encabezados?
+- **Recopilación mínima**: ¿es necesario guardar los cuerpos (`gate.capture_body_bytes`)? ¿Qué campos no hace falta guardar (`gate.capture_omit_fields`)? ¿Hay elementos innecesarios en los formatos de log o en los encabezados?
 - **Comunicación a terceros**: ¿el envío al proveedor del LLM o a los servicios de notificación constituye un encargo de tratamiento, una comunicación a terceros o una transferencia internacional? ¿Cuáles son los plazos de conservación y las condiciones de uso secundario de los destinatarios?
 - **Plazo de conservación**: cuántos días conservar los datos. Decida si bastan los plazos de conservación por defecto (`retention.*`) y cómo tratar lo que no se borra por defecto, como el registro de auditoría.
 - **Derechos de acceso**: a quién se concede `viewer` o superior. Gestione el acceso partiendo de que las lecturas no se registran.

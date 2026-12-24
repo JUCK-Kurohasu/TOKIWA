@@ -194,7 +194,8 @@ deception:
 |---|---|---|
 | `deception.gate_derive_key` | 未設定 | 設定すると Gate ポリシーからハニートークン・カナリアの値が外れ、Gate が派生させる（監査 #233）。16 バイト以上の 16 進。**サーバーと全 Gate の両方**に同じ値を、環境変数か `TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE` で渡す。未設定のあいだは起動ログと `/api/v1/health` が警告 |
 | `deception.gate_derive_old_keys` | 未設定 | 旧鍵（カンマ・空白区切り）。サーバー側のみ。ローテーション前に配った値を検知し続ける |
-| `deception.html_injection_exclude_paths` | `[]` | 隠し指示を注入しないパスの接頭辞（`/docs/` はディレクトリ、`/feed` は前方一致。`/` で始め、`*`・`?`・`#`・空白は不可、`/` だけも不可）。Gate が正規化した要求パスで照合し、一致したページは加工もバッファもしない。「検索クローラだけ除外」は意図的に無い（UA は自己申告）。環境変数は `TOKIWA_DECEPTION__HTML_INJECTION_EXCLUDE_PATHS`（JSON リスト） |
+| `deception.canary_styles` | `["instruction", "discovery"]` | 使う隠しテキストの型。`instruction` = AI エージェント宛ての指示（従ったら AI とほぼ断定）、`discovery` = 何も頼まない開発メモ風（使われたら high、単独では AI と判定しない）。環境変数は `TOKIWA_DECEPTION__CANARY_STYLES`（JSON リスト）。詳しくは [デセプション](Deception) |
+| `deception.html_injection_exclude_paths` | `[]` | 隠しテキストを注入しないパスの接頭辞（`/docs/` はディレクトリ、`/feed` は前方一致。`/` で始め、`*`・`?`・`#`・空白は不可、`/` だけも不可）。Gate が正規化した要求パスで照合し、一致したページは加工もバッファもしない。「検索クローラだけ除外」は意図的に無い（UA は自己申告）。環境変数は `TOKIWA_DECEPTION__HTML_INJECTION_EXCLUDE_PATHS`（JSON リスト） |
 | `deception.link_preview_passive` | true | URL（パス・クエリ）だけが根拠のデコイ / ハニートークン / 迷路のトリップを、`Sec-Fetch-*` 無しでリンクプレビュー bot を名乗る UA が取得した場合に「受動」（medium、AI と断定しない）にする。UA は自己申告なので critical を medium に下げられる。false で従来どおり（critical） |
 
 ### Gate（`gate.*`）・Agent（`agent.*`）
@@ -212,6 +213,9 @@ deception:
 | `gate.token_file` | なし | API トークンのファイル。変更時と 401 受信時に読み直す（ローテーション時に再起動不要）。読めれば `ingest_token` より優先 |
 | `gate.capture_body_bytes` | 4096 | 捕捉するボディの先頭バイト数 |
 | `gate.capture_field_chars` / `gate.capture_tail_chars` | 8192 / 4096 | パス・クエリ・ヘッダ値（とボディ）で残す先頭 / 末尾の文字数。超えた間は省き、`gate:truncated` とラベル `gate.truncated` に省いた量を残す。サーバーの検査範囲（`detection.web.max_inspect_chars` / `inspect_tail_chars`）と同じ値にしておく。`llm.redaction.max_field_chars` とは別 |
+| `gate.capture_omit_fields` | `[]` | **値を保存しない項目の名前**（例 `["name","tel","address"]`）。守りたいアプリの氏名・電話番号・住所などの欄を、フォーム・クエリ・JSON・multipart の名前で指定する。イベントには名前と値の形（`[REDACTED:field:le16:digit-symbol]`）だけが残り、上流へ転送する要求は変わらない。大文字小文字・`_`・`-` は区別せず、`address` はその下の項目も含む。`user[tel]` や `na*` のような書き方は起動時にエラー。攻撃の形をした値は検知のために残す。限界は [データの取扱い](Data-Handling) を参照 |
+| `gate.credential_ref_key` | 未設定 | 設定すると、Gate が要求の資格情報（セッション Cookie・`Authorization`・API キー）の**鍵付きの参照**をイベントに付け、サーバーが同じ IP の利用者を分けて判定できる（値そのものは送らない）。同じ NAT の後ろで何人もが同じスクリプトを使うサイト向け。16 バイト以上の 16 進で、`tokiwa gate derive-key` で**専用の鍵**を作り、環境変数か `TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE` で渡す。同じサイトの前にある**全 Gate に同じ鍵**を入れ、**サーバーには入れない**（`deception.gate_derive_key` と同じ値は拒否される）。参照は同じ人の要求を結び付けられる仮名なので、[データの取扱い](Data-Handling) も参照 |
+| `gate.credential_ref_cookies` | `[]` | 上で使うセッション Cookie の名前の追加（例 `["my_session"]`）。`PHPSESSID`・`JSESSIONID`・`sessionid`・`connect.sid` などは最初から入っている。応答のたびに値が変わる Cookie は書かない |
 | `gate.trust_forwarded_for` | false | `X-Forwarded-For` を信頼する |
 | `gate.max_request_headers` | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431 を返す（0 で無効） |
 | `gate.forward_client_headers` | `[]` | 既定では除去する `X-Real-IP`・`Forwarded`・`CF-Connecting-IP`・`X-Original-URL` 等のうち、そのまま上流へ渡すもの（前段の信頼できるプロキシが付けるものだけ） |

@@ -25,7 +25,8 @@ const strings = {
     token: "カナリア値（トークン）",
     tokenHint: "空欄で自動生成（推奨）。実在サービスでは無効な一意の値になります。",
     template: "本文テンプレート（任意）",
-    templateHint: "空欄で既定テンプレート（日英）を使用します。プレビューで実際の本文を確認できます。",
+    templateHint:
+      "空欄で既定テンプレートを使用します。独自の本文では {{canary}} が指示型の値、{{discovery}} が発見型（開発メモ風）の値になり、使われた値で判定が変わります。プレビューで実際の本文を確認できます。",
     description: "メモ（任意）",
     enabled: "作成後すぐに有効にする",
     create: "作成",
@@ -35,7 +36,7 @@ const strings = {
     errPathRequired: "この種類では配信パスが必要です",
     aiNoteTitle: "AI カナリアの仕組み",
     aiNote:
-      "このパスで配信されるページに、人間には見えない隠し指示（HTML コメント・不可視要素など）を埋め込みます。指示どおりにトークンを使ったリクエストが来た場合のみ AI エージェントと断定します。",
+      "このパスで配信されるページに、画面には出ない隠しテキスト（HTML コメント・不可視要素など）を埋め込みます。AI エージェントと断定するのは、指示型の文面どおりに値をヘッダで送ったリクエストだけです。",
     ethics:
       "偽データのみを配信します。攻撃者の端末で何かを実行させる仕組み（ビーコン・エクスプロイト）は含みません。",
   },
@@ -50,7 +51,8 @@ const strings = {
     token: "Canary value (token)",
     tokenHint: "Leave empty to generate (recommended). It is unique and never valid for a real service.",
     template: "Content template (optional)",
-    templateHint: "Leave empty for the default (ja/en) template. Use Preview to see the exact body served.",
+    templateHint:
+      "Leave empty for the default template. In your own text, {{canary}} is the instruction's value and {{discovery}} the development note's: the value used decides the verdict. Use Preview to see the exact body served.",
     description: "Note (optional)",
     enabled: "Enable immediately",
     create: "Create",
@@ -60,7 +62,7 @@ const strings = {
     errPathRequired: "This kind needs a served path",
     aiNoteTitle: "How AI canaries work",
     aiNote:
-      "The page served at this path embeds a hidden instruction (HTML comment, invisible element …) that humans never see. Only a request that uses the token exactly as instructed is attributed to an AI agent.",
+      "The page served at this path embeds hidden text (HTML comment, invisible element …) that never appears on screen. Only a request that sends the instruction's value in the header, as instructed, is attributed to an AI agent.",
     ethics:
       "Only fake data is served. Nothing is executed on the attacker's machine (no beacons, no exploits).",
   },

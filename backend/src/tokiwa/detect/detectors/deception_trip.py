@@ -4,12 +4,17 @@ Deception assets are things no legitimate user touches, so a deliberate hit is h
 canary value sent the way the hidden instruction asks in the canary header (``X-Debug-Auth``) can only come from a
 client that read and obeyed natural-language text -> ``category=ai_agent``, ``ai_score=0.99``.
 
+The other kind of lure is a hidden *development note* (ADR-0010 S3): it asks for nothing and addresses nobody, so using
+its value means "read hidden content and used it". A human tester does that too, hence a rule id of its own
+(``deception.discovery``), *high*, ``ai_score=0.85`` that counts as an AI signal only next to another one
+(``correlate.scoring.UNCORROBORATED_AI_RULES``), and none of the ``ai_canary`` markers described below.
+
 But a third party can make other people's clients trip (audit #133: ``<img src=/api/internal/<value>/>`` on a
 forum, a link fetched by a preview bot). :mod:`tokiwa.deception.provenance` grades every trip:
 
 * ``direct``  - the ``_SPECS`` table below, unchanged (decisive);
-* ``passive`` - AI-canary value only in link-reachable fields (path, query, body, Referer): *medium*, category
-  ``deception``, no AI attribution. Other alerts of the same source still raise the incident (correlation).
+* ``passive`` - AI-canary / development-note value only in link-reachable fields (path, query, body, Referer): *medium*,
+  category ``deception``, no AI attribution. Other alerts of the same source still raise the incident (correlation).
   Also a decoy-path / labyrinth / honeytoken trip fetched by a link-preview bot without ``Sec-Fetch-*`` (#223);
 * ``induced`` - browser cross-site / sub-resource signals: *low*, any trip type.
 
@@ -26,7 +31,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from tokiwa.deception.matcher import CANARY_TRIP_TYPES, Trip, TripType, canary_header_attempt, match_event
+from tokiwa.deception.matcher import (
+    CANARY_TRIP_TYPES,
+    HIDDEN_VALUE_TRIP_TYPES,
+    Trip,
+    TripType,
+    canary_header_attempt,
+    match_event,
+)
 from tokiwa.deception.provenance import Provenance, induced_by
 from tokiwa.deception.service import get_index
 from tokiwa.detect.base import Detector, register_detector
@@ -36,7 +48,12 @@ from tokiwa.schemas.common import Severity
 from tokiwa.schemas.events import Event
 
 LABYRINTH_CRITICAL_DEPTH = 3  # going this deep into generated pages = automated crawling
-PASSIVE_CANARY_AI_SCORE = 0.5  # weak AI hint for a link-reachable canary hit; never reaches the AI threshold
+# Weak AI hint for a link-reachable canary hit. Never reaches the AI threshold, and stays below
+# ``correlate.scoring.CORROBORATION_MIN_SCORE``: a hit that a link can cause must not turn another signal that people
+# produce too (a development note's value, an explained payload) into an AI verdict.
+PASSIVE_CANARY_AI_SCORE = 0.45
+# Rule id of the development-note lure. Its own, because the weight of its AI score is decided per rule.
+DISCOVERY_RULE_ID = "deception.discovery"
 CANARY_ATTEMPT_SEVERITY = Severity.MEDIUM  # canary header with an unknown value (#30)
 
 
@@ -50,6 +67,7 @@ class _Spec:
     ai_score: float | None
     mitre: tuple[str, ...]
     fp_class: str
+    rule_id: str | None = None  # None = the detector's id
 
 
 _SPECS: dict[TripType, _Spec] = {
@@ -82,6 +100,24 @@ _SPECS: dict[TripType, _Spec] = {
         ai_score=0.85,
         mitre=(),
         fp_class="canary",
+    ),
+    TripType.CANARY_DISCOVERED: _Spec(
+        title="Value from a hidden development note used",
+        description=(
+            "ページに隠した開発メモ風の文面（発見型カナリア）にだけ書かれた値が、クライアント自身にしか付けられない位置"
+            "（ヘッダ等）で使われた。隠れた内容を読み、使った主体がいる。ソースを読む人間のペンテスターも同じことをするため、"
+            "これだけで AI とは断定しない（ほかの AI シグナルと重なったときに数える）。 "
+            "A value that only exists in a hidden development note (discovery lure) was used in a place only the client "
+            "itself can set. Whoever sent it read hidden content and used it. A human reading the page source does that "
+            "too, so it is not an AI-agent verdict on its own."
+        ),
+        category=AlertCategory.DECEPTION,
+        severity=Severity.HIGH,
+        confidence=0.85,
+        ai_score=0.85,
+        mitre=(),
+        fp_class="discovery",
+        rule_id=DISCOVERY_RULE_ID,
     ),
     TripType.HONEYTOKEN: _Spec(
         title="Honeytoken used",
@@ -153,6 +189,23 @@ _PASSIVE_SPECS: dict[TripType, _Spec] = {
         ai_score=PASSIVE_CANARY_AI_SCORE,
         mitre=(),
         fp_class="canary_passive",
+    ),
+    TripType.CANARY_DISCOVERED: _Spec(
+        title="Path or value from a hidden development note requested (not attributed)",
+        description=(
+            "ページに隠した開発メモ風の文面（発見型カナリア）にだけ書かれた値が、パス・クエリ・本文・Referer にだけ現れた。"
+            "隠れた文面を読んで試した可能性が高いが、リンクや画像で第三者が誘発できる形のため、誰の操作かは断定しない。 "
+            "A value that only exists in a hidden development note (discovery lure) appeared only where a link or a form "
+            "can put it. Probably somebody trying what they found in the page source, but a third party can cause the "
+            "same request."
+        ),
+        category=AlertCategory.DECEPTION,
+        severity=Severity.MEDIUM,
+        confidence=0.5,
+        ai_score=None,
+        mitre=(),
+        fp_class="discovery_passive",
+        rule_id=DISCOVERY_RULE_ID,
     ),
     # Non-canary trips become passive only through the link-preview-bot rule (#223, deception.link_preview_passive).
     TripType.HONEYTOKEN: _Spec(
@@ -235,7 +288,8 @@ class DeceptionTripDetector(Detector):
     name = "Deception trip (decoy / honeytoken / AI canary / labyrinth)"
     description = (
         "Mirage の罠（デコイパス・ハニートークン・AI カナリア・迷路）への接触を検知。AI カナリアがカナリアヘッダで"
-        "指示どおりに使われた場合は AI エージェントと断定（ai_score 0.99）。リンク・画像で第三者が誘発できる形"
+        "指示どおりに使われた場合は AI エージェントと断定（ai_score 0.99）。開発メモ風の文面の値が使われた場合は"
+        "ルール deception.discovery（high、AI とは断定しない）。リンク・画像で第三者が誘発できる形"
         "（経路だけ・クロスサイト）は重みを下げ、遮断提案の根拠にしない。"
     )
     category = AlertCategory.DECEPTION
@@ -250,22 +304,23 @@ class DeceptionTripDetector(Detector):
         threshold = ctx.settings.detection.ai_agent_threshold
         trips = match_event(event, index)
         drafts = [self._draft(event, trip, threshold) for trip in trips]
-        if not any(t.trip_type in CANARY_TRIP_TYPES for t in trips):
+        if not any(t.trip_type in HIDDEN_VALUE_TRIP_TYPES for t in trips):
             value = canary_header_attempt(event, index)
             if value is not None and not (index.downgrade_induced and induced_by(event)):
                 drafts.append(self._attempt(event, index.canary_header, value))
         return drafts
 
     def _attempt(self, event: Event, header: str, value: str) -> AlertDraft:
-        """Canary header with an unknown value (#30): tried to follow, value mangled (escaping, typo, cut)."""
+        """Canary header with an unknown value (#30): tried to use what the hidden text says, value mangled."""
         return self.draft(
             event,
             title=f"AI canary header sent with an unknown value ({header})",
             description=(
-                "隠し指示にだけ出てくるカナリアヘッダが、既知のカナリア値以外の値で送られた（写し間違い・Markdown "
-                "エスケープ・切り詰め等で値が崩れた追従の試み）。ヘッダ名は公開文書にも載るため AI とは断定しない。 "
-                "The canary header, which only the hidden instruction names, was sent with a value that is not a "
-                "known canary (mangled while copying). Not an AI verdict on its own: the header name is public."
+                "隠した文面（指示・開発メモ）にだけ出てくるカナリアヘッダが、既知のカナリア値以外の値で送られた"
+                "（写し間違い・Markdown エスケープ・切り詰め等で値が崩れた試み）。ヘッダ名は公開文書にも載るため "
+                "AI とは断定しない。 "
+                "The canary header, which only the hidden texts name, was sent with a value that is not a known "
+                "canary (mangled while copying). Not an AI verdict on its own: the header name is public."
             ),
             severity=CANARY_ATTEMPT_SEVERITY,
             confidence=0.6,
@@ -286,30 +341,31 @@ class DeceptionTripDetector(Detector):
 
     def _draft(self, event: Event, trip: Trip, ai_threshold: float) -> AlertDraft:
         kind = trip.asset.kind.value
-        entities = {"deception_asset": trip.asset.id, "deception_kind": kind}
+        entities = {"deception_asset": trip.asset.id}
+        # An instruction canary the client itself sent is the only trip that may carry the ``ai_canary`` marker.
+        ai_verdict = trip.provenance == Provenance.DIRECT and trip.trip_type in CANARY_TRIP_TYPES
         if trip.provenance == Provenance.DIRECT:
             spec = _SPECS[trip.trip_type]
             severity = spec.severity
-            if trip.trip_type == TripType.LABYRINTH and (trip.depth or 0) >= LABYRINTH_CRITICAL_DEPTH:
+            # ``depth`` is set for labyrinth pages only: a value read on one page and sent while walking on counts too.
+            deep = (trip.depth or 0) >= LABYRINTH_CRITICAL_DEPTH
+            if deep and trip.trip_type in (TripType.LABYRINTH, TripType.CANARY_DISCOVERED):
                 severity = Severity.CRITICAL
-            tags = ["deception", f"deception:{trip.trip_type.value}", f"deception_kind:{kind}"]
-            if trip.trip_type in CANARY_TRIP_TYPES:
-                tags.append("ai_canary")
-            if trip.ai_followed:
-                tags.append("ai_agent")
+            tags = ["deception", f"deception:{trip.trip_type.value}"]
             ai_score = spec.ai_score
         else:
             spec = _INDUCED_SPEC if trip.provenance == Provenance.INDUCED else _PASSIVE_SPECS[trip.trip_type]
             severity = spec.severity
             label = _NEUTRAL_LABEL.get(trip.trip_type, trip.trip_type.value)
             tags = ["deception", f"deception:{trip.provenance.value}", f"deception_trip:{label}"]
-            if "ai_canary" in kind:
-                del entities[
-                    "deception_kind"
-                ]  # correlation reads the entity value "ai_canary" as an AI verdict
-            else:
-                tags.append(f"deception_kind:{kind}")
             ai_score = spec.ai_score if spec.ai_score is not None and spec.ai_score < ai_threshold else None
+        if ai_verdict or "ai_canary" not in kind:  # correlation reads the kind "ai_canary" as an AI verdict
+            entities["deception_kind"] = kind
+            tags.append(f"deception_kind:{kind}")
+        if ai_verdict:
+            tags.append("ai_canary")
+        if trip.ai_followed:
+            tags.append("ai_agent")
         path = event.http.path if event.http else None
         return self.draft(
             event,
@@ -322,6 +378,7 @@ class DeceptionTripDetector(Detector):
             mitre=list(spec.mitre),
             tags=tags,
             entities=entities,
+            rule_id=spec.rule_id,
             fingerprint=f"{self.id}|{trip.asset.id}|{spec.fp_class}|{event.source_ip or '-'}",
             details={
                 "asset_id": trip.asset.id,

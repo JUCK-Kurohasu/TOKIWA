@@ -8,7 +8,7 @@ setting, never read from the policy) and fills the placeholders in when it insta
 * the Gate has no (usable) key      -> the items with placeholders are not served and the server is told;
 * the fingerprints differ           -> the same: values derived with another key would never trip a detector, and
                                        serving them would only look like a working trap;
-* placeholders without a declaration (or of a version this Gate does not know) -> not served either.
+* placeholders without a declaration (or of a version / a slot this Gate does not know) -> not served either.
 
 Whatever the case, a placeholder is never served as text. Content without placeholders is served as before.
 """
@@ -20,11 +20,12 @@ from dataclasses import dataclass
 
 from tokiwa.config import ConfigError, DeceptionSettings, strict_config_enabled
 from tokiwa.deception.gate_derive import (
-    DERIVATION_VERSION,
+    SUPPORTED_VERSIONS,
     GateDeriveError,
     derive_value,
     fingerprint,
     has_placeholder,
+    has_unknown_placeholder,
     load_gate_keys,
     substitute,
 )
@@ -79,8 +80,24 @@ class Materialized:
     dropped: int = 0  # decoy routes (plus the HTML snippet) not served because they could not be resolved
 
 
+def _texts(route: DecoyRoute) -> list[str]:
+    """The texts of a route that may hold placeholders."""
+    return [route.path, route.body, *([route.challenge.body] if route.challenge is not None else [])]
+
+
 def _route_has_placeholder(route: DecoyRoute) -> bool:
-    return has_placeholder(route.path) or has_placeholder(route.body)
+    return any(has_placeholder(text) for text in _texts(route))
+
+
+def _resolve_route(route: DecoyRoute, key: bytes) -> DecoyRoute:
+    if not _route_has_placeholder(route):
+        return route
+    update: dict[str, object] = {"path": substitute(route.path, key), "body": substitute(route.body, key)}
+    if route.challenge is not None:
+        update["challenge"] = route.challenge.model_copy(
+            update={"body": substitute(route.challenge.body, key)}
+        )
+    return route.model_copy(update=update)
 
 
 def _resolve_ref(ref: HoneyRef, key: bytes) -> HoneyRef:
@@ -103,11 +120,18 @@ def materialize(policy: GatePolicy, honey: HoneyKey) -> Materialized:
 
     problem: str | None = None
     state = OK
-    if declared is None or declared.version != DERIVATION_VERSION:
+    if declared is None or declared.version not in SUPPORTED_VERSIONS:
         state = UNSUPPORTED
         problem = (
             "the policy holds honeytoken placeholders but no derivation this Gate understands "
             f"(honey_derivation: {'missing' if declared is None else f'version {declared.version}'})"
+        )
+    elif has_unknown_placeholder(policy.html_injection) or any(
+        has_unknown_placeholder(text) for r in carrying for text in _texts(r)
+    ):
+        state = UNSUPPORTED  # a newer server: substituting would leave the mark standing as text
+        problem = (
+            "the policy holds a honeytoken placeholder of a kind this Gate does not know (update the Gate)"
         )
     elif honey.key is None:
         state = KEY_INVALID if honey.error else KEY_MISSING
@@ -136,13 +160,10 @@ def materialize(policy: GatePolicy, honey: HoneyKey) -> Materialized:
 
     assert honey.key is not None
     key = honey.key
-    routes = [
-        r.model_copy(update={"path": substitute(r.path, key), "body": substitute(r.body, key)})
-        if _route_has_placeholder(r)
-        else r
-        for r in policy.decoys
-    ]
-    update = {"decoys": routes, "honey_refs": [_resolve_ref(r, key) for r in policy.honey_refs]}
+    update = {
+        "decoys": [_resolve_route(r, key) for r in policy.decoys],
+        "honey_refs": [_resolve_ref(r, key) for r in policy.honey_refs],
+    }
     if snippet and policy.html_injection:
         update["html_injection"] = substitute(policy.html_injection, key)
     return Materialized(policy.model_copy(update=update), OK)

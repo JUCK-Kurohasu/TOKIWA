@@ -10,6 +10,7 @@ import { ApiError, api } from "@/api/client";
 import type { Alert, AlertDetail, AlertStatus, Page } from "@/api/types";
 import { ALERT_STATUSES, type AlertSuppression, type AlertUpdate, type RetriageTier } from "@/api/types-ops";
 import { AiScore, JsonView, Mono, SeverityBadge } from "@/components/common";
+import { DISCOVERY_RULE_ID, isAiAlert } from "@/components/common/aiVerdict";
 import { EvidenceList } from "@/components/common/EventDetail";
 import {
   AlertStatusBadge,
@@ -69,6 +70,9 @@ const strings = {
     aiBanner: "AI エージェントによる活動の可能性が高いアラートです",
     aiBannerBody:
       "AI スコア {score}。振る舞い特徴量（思考待ちのリズム、エラーに即応したペイロード変異など）や AI カナリアへの追従に基づく判定です。",
+    noteBanner: "隠した開発メモの値が使われました",
+    noteBannerBody:
+      "画面には出ないテキストにだけ書いた値を、このクライアントがヘッダで送りました。隠した内容を読んで試したことは確かですが、ページのソースを読む人間の診断者もすることなので、この 1 件だけでは AI エージェントと判定しません（AI スコア {score} は、別の AI の兆候があるときに効きます）。",
     viewerHint: "状態の変更には analyst 以上の権限が必要です",
     leaveFpConfirm:
       "誤検知から戻すと、このアラートから作られた再発の抑制も解除されます（以後、同じ検知は新しいアラートになります）。続けますか？",
@@ -101,6 +105,9 @@ const strings = {
     aiBanner: "This alert is likely driven by an autonomous AI agent",
     aiBannerBody:
       "AI score {score}. Based on behavioural features (think-time rhythm, payload mutation reacting to errors, …) or AI-canary compliance.",
+    noteBanner: "The value of a hidden development note was used",
+    noteBannerBody:
+      "This client sent, in a header, a value that is written only in text that never appears on screen. Hidden content was read and tried; a human tester who reads the page source does that too, so this alert alone is not attributed to an AI agent (the AI score {score} counts next to another AI signal).",
     viewerHint: "Changing status requires the analyst role",
     leaveFpConfirm:
       "Leaving false positive also lifts the recurrence suppression made from this alert (the same finding raises new alerts again). Continue?",
@@ -190,7 +197,9 @@ export function AlertDetailPage() {
     );
   }
 
-  const aiLikely = (a.ai_score ?? 0) >= 0.7 || a.category === "ai_agent";
+  const aiLikely = isAiAlert(a);
+  // Only the direct use has a score: the path alone can be a link somebody followed (medium, no score).
+  const noteUsed = a.rule_id === DISCOVERY_RULE_ID && a.ai_score != null;
   const changeStatus = (next: AlertStatus) => {
     if (next === "false_positive") {
       setFpOpen(true); // choose how recurrences are suppressed (audit #166)
@@ -291,6 +300,11 @@ export function AlertDetailPage() {
       {aiLikely && (
         <Notice tone="ai" icon={<Bot className="h-4 w-4 text-ai" aria-hidden />} title={L.aiBanner}>
           {fmt(L.aiBannerBody, { score: pct(a.ai_score) })}
+        </Notice>
+      )}
+      {noteUsed && (
+        <Notice icon={<FileSearch className="h-4 w-4 text-muted" aria-hidden />} title={L.noteBanner}>
+          {fmt(L.noteBannerBody, { score: pct(a.ai_score) })}
         </Notice>
       )}
 

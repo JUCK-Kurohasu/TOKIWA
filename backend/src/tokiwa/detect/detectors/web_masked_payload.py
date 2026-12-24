@@ -3,7 +3,8 @@
 The Gate masks secrets and cuts long values before events leave it, so the signature detectors never see a payload
 put behind ``token:`` (audit #20), in a Cookie / X-Api-Key value (#31), or past the size limit (#21). The Gate
 classifies what it hid and ships only the class (``gate.hidden_signals``, :mod:`tokiwa.payload_shapes`); this
-detector turns that into an alert.
+detector turns that into an alert. The same label reports a prompt injection in a field the operator does not store
+(``gate.capture_omit_fields``, ADR-0011); like ``llm_app.prompt_injection`` it only counts on ``detection.llm_app_paths``.
 
 Trust: the label is written by the sender. An event of a Gate dataset sent with a token *without* the gate scope is
 marked low-trust at ingest (``ingest.trust=low``), and this detector ignores it: otherwise an ingest-only token could
@@ -14,6 +15,7 @@ triage, which only proposes actions from high and above, never proposes anything
 from __future__ import annotations
 
 from tokiwa import payload_shapes
+from tokiwa.aidetect.prompt_injection import path_matches
 from tokiwa.detect.base import Detector, register_detector
 from tokiwa.detect.context import DetectionContext
 from tokiwa.schemas.alerts import AlertCategory, AlertDraft
@@ -49,10 +51,15 @@ class MaskedPayloadDetector(Detector):
             return []
         if event.labels.get(TRUST_LABEL) == TRUST_LOW:
             return []  # sent with a token that lacks the gate scope: the label could be forged
+        path = event.http.path if event.http and event.http.path else "/"
+        if not path_matches(path, ctx.settings.detection.llm_app_paths):
+            signals = [(c, w) for c, w in signals if c != payload_shapes.PROMPT_INJECTION]
+            if not signals:
+                return []
         classes = sorted({c for c, _ in signals})
         places = sorted({w for _, w in signals})
         jwt = [c for c in classes if c.startswith("jwt_")]
-        path = event.http.path if event.http and event.http.path else "/"
+        prompt = payload_shapes.PROMPT_INJECTION in classes
         return [
             self.draft(
                 event,
@@ -68,7 +75,17 @@ class MaskedPayloadDetector(Detector):
                         if jwt
                         else ""
                     )
+                    + (
+                        " prompt_injection: the value of a field that is not stored (gate.capture_omit_fields) reads like an "
+                        "attempt to override the instructions of the LLM application."
+                        if prompt
+                        else ""
+                    )
                 ),
+                category=AlertCategory.PROMPT_INJECTION
+                if classes == [payload_shapes.PROMPT_INJECTION]
+                else None,
+                mitre=[*self.mitre, "AML.T0051"] if prompt else None,
                 confidence=0.5,
                 entities={"path": path[:200], "hidden_in": ",".join(places)[:200]},
                 tags=["evasion", "masked", *(["jwt"] if jwt else []), *classes],

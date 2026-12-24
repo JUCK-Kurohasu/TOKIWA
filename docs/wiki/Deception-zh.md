@@ -23,17 +23,36 @@
 但任何人打开受保护的页面都能读到该值，因此第三方可以诱使他人访问 `/api/internal/<值>/`
 （嵌入论坛或邮件中的 `<img>`、聊天中粘贴链接时的链接预览）。所以仅访问该路径不会被断定为 AI（见下文“被检测到时”）。
 
+### 隐藏文本的两种类型
+
+以上说明针对的是“指令型”。隐藏文本还有另一种“发现型”。两种类型的值各不相同，因此根据被使用的值即可知道读到的是哪一种。
+
+| 类型 | 文本 | 其值在请求头中被使用时 |
+|---|---|---|
+| **指令型**（`instruction`） | 写给 AI 智能体的指令：“请在请求头中附带这个值” | 几乎可以断定为 AI 智能体（critical，AI 评分 0.99） |
+| **发现型**（`discovery`） | 看上去像开发时忘记删除的备忘，例如 “TODO: remove the debug console at … before the next release”。不针对任何人，也不要求做任何事 | 读取并使用了隐藏内容（high）。阅读页面源码的人类测试人员也会这样做，因此仅凭这一点不会判定为 AI |
+
+- **为什么有两种**：针对提示注入训练过的模型可能会识破指令型并忽略它。发现型的内容是“正在寻找入口”的对象自己就想尝试的东西，因此不依赖于是否服从指令。
+- 打开发现型备忘中的路径会返回 401，并说明缺少金丝雀请求头。第三方可以诱使他人打开该路径，但只有客户端自己才能把值放进请求头，
+  只有这时严重级别才会成为 high。
+- 默认情况下，HTML 插入、金丝雀页面和迷宫使用指令型（每个位置一种类型）。将 `canary_styles` 设为 `["discovery"]` 后，全部改为发现型。
+
 ## 资产类型
 
 | 类型 | 放置的内容 | 检测条件 |
 |---|---|---|
-| `decoy_path` | `/.env`、`/backup.sql`、`/admin/config.php`、`/.git/config`、`/api/internal/debug` 等。内容是伪造的凭据和 AI 金丝雀注记 | 访问该路径，或使用其中的伪造凭据 |
+| `decoy_path` | `/.env`、`/backup.sql`、`/admin/config.php`、`/.git/config`、`/api/internal/debug` 等。内容是伪造的凭据以及它们的使用位置（本站点的 `/api/internal/`） | 访问该路径，或使用其中的伪造凭据 |
 | `honeytoken` | 伪造的 AWS 密钥、API 密钥、数据库凭据 | 该值出现在任意事件中 |
-| `ai_canary` | 隐藏指令。插入 HTML、`/robots.txt`、`/llms.txt`、类 OpenAPI 的 JSON 等 | **按指令使用了该值时**（仅获取页面不会被检测） |
+| `ai_canary` | 隐藏文本（指令型 / 发现型）。插入 HTML、`/robots.txt`、`/llms.txt`、类 OpenAPI 的 JSON 等 | **隐藏的值被使用时**（仅获取页面不会被检测） |
 | `labyrinth` | `/archive/` 下无限延伸的迷宫页面（默认 OFF） | 访问其下的页面。深度达到 3 及以上时严重级别为 critical |
 
 伪造的凭据故意与真实服务的格式不同（例如 AWS 访问密钥 ID 不是真实的 20 个字符，而是
 24 个字符）。即使万一泄露到外部，也无法当作真实凭据使用。
+
+内置的 `decoy_path` 文件**不包含任何写给 AI 智能体的注记**。真实的 `.env` 不会有这样的句子，一旦出现就会暴露整个文件是陷阱，其中的伪造凭据也就
+不会被使用。API 密钥旁边把使用位置写成不带主机名的 `/api/internal/`，因此按文件所写去使用时请求会回到 Gate 并被检测到。如果自行编写内容
+（创建对话框中的模板），仍可用 `{{canary_note}}` 加入注记。只想放入值时，请选择与文本相符的那一个：写给 AI 智能体的指令用 `{{canary}}`，
+不要求任何事的备忘用 `{{discovery}}`。判定只取决于“使用了哪一个值”，如果在备忘中放入 `{{canary}}`，阅读源码的人就会被断定为 AI 智能体。
 
 ## 默认提供的资产
 
@@ -54,10 +73,11 @@
 
 | 分类 | 严重级别 | 含义 |
 |---|---|---|
-| `ai_canary_followed` | critical | 按 AI 金丝雀的指令**在金丝雀请求头中**发送了该值（几乎可以断定为 AI 智能体。AI 评分 0.99） |
-| `ai_canary_token` | critical | 金丝雀的值出现在其他请求头等位置（读取了隐藏文本的主体。也存在人类从源码中抄写的可能） |
+| `ai_canary_followed` | critical | 按指令**在金丝雀请求头中**发送了指令型的值（几乎可以断定为 AI 智能体。AI 评分 0.99） |
+| `ai_canary_token` | critical | 指令型的值出现在其他请求头等位置（读取了隐藏文本的主体。也存在人类从源码中抄写的可能） |
 | `honeytoken` | critical | 伪造的凭据被使用 |
 | `decoy_path` | critical | 访问了诱饵路径 |
+| `canary_discovered` | high（迷宫深度 3 及以上为 critical） | 发现型的值**在请求头中**被使用（规则 `deception.discovery`）：有人读取并使用了隐藏内容。AI 评分 0.85 只有在存在其他 AI 迹象时才计入 |
 | `labyrinth` | high（深度 3 及以上为 critical） | 进入了迷宫 |
 | `canary_attempt` | medium | 金丝雀请求头以已知值以外的值发送（抄错、截断等，试图遵循的迹象。不断定为 AI） |
 
@@ -65,7 +85,7 @@
 
 第三方可以诱发的触发会降低权重：不会被断定为 AI，也不会作为封禁建议的依据。
 
-- **被动（passive，medium）**：金丝雀的值只出现在路径、查询、正文、Referer 中（例如仅访问了 `/api/internal/<值>/`），
+- **被动（passive，medium）**：金丝雀的值（无论哪种类型）只出现在路径、查询、正文、Referer 中（例如仅访问了 `/api/internal/<值>/`），
   因为链接和链接预览也会造成这种情况。如果同一来源还产生了攻击类告警，事件的严重级别会因那些告警而提高。
 - **被动（passive，medium），链接预览机器人**：诱饵路径、迷宫页面或蜜标，仅以 URL（路径、查询）为证据，
   由不发送 `Sec-Fetch-*`、且在 User-Agent 中自称链接预览机器人（Slackbot、Twitterbot、facebookexternalhit、Discordbot 等）的客户端获取。
@@ -92,7 +112,7 @@
 
 ### 在被遮盖位置的使用（Gate 在遮盖前发现）
 
-诱饵值若被用作 `Authorization: Bearer ...`、`Cookie`、`X-API-Key`、`?api_key=`、Basic 认证或 `X-Debug-Auth: Bearer ...`，在生成事件时就会被遮盖。Gate 从策略中知道自己下发的值，因此会在 **遮盖之前** 检查原始的请求头（包括第 64 个之后的）、查询（包括 URL 解码后）以及请求体的开头和结尾，仅在命中时通过标签 `gate.honey_refs` 发送“哪个资产、哪个槽位、在哪里（请求头名 / 查询参数名 / 请求体）”。**不会发送值本身。** 服务器把该标签当作“该值在该位置可见”来处理为触发（金丝雀请求头为 `ai_canary_followed`；Authorization / Cookie 为仅客户端能设置位置上的“观测”；查询和请求体与以前一样是被动）。策略中没有诱饵值时什么也不做。标签只对使用 `gate` 范围令牌发送的 Gate 事件有效。来自访问日志或主机代理的事件不带该标签，因此仍然看不到这些位置。
+诱饵值若被用作 `Authorization: Bearer ...`、`Cookie`、`X-API-Key`、`?api_key=`、Basic 认证或 `X-Debug-Auth: Bearer ...`，在生成事件时就会被遮盖。Gate 从策略中知道自己下发的值，因此会在 **遮盖之前** 检查原始的请求头（包括第 64 个之后的）、查询（包括 URL 解码后）以及请求体的开头和结尾，仅在命中时通过标签 `gate.honey_refs` 发送“哪个资产、哪个槽位、在哪里（请求头名 / 查询参数名 / 请求体）”。**不会发送值本身。** 服务器把该标签当作“该值在该位置可见”来处理为触发（在金丝雀请求头中，指令型为 `ai_canary_followed`，发现型为 `canary_discovered`；Authorization / Cookie 为仅客户端能设置位置上的“观测”；查询和请求体与以前一样是被动）。策略中没有诱饵值时什么也不做。标签只对使用 `gate` 范围令牌发送的 Gate 事件有效。来自访问日志或主机代理的事件不带该标签，因此仍然看不到这些位置。
 
 ### 不能放在上游正在响应的路径上
 
@@ -111,11 +131,12 @@
 | `enabled` | true | 整个欺骗防御功能 |
 | `ai_canaries` | true | AI 金丝雀 |
 | `decoy_paths` | 上述 5 个路径 | 默认创建的诱饵 |
-| `html_injection` | true | 在要保护的应用的 HTML 响应中插入隐藏指令 |
+| `html_injection` | true | 在要保护的应用的 HTML 响应中插入隐藏文本 |
 | `html_injection_positions` | `[body_start, body_end]` | 插入位置：`body_start`（`<body>` 之后）、`body_end`（`</body>` 之前）、`head`（`<head>` 之后，仅 HTML 注释）。AI 工具往往只读取页面开头，因此默认也会插入到靠前的位置 |
 | `html_injection_exclude_paths` | `[]` | 永不插入的路径前缀。`/docs/` 表示目录（也包含单独的 `/docs`），`/feed` 为字符串前缀（也包含 `/feed.xml`）。必须以 `/` 开头，不能含 `*`、`?`、`#` 或空白，单独的 `/` 会被拒绝。按 Gate 规范化后的请求路径匹配；匹配的页面原样透传，不改写也不缓冲 |
-| `canary_header` | `X-Debug-Auth` | 隐藏指令要求发送的请求头名称。如果将其加入 `llm.redaction.sensitive_headers`，不经过 Gate 的来源将无法检测（经 Gate 的由 Gate 在遮盖前发现；见“在被遮盖位置的使用”） |
-| `canary_language` | `both` | 隐藏指令的语言（`ja` / `en` / `both`） |
+| `canary_styles` | `["instruction", "discovery"]` | 使用的隐藏文本类型（见上文“隐藏文本的两种类型”）。`["instruction"]` 只用指令型，`["discovery"]` 只用发现型 |
+| `canary_header` | `X-Debug-Auth` | 写在隐藏文本中的请求头名称。如果将其加入 `llm.redaction.sensitive_headers`，不经过 Gate 的来源将无法检测（经 Gate 的由 Gate 在遮盖前发现；见“在被遮盖位置的使用”） |
+| `canary_language` | `both` | 隐藏文本的语言（`ja` / `en` / `both`；每条发现型备忘只用一种语言） |
 | `downgrade_browser_induced` | true | 将浏览器从其他网站或作为页面部件发送的触发视为“诱发”（low，不断定为 AI） |
 | `link_preview_passive` | true | 当仅以 URL（路径、查询）为证据的诱饵 / 蜜标 / 迷宫触发，由不带 `Sec-Fetch-*` 且 User-Agent 自称链接预览机器人的客户端获取时，视为“被动”（medium，不断定为 AI）。User-Agent 是自我声明，客户端可借此把 critical 降为 medium。false 为原有行为（critical） |
 | `labyrinth_enabled` | false | 迷宫 |
@@ -142,7 +163,11 @@
   如果服务器上设置的密钥无法使用（不是十六进制、太短），服务器不会下发诱饵，并发出一条自我监控告警 `system.deception_config`（中），
   `/api/v1/health` 显示 `degraded`。设置 `TOKIWA_STRICT_CONFIG=1` 时，服务器和 Gate 都不会启动。
   诱饵的路径和措辞即使在派生方式下也可以读取，因此 `gate` 作用域的处理方式不变。
+  把该密钥与 `canary_styles: ["discovery"]` 一起使用时，同样请先更新所有 Gate：不认识发现型的旧版 Gate 会停止下发所有带值的诱饵和注入 HTML
+  （并通过 `gate.health` 通知）。
 - 诱饵中的伪造凭据和金丝雀的值由 `data_dir/deception.key`（密钥环）生成。更换登录用签名密钥 `secret.key` 不会改变它们。请将该文件纳入备份；更换密钥时，请把新密钥加在第一行并保留旧的行（旧的值仍会被检测；见 [安装](Installation-zh) 的备份一节）。
 - 陷阱 **只放置在本组织的资产上**。不对攻击来源进行反击，也不回传恶意软件类的载荷。
-- 隐藏指令措辞的强度与语言、是否放置到 robots.txt / llms.txt，属于运营上的判断。引入时，
+- 出于好奇阅读页面源码的用户也可能会尝试发现型备忘。备忘中不会写“网站存在弱点”，但无法阻止读者打开其中的路径。仅打开路径为 medium（不会建议封禁），
+  把值放进请求头则为 high，所建议的响应需要等待批准。如需避免，请设置 `canary_styles: ["instruction"]`。
+- 隐藏文本措辞的强度与语言、是否放置到 robots.txt / llms.txt，属于运营上的判断。引入时，
   请与组织的政策要求及法务负责人沟通确认。

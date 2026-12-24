@@ -42,6 +42,13 @@ def test_check_requires_the_allowlist_to_have_been_used() -> None:
     assert any("did not cover" in p for p in benign.check(_run([], alerts=loud)))
 
 
+def test_check_refuses_an_incident_attributed_to_an_ai_agent() -> None:
+    run = _run([])
+    assert benign.check(run) == []
+    run.ai_incidents = ["text_user"]
+    assert benign.check(run) == ["incident(s) of benign traffic attributed to an AI agent: text_user"]
+
+
 def test_corpus_is_deterministic_and_has_one_scan_source() -> None:
     a = benign_corpus.build(1)
     scen_a = dict(benign_corpus.SCEN)

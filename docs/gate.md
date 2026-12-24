@@ -38,6 +38,9 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | capture_body_bytes | `--capture-body-bytes` | 4096 | 本文の先頭の捕捉バイト数。0 で本文捕捉なし（末尾も捕捉しない） |
 | capture_field_chars | env / YAML | 8192 | パス・クエリ・各ヘッダ値（UA・Referer・Host も）で、伏字のあとに残す先頭の文字数（#185）。`llm.redaction.max_field_chars`（2048、LLM プロンプトの大きさ）とは別 |
 | capture_tail_chars | env / YAML | 4096 | 上の値と本文について、先頭に加えて残す末尾の文字数（本文はバイト）。0 で先頭だけ。既定の 8192 / 4096 はサーバーの検査範囲（`detection.web.max_inspect_chars` / `inspect_tail_chars`）に揃えてある。サーバーより小さくすると検知の範囲が Gate の側で狭まり、大きくしても保存が増えるだけで検査はされない |
+| capture_omit_fields | env / YAML | `[]` | **値を保存しない項目の名前**（保護対象アプリの氏名・電話番号・住所の欄など。`["name", "tel", "address"]`）。フォーム・クエリのパラメータ、JSON のキー（その下も全部）、multipart のパートに効き、イベントには名前と値の形（長さの区分・文字種）だけが残る。攻撃の形をした値は残す。上流へ転送する要求は変えない。環境変数は `TOKIWA_GATE__CAPTURE_OMIT_FIELDS`（JSON リスト）。使えない名前は**起動拒否**。詳細と限界は §3「個人データの項目を保存しない」 |
+| credential_ref_key / credential_ref_key_file | env / YAML | なし | 設定すると、要求の資格情報（セッション Cookie・`Authorization`・API キー）の**鍵付きの参照**をラベル `gate.credential_ref` に付ける。サーバーは同じアドレスの利用者を分けて判定できる（値は送らない）。16 バイト以上の 16 進で、`tokiwa gate derive-key` で**専用の鍵**を作る。同じサイトの前にある Gate すべてに同じ鍵を入れ、**サーバーには入れない**（`deception.gate_derive_key` と同じ値は拒否）。環境変数は `TOKIWA_GATE__CREDENTIAL_REF_KEY`、ファイルなら `TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE`。詳細と限界は §3「同じアドレスの利用者を資格情報で分ける」 |
+| credential_ref_cookies | env / YAML | `[]` | 上で使うセッション Cookie の名前の追加（`["my_session"]`）。よくある名前は最初から入っている。応答のたびに値が変わる Cookie は書かない |
 | batch_size / flush_interval_seconds | `--batch-size` / `--flush-interval` | 100 / 1.0 | |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | ±10% ジッタ |
 | trust_forwarded_for | `--trust-forwarded-for` | false | 信頼できる LB の背後でのみ |
@@ -62,7 +65,8 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 
 ヘルスチェック: `GET /__tokiwa/health` → `{"status":"ok"}`。ループバック/プライベート IP からは
 ポリシー版・シッパー統計・処理件数・**処理中の要求**（`inflight`: `count`=いま処理中の件数、`oldest_seconds`=最古の経過秒数（tarpit の
-意図した待ちは除く）、`reported` / `suppressed`=「進行中」イベントを送った / 上限で送らなかった累計）も返す（インターネットには内部情報を出さない）。
+意図した待ちは除く）、`reported` / `suppressed`=「進行中」イベントを送った / 上限で送らなかった累計）、`credential_ref_key`（資格情報の参照に使う鍵の指紋 8 桁。未設定なら `null`。
+同じサイトの前にある Gate で同じ値になっているかを見比べる）も返す（インターネットには内部情報を出さない）。
 プロキシもイベント化もしない。
 
 **degraded（#190）**: サーバーがポリシーを確認しない状態（不達・応答の拒否）が `server_degraded_after_minutes`（既定 2 分、0 で無効）続くと、
@@ -95,7 +99,8 @@ Gate を再起動させると悪化するため）。インターネットから
 7. パスが `DecoyRoute` に一致 → デコイを返す（**アップストリームへは一切転送しない**）。HTTP イベント（`gate:decoy`）+
    `kind=deception` イベント（`dataset=gate.deception`, `deception.asset_id/asset_kind`）を送る。`X-Original-URL` / `X-Rewrite-URL` /
    `X-Override-URL` の値がデコイに一致する場合も同じ（`gate:route_override`。監査 #147: 上流がこのヘッダでルーティングする構成では
-   要求行を `/static/app.js` にしたままデコイの実体に届いていた）
+   要求行を `/static/app.js` にしたままデコイの実体に届いていた）。`challenge` を持つルート（発見型カナリアの値の行き先、ADR-0010 S3）は、
+   指定のヘッダにその資産の値が入っているときだけ本文を返し、無ければ 401 の JSON を返す（`gate:decoy_challenge`。`WWW-Authenticate` は付けない）
 8. `deceive` に一致する IP → 全リクエストをデコイで応答。ルール不一致なら汎用 404 デコイ（`gate:decoy_generic`。
    DECEPTION イベントは出さない＝ノイズ回避）
 9. ヘッダ行が `max_request_headers` を超える → **431**（イベントに残せるのは 64 名までなので、見えない分を上流へ渡さない）
@@ -161,15 +166,17 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   `gate:headers_truncated`（64 名を超えた・連結を打ち切った。label `gate.header_count`=受信したヘッダ行数, `gate.headers_dropped`, `gate.headers_clipped`）、
   `gate:duplicate_header`（Host・Content-Length・User-Agent・`Sec-Fetch-*` などリストでないヘッダが 2 回以上。label `gate.duplicate_headers`）、
   `gate:too_many_headers`（431）、
+  `gate:fields_omitted`（`gate.capture_omit_fields` の値を落とした。label `gate.omitted_fields` = 適用された設定上の名前。値は入らない）、
   `gate:truncated`（パス・クエリ・ヘッダ値・本文のどれかが先頭 + 末尾の窓を超えて間を省いた。label `gate.truncated` = `query:12345,header:x-note:99,body:5000` のように省いた文字数（本文はバイト数）。値の中にも `...[truncated N chars]...` が残る。#185）、
   `gate:req_encoded`（要求ボディを展開した。label `gate.request_encoding`, `gate.request_body_decoded_bytes`）、
   `gate:req_encoding_unknown`（br・zstd・3 段以上など展開できない符号化。本文は記録しない）、`gate:req_decode_failed`（gzip/deflate と
   宣言したが壊れている）、`gate:client_ip_header`（§6 で除去したヘッダがあった。label `gate.stripped_headers`）、
-  `gate:inject_excluded`（`html_injection_exclude_paths` に当たり、注入しなかった）、`gate:route_override`（`X-Original-URL` 等があった）、`gate:path_anomaly`（§5。label `gate.path_anomaly`）、
+  `gate:decoy_challenge`（デコイがヘッダの値を求めて 401 を返した）、`gate:inject_excluded`（`html_injection_exclude_paths` に当たり、注入しなかった）、`gate:route_override`（`X-Original-URL` 等があった）、`gate:path_anomaly`（§5。label `gate.path_anomaly`）、
   `gate:tarpit_overflow`（tarpit の枠が埋まっていて 429）、
   `gate:protected_path`（`gate.protected_paths` に一致して Gate が 404 を返した。ラベルは下）
 - labels: `gate.action`（proxy/blocked/rate_limited/decoy/deceive/protected_path/upstream_error/websocket/too_many_headers/tarpit_overflow/client_disconnect）, `gate.rule`, `gate.protected_path`（一致した `gate.protected_paths` の項目）, `gate.policy`,
-  `gate.tarpit_ms`, `gate.upstream_ms`, `gate.decoy_asset`, `gate.peer_ip`（XFF 採用時の実ピア）, `gate.error`
+  `gate.tarpit_ms`, `gate.upstream_ms`, `gate.decoy_asset`, `gate.peer_ip`（XFF 採用時の実ピア）, `gate.error`,
+  `gate.credential_ref`（資格情報の鍵付きの参照。`gate.credential_ref_key` を設定したときだけ。下の「同じアドレスの利用者を資格情報で分ける」）
 
 **送信前に `tokiwa.llm.redact`** を適用: ヘッダ（`sensitive_headers` は値を丸ごとマスク）、パス、クエリ、Referer、UA、本文。
 切り詰めは `llm.redaction.max_field_chars`（LLM プロンプト用、2048）ではなく `capture_field_chars` / `capture_tail_chars` /
@@ -188,6 +195,105 @@ DB の増加量（#80）が気になるなら `capture_tail_chars` / `capture_fi
 伏字の前に、ポリシーが配っているハニートークン・AI カナリアの値を生のヘッダ（全部）・クエリ・本文の先頭と末尾から探し（`tokiwa.gate.honeyscan`）、見つけたときだけ資産 ID・枠・位置（ヘッダ名 / クエリのパラメータ名 / 本文）をラベル `gate.honey_refs`（タグ `gate:honey_ref`）で送る。値は送らない（#29、ADR-0010 S2。docs/deception.md §3）。
 
 伏字・切り詰めの前に、変わった値だけを `tokiwa.payload_shapes` で分類し、表示されない攻撃の形（JWT は **ヘッダ部だけ** を読んだ alg none / kid のパス・注入 / jku・x5u / 埋め込み jwk。#50 c）の **種類だけ** をラベル `gate.hidden_signals`（タグ `gate:hidden_signals`）で送る（ADR-0007 C）。取り込み範囲（`capture_body_bytes`）より後ろの本文も流れる途中で最大 64 KiB まで分類する（`body_beyond`）。`secret_param`（`token=` 等の後ろの値）は、分類器が攻撃の形と判定した値だけ伏字にしない（ADR-0007 B。ヘッダ名で伏字にする Cookie 等は対象外）。
+
+### 個人データの項目を保存しない（`capture_omit_fields`、ADR-0011 S2、#156）
+
+上の伏字が消せるのは、**形で分かる**秘密と個人情報（API キー・メール・電話番号など）だけ。氏名・住所・自由文のように決まった形のない
+値は、平文で `events` に残る。どの項目が個人データかは保護対象アプリを知る運用者にしか分からないので、名前で指定してもらい、Gate が
+送信前に値を落とす。
+
+```bash
+TOKIWA_GATE__CAPTURE_OMIT_FIELDS='["name", "tel", "address"]'
+```
+
+```text
+name=山田太郎&tel=090-1234-5678&plan=basic
+  → name=[REDACTED:field:le8:other]&tel=[REDACTED:field:le16:digit-symbol]&plan=basic
+{"user": {"name": "Taro", "age": 41}, "address": {"city": "Tokyo", "zip": "100-0001"}}
+  → {"user": {"name": "[REDACTED:field:le8:latin]", "age": 41}, "address": {"city": "[REDACTED:field:le8:latin]", "zip": "[REDACTED:field:le8:digit-symbol]"}}
+```
+
+- **印の読み方**: `[REDACTED:field:<長さの区分>:<文字種>]`。区分は `le8`・`le16`・`le32`・`le64`・`le128`・`le256`・`le1024`・`gt1024`、文字種は
+  `digit`・`latin`・`other`（かな・漢字など）・`space`・`symbol`。長さを正確に書かないのは、`male` / `female` のように長さだけで値が分かる
+  項目があるため。1 イベントで 65 個目からの値は `*` になる（`[1,1,1,…]` で印のほうが 14 倍に膨らみ、後ろの処理が重くなるのを防ぐ）。
+- **名前の書き方**: アプリが使う名前の **1 部分** を書く。大文字小文字・`_`・`-`・全角は区別しない（`first_name` = `firstName` = `First-Name`）。
+  `tel` は `user[tel]`・`user.tel`・`form1:tel`・JSON の `{"user":{"tel":…}}` に効き、`address` はその下（`address[city]` など）も全部落とす。
+  ワイルドカードは無い。`user[tel]` や `na*` のように決して一致しない書き方は起動を拒否する（効いていないまま保存し続けないため）。
+- **読む場所**: クエリ、フォーム、JSON（NDJSON・Socket.IO の `42[…]` も）、multipart（ファイル名は拡張子だけ残す）、Referer などヘッダ値の中の URL、
+  マークアップの属性、値の中に詰めた文書（`data=%7B%22name%22…`、JSON の文字列の中の JSON。3 段まで。それより深い文書は丸ごと落とす）。
+  `Content-Type` ではなく中身で判定する（JSON をフォームとして送るアプリが多い）。
+- **攻撃の形をした値は残す**（ADR-0011 決定 2。ADR-0007 B と同じ例外）: 検知器はすべてサーバー側にあり、保存された値だけを見る。必ず空になる
+  項目を作ると、そこが攻撃者の隠し場所になる。判定は `tokiwa.payload_shapes` で、検知器と同じだけ復号した値（多重の `%` 表記・`%c0%af`・`&#x3c;`・
+  `\u003c`・全角・SQL コメント）に対して行う。JSON のキー（`$ne`・`__proto__`）と、アップロード検知が見るファイル名（`x.php` など）も残す。
+- **プロンプトインジェクションは種類だけ**: チャット API の `message` は、個人データが入る項目であり、狙われる項目でもある。ただしパターンが普通の文
+  （「New instructions: 6 時以降に電話してください」）にも当たるので、値は残さず `gate.hidden_signals` に `prompt_injection@body` と付ける。サーバーは
+  `detection.llm_app_paths` のパスでだけ数え、`web.masked_payload`（medium、カテゴリ `prompt_injection`）にする。`llm_app.prompt_injection`
+  （強いものは high）は出なくなる。調べるのは 1 イベントで 16,384 文字まで。
+
+**何を失うか（測定）**: 評価用の CI データセット（9,190 イベント、シード 7）の値に当てて、全検知器を前後で比べた。
+
+| 指定した項目 | 値を落としたイベント | アラートが出るイベント | 変わった検知 |
+|---|---|---|---|
+| なし（既定） | 0 | 5,156 | — |
+| 個人項目 21 種（name・email・tel・address・message・comment など） | 383 | 5,156 | `llm_app.prompt_injection` の 38 件（と、それに重なる Sigma 4 ルール）が `web.masked_payload` に変わる。普通のチャット 32 件には何も付かない |
+| すべての項目 | 3,336 | 5,155 | 同上と、`web.xss` が 1 件減る（`javscript:` という綴り間違い） |
+
+評価データの攻撃は分類器を作るときに参考にした既知の形ばかりなので、実際の攻撃で残る割合はこれより低くなりうる。**分類器の知らない形の攻撃を
+対象項目に入れられると、どの検知器にも見えない。** だから既定は空で、指定するのは本当に必要な項目だけにする（`q`・`id`・`url` のような汎用の
+名前は指定しない）。本文の文章を見る Sigma ルールと、値の多様さを数える特徴量（`payload_uniqueness` など）も、対象項目の分だけ粗くなる。
+
+**長い本文**: 本文は先頭と末尾だけを残すので、末尾は値の途中から始まることがある。Gate は間の捨てる部分も流しながら「末尾がどの項目の途中か」
+だけを追う（中身は残さない）。分からなくなったら **末尾を残さない** 側に倒す: JSON が 256 KiB を超えた、UTF-16、エンコードせずにフォームへ貼った JSON
+（`{"`）、4 KiB を超えるパートヘッダ。このときも攻撃の種類は `gate.hidden_signals`（`body_beyond`、先頭から 64 KiB まで）に残る。同じ考え方で、
+1 つの値に 8,192 組を超えるパラメータがあれば、その後ろは丸ごと落とす。解析中に想定外の例外が起きたときは本文（またはその値）だけを落とし、イベントは送る。
+
+**効かないもの**:
+
+- パスの中の値（`/users/yamada`）、XML の要素の中身、CSV、GraphQL のクエリ文に直接書いた引数、名前が値になっている並び
+  （`{"name":"tel","value":"090…"}`。`value` を指定すれば消える）、キーを引用符で囲まない JSON5。
+- ヘッダの値そのもの。`llm.redaction.sensitive_headers` に足す。
+- 他のセンサー（アクセスログ・Zeek・Suricata・Agent）と取り込み API のイベント、指定する前に保存したイベント（`tokiwa data purge` か保持期間で消す）。
+- 属性の中の生の `&`（`name="Smith & Sons"`。整形式の XML なら `&amp;`）は、`&` の後ろが残る。文章の中の URL の対象パラメータは次の `&` まで落とす。
+- フレームワークが名前に接頭辞を付けるとき（例: `1_name`。TODO(verify): どのフレームワークが付けるかは未確認）は、イベントに現れた名前をそのまま指定する。
+
+### 同じアドレスの利用者を資格情報で分ける（`credential_ref_key`、ADR-0009 S3、#49・#192）
+
+サーバーは「送信元アドレス + クライアントの指紋」を 1 つのセッションとして見る。同じ NAT の後ろで何人もが同じスクリプトを動かすと、全員が
+1 つのセッションに混ざり、合わせた要求のリズムが LLM エージェントに似てしまう。人を見分ける手掛かりは各自が送る資格情報だが、Gate はその値を
+伏字にする。そこで、値の代わりに **鍵付きの参照** を付けられるようにした。
+
+```bash
+tokiwa gate derive-key > gate_credential_ref_key     # この用途だけの鍵を 1 つ作り、同じサイトの前の全 Gate に渡す
+TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE=/run/secrets/gate_credential_ref_key
+```
+
+```text
+Cookie: PHPSESSID=…          → gate.credential_ref = cookie:<16 桁の 16 進>
+Authorization: Bearer …      → gate.credential_ref = authorization:<16 桁の 16 進>
+```
+
+参照は `HMAC-SHA256(鍵, 用途 | 種類 | 値)` の先頭 64 ビット。同じ値なら同じ参照になるので「同じ資格情報を使った」ことだけが分かり、値は戻せない。
+
+- **どの値を使うか**: 1 要求に 1 つ。セッション Cookie、`Authorization`、API キーのヘッダ（`X-Api-Key`・`Api-Key`・`X-Auth-Token`）の順に、最初に
+  あったもの。Cookie が先なのは、ブラウザは Cookie を全部の要求に付けるのに、ページのスクリプトは `Authorization` を一部にしか付けないため
+  （逆にすると 1 人が 2 人に見える）。
+- **セッション Cookie の名前**: 最初から見るのは `PHPSESSID`・`JSESSIONID`・`ASP.NET_SessionId`・`.AspNetCore.Session`・`sessionid`・`connect.sid`・
+  `session_id`・`sid`（各フレームワークの既定名は記憶によるもの。TODO(verify)）。ほかの名前は
+  `TOKIWA_GATE__CREDENTIAL_REF_COOKIES='["my_session"]'` で足す。書くのは名前だけ。値ごと貼ると拒否する（そのとき値は表示しない）。
+- **参照を付けないもの**: 要求ごとに署名する方式（AWS の署名 V4・Digest・OAuth 1・Hawk など）、同じヘッダが 2 本ある要求、セッションの中身を値に
+  持つ Cookie（Flask / Rails の `session` など）、空・`null`・`undefined`。どれも要求ごとに別の値になりえて、1 人が大勢に見えるため。
+- **鍵は Gate だけに置く**: サーバーは参照どうしを比べるだけなので鍵は要らない。サーバーにも置くと、DB と鍵を両方読んだ者が「この弱いパスワード
+  では」と 1 つずつ試せてしまう。だから `deception.gate_derive_key`（サーバーも持つ鍵）と同じ値は拒否し、Compose はこの鍵をサーバーへ渡さない
+  （`tokiwa config check-env` は Gate のトークンと同じく「サーバーには渡さない」と表示する。直す必要はない）。
+- **使えない鍵・名前**: 参照なしで動き続け、ログ（ERROR）と `/__tokiwa/health` の `degraded`（`credential_ref_key: …`）で知らせる。
+  `TOKIWA_STRICT_CONFIG=1` なら起動を拒否する。
+- **鍵を替えるとき**: 全 Gate をまとめて替える。替えた後の参照は前のものと結び付かず、利用者はいったん新しい資格情報として数え直される。
+
+サーバーがこの参照で何をするか（と、しないか）は [detection/ai-attacks.md](detection/ai-attacks.md) §3「資格情報の参照があるとき」。信じるのは
+`gate` スコープのトークンで届いた `gate.*` イベントのラベルだけで、ほかのセンサーが同じラベルを付けても数えない。
+
+**参照は名寄せできる仮名。** 値は戻せないが、保存されたイベントから「同じ人の要求」を集められる。個人データとして、ほかのイベントと同じ保持期間・
+閲覧権限で扱う（[Wiki のデータの取扱い](wiki/Data-Handling.md)）。
 
 ## 4. 送信（シッパー）と fail-open
 
@@ -390,6 +496,7 @@ tokiwa gate spool purge --scope own --yes   # この Gate 自身の退避を消�
   と、検査を通る `text/html`（`page`: 上のタグに `html head body title meta form label input button` と `class`、`meta` は `charset` か `name`+`content`
   で `http-equiv` は不可、`form action` は同一サイトのパス）。`svg` `xml` `xhtml` `javascript` `css` `wasm` などは出さない。ステータスは 200–599（3xx は同一サイトの
   `Location` つきのみ）。ヘッダは `Set-Cookie` `Refresh` `Link` `Content-Location` `Access-Control-*` `Clear-Site-Data` と外部向けの `Location` を除く（デコイ自体は返す）。
+  `challenge`（401 の本文）も同じ検査を通し、通らなければ `challenge` だけを外す（デコイは本文を返す）。
 - **見え方**: ログ ERROR（「デコイとカナリアが黙って欠ける」旨）、`/__tokiwa/health` の `policy.content_rejected` / `content_rejections`（先頭 10 件の理由。例
   `html_injection:tag:script`、`decoy:/x.svg:content_type:image/svg+xml`）。拒否した `html_injection` は注入されず、拒否したデコイのパスは上流（本物のアプリ）が応答する。
 - **サーバーの既定の出力は全部通る**ことをテストで保証している（既定のカナリア・全言語・全テンプレート・迷路・各種デコイ。`tests/gate/test_gate_htmlcheck_server_content.py`）。
@@ -414,7 +521,7 @@ tokiwa gate spool purge --scope own --yes   # この Gate 自身の退避を消�
   `deception.trip` は従来どおり。`/deception` のプレビューは Gate が配信する値そのものを表示する。
 - **鍵の食い違い・欠落は検知を静かに失う**ので、ポリシーが鍵の指紋（鍵の HMAC の先頭 8 桁。鍵ではない）を運び、Gate は
   自分の指紋と比べる。鍵が無い・使えない・指紋が違う・プレースホルダなのに宣言が無い（旧 Gate）ときは、**プレースホルダを
-  含むデコイと注入 HTML を配らず**（文字列のまま出すことは決してない）、ログ・`/__tokiwa/health`（`degraded` の
+  含むデコイと注入 HTML を配らず**（文字列のまま出すことは決してない。この Gate が知らない種類のプレースホルダが 1 つでもあるときも同じ）、ログ・`/__tokiwa/health`（`degraded` の
   `deception_derive_key`、`policy.honey_derivation`）・`gate.health` イベント（`health.policy_event` =
   `derive_key_missing` / `derive_key_mismatch` / `derive_unsupported`、検知器 `sensor.gate_policy_health` が medium で起票）で知らせる。
   遮断など他のポリシーは通常どおり強制する。`tokiwa gate derive-key --fingerprint` で各プロセスの指紋を確かめられる。
@@ -424,6 +531,9 @@ tokiwa gate spool purge --scope own --yes   # この Gate 自身の退避を消�
   **サーバーも Gate も起動を拒否**する（2026-12-09 の決定。既定の `env=prod` では拒否しない: 鍵は環境変数・シークレットファイルで
   入り、環境変数の問題は警告に留める方針（#206）で、デセプションの設定ミスで検知全体を止めないため）。
 - **更新順序**: 先に全 Gate を更新してからサーバーに鍵を入れる。#233 より前の Gate は placeholder を理解せず、文字列のまま配る。
+  発見型カナリアだけにする設定（`deception.canary_styles = ["discovery"]`、ADR-0010 S3）を鍵と一緒に使うときも同じ順序にする。発見型の値の
+  プレースホルダが入ったポリシーは `honey_derivation.version` が 2 になり、版 1 しか知らない Gate は印の付いたデコイを全部配らなくなる
+  （`derive_unsupported` で報告する）。既定の設定では発見型のプレースホルダが入らないので、版は 1 のまま。
 - 鍵のローテーション: 新しい鍵をサーバーと全 Gate に入れ、旧鍵をサーバーの `gate_derive_old_keys` に残す（配布済みの値が照合され続ける。
   配った値は鍵ごとに別物になるので、旧鍵を外すと古い値の使用は検知されなくなる）。
 - 調整点: 有効化するか、旧鍵の保持期間。限界: 派生はデコイの**値**だけを隠す。経路・文面・カナリアヘッダ名は読めるので、
@@ -563,6 +673,15 @@ TLS を中継するプロキシ、DNS の乗っ取り）で、ポリシー取得
 | ゲート経由 GET | 530–554 | 40 / 250–265 | 0（約 5000 件 / 50 バッチ） |
 | ゲート経由 POST 2 KB + HTML 注入 | 435 | 57 / 267 | 0 |
 
+**`capture_omit_fields` を設定したときの追加時間**（2026-12-23、同じ種類のサンドボックスで `EventBuilder` だけを計測。未設定なら 0）:
+
+| 入力 | 追加 | 参考: 未設定のときの捕捉全体 |
+|---|---|---|
+| 普通の大きさの要求（本文なしの GET / 205 バイトのフォーム / 1 KiB の JSON。5 項目を指定） | 0.05 / 0.2 / 0.3 ms | 0.3 / 0.6 / 1.7 ms |
+| 8 KiB の本文 + 8 KiB のクエリ（フォーム / JSON、普通の値） | 1.4 ms / 5.8 ms | 20 ms / 14 ms |
+| 同じ大きさで、最も重くなるように作った入力 | 32 ms | 11 ms |
+| 捕捉範囲を超える本文を追う | JSON 約 46 ms/MiB（256 KiB で打ち切るので最大約 12 ms）、フォーム 0〜39 ms/MiB、multipart・マークアップ ほぼ 0 | 9〜57 ms/MiB |
+
 目標（単一プロセス 300 RPS）は満たす。直結との差が小さいのは、負荷生成側（Python/httpx）も律速になっているため。
 
 ```bash
@@ -579,7 +698,8 @@ uv run python scripts/bench_gate.py [--duration 10 --concurrency 32 --inject --p
   TODO(verify): 版ごとの br 対応）を
   確認すること。Gate は br・zstd を展開できない（`gate:req_encoding_unknown` だけ残る）ので、上流がそれらを展開する構成では
   圧縮ボディ内の攻撃は検知されない。
-- 本文の redact は正規表現ベース。未知形式の秘密は残りうる。`capture_body_bytes=0` で本文捕捉を止められる。
+- 本文の redact は正規表現ベース。未知形式の秘密は残りうる。`capture_body_bytes=0` で本文捕捉を止められる。氏名・住所など形のない個人データは
+  `capture_omit_fields` で項目ごとに止める（§3。効かない場所の一覧もそこ）。
 - ディスク退避（§4）のファイルは**平文**で、保存時の暗号化は未実装（Issue #245 の C）。伏字の取りこぼしはディスクにも残る。置き場所・権限・撤去は §4「ディスク退避の保存データの扱い」。
 - 多段構成（CDN → LB → Gate）は `trusted_proxies` に両段を列挙すれば扱える（監査 #22）。列挙しない段の出口 IP が送信元に見える。
 - ヘッダを少しずつ送る slowloris は uvicorn（0.54 にヘッダ読み取りタイムアウトが無い）の段階で起き、Gate では防げない（監査 #39）。

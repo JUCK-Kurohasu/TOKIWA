@@ -256,7 +256,7 @@ async def test_ingest_ai_canary_header_is_ai_agent(
     assert trips["items"][0]["deception"]["detail"] == "ai_canary_followed"
 
 
-async def test_decoy_derived_canary_path_follow(
+async def test_canary_value_read_from_a_decoy_file_before_the_upgrade_still_trips(
     client: httpx.AsyncClient,
     admin_headers: dict[str, str],
     ingest_headers: dict[str, str],
@@ -265,9 +265,11 @@ async def test_decoy_derived_canary_path_follow(
     env = next(
         a for a in (await client.get(f"{API}/assets", headers=admin_headers)).json() if a["path"] == "/.env"
     )
+    # ADR-0010 S3 took the note out of the file. An agent that read the old file keeps its value, so the landing route
+    # and the match stay.
     canary = honey_values(DeceptionKind.DECOY_PATH, env["token"], derive_key())[Slot.CANARY]
     pv = (await client.get(f"{API}/preview/{env['id']}", headers=admin_headers)).json()
-    assert canary in pv["body"] and f"/api/internal/{canary}*" in pv["extra_paths"]
+    assert canary not in pv["body"] and f"/api/internal/{canary}*" in pv["extra_paths"]
     # path only: a link or an <img> can make anyone send this -> medium, not an AI verdict (#133)
     ev = make_http_event(f"/api/internal/{canary}/users", ip="203.0.113.21")
     # the canary header: only the client itself can set it -> decisive

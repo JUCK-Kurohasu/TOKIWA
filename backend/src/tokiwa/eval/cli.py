@@ -463,6 +463,18 @@ def canary_reach_cmd(
         raise typer.Exit(1)
 
 
+@app.command("nl-payload")
+def nl_payload_cmd() -> None:
+    """How often ai.natural_language_payload fires on technical texts of people and on explained payloads (#203).
+
+    A report, no check: tests/aidetect/test_nl_payload_corpus.py holds the limits. The texts are made up, so the numbers
+    are no estimate for a real site. No network, no database.
+    """
+    from tokiwa.eval import nl_corpus
+
+    typer.echo(nl_corpus.render())
+
+
 @app.command("multiseed")
 def multiseed_cmd(
     profile: str = typer.Option(

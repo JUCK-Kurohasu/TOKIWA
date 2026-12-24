@@ -30,7 +30,7 @@ TOKIWA が **何を受け取り、何を保存し、何を外部へ送り、ど�
 
 | センサー（dataset） | 保存するもの | 伏字にするもの | 保存しないもの |
 |---|---|---|---|
-| **Gate**（`gate.http`） | 送信元 / 宛先の IP・ポート、メソッド、Host、パス、クエリ、リクエストヘッダ（64 種類まで。検知に使うヘッダは位置に関係なく残す）とその順序、User-Agent、Referer、Content-Type、**テキスト系ボディの先頭 `gate.capture_body_bytes`（既定 4,096）バイトと、長いボディでは末尾 `gate.capture_tail_chars`（既定 4,096）バイト**、ボディのサイズ、ステータス、応答のサイズと Content-Type、処理時間 | `llm.redaction.sensitive_headers` のヘッダ値（`Authorization`・`Cookie` など）と、下の「伏字になるもの」 | 応答の本文、応答ヘッダ（Content-Type 以外）、バイナリのボディ（サイズだけ記録）、64 種類を超えたヘッダ（タグ `gate:headers_truncated` とヘッダ数だけ残る） |
+| **Gate**（`gate.http`） | 送信元 / 宛先の IP・ポート、メソッド、Host、パス、クエリ、リクエストヘッダ（64 種類まで。検知に使うヘッダは位置に関係なく残す）とその順序、User-Agent、Referer、Content-Type、**テキスト系ボディの先頭 `gate.capture_body_bytes`（既定 4,096）バイトと、長いボディでは末尾 `gate.capture_tail_chars`（既定 4,096）バイト**、ボディのサイズ、ステータス、応答のサイズと Content-Type、処理時間、資格情報の鍵付きの参照（`gate.credential_ref_key` を設定したときだけ） | `llm.redaction.sensitive_headers` のヘッダ値（`Authorization`・`Cookie` など）、`gate.capture_omit_fields` で指定した項目の値（既定は指定なし）、下の「伏字になるもの」 | 応答の本文、応答ヘッダ（Content-Type 以外）、バイナリのボディ（サイズだけ記録）、64 種類を超えたヘッダ（タグ `gate:headers_truncated` とヘッダ数だけ残る） |
 | **Gate のデコイ配信**（`gate.deception`） | 上と同じ HTTP の内容をもう 1 件（デコイのログインフォームに入力された値も含む） | 同上 | 同上（このリクエストは守りたいアプリへ転送されない） |
 | **nginx / Caddy**（`nginx.access` / `caddy.access`） | 送信元 IP・ポート、メソッド、Host、パス、クエリ、ログに含まれるヘッダ、ステータス、サイズ、処理時間、元のログ行（`raw`。伏字の後、4 KB まで） | ヘッダ値（同上）、`password`・`token`・`cookie` などのキーの値、認証ユーザー名（nginx `remote_user`・Caddy `user_id`）、下の「伏字になるもの」 | リクエストボディ（アクセスログには含まれない） |
 | **Zeek**（`zeek.conn` / `zeek.http` / `zeek.notice`） | 接続（IP・ポート・バイト数・状態）、HTTP（パス・クエリ・UA・Referer・ステータス）、notice、元の行（`raw`、4 KB まで） | `password`・`username` などのキーの値、下の「伏字になるもの」 | 上の 3 種類以外のログ |
@@ -54,6 +54,7 @@ TOKIWA が **何を受け取り、何を保存し、何を外部へ送り、ど�
 | 日本の電話番号（固定・携帯 070/080/090・IP 電話 050、ハイフン有無、`+81` 形式。`mask_phones`、既定 ON）。パスの中（`/users/0312345678`）や 0 で始まる ID は対象外 | |
 | マイナンバー（12 桁でチェックディジットが合うもの。`mask_my_number`、既定 ON。12 桁の別の ID が約 11 分の 1 の確率で巻き込まれる） | |
 | 末尾の `END` が切れた秘密鍵（`BEGIN` から文字列の終わりまで） | |
+| Gate で `gate.capture_omit_fields` に指定した名前の項目の値（既定は指定なし。氏名・住所など形のない個人データはこれで止める） | 指定した項目でも、攻撃の形をした値、パスの中の値、XML の要素の中身、CSV |
 
 ### サーバー内で複製される場所
 
@@ -79,6 +80,7 @@ TOKIWA が **何を受け取り、何を保存し、何を外部へ送り、ど�
 ```bash
 # Gate のプロセスに渡す
 export TOKIWA_GATE__CAPTURE_BODY_BYTES=0   # ボディを保存しない（サイズだけ記録）。--capture-body-bytes 0 と同じ
+export TOKIWA_GATE__CAPTURE_OMIT_FIELDS='["name","tel","address"]'   # この名前の項目の値だけを保存しない
 # 値を丸ごと伏せるヘッダを追加する（既定の 7 個も並べ直すこと）
 export TOKIWA_LLM__REDACTION__SENSITIVE_HEADERS='["authorization","cookie","set-cookie","proxy-authorization","x-api-key","x-auth-token","x-csrf-token","x-forwarded-user"]'
 
@@ -87,6 +89,21 @@ export TOKIWA_AGENT__CONNECTIONS=false     # 新しい TCP 接続を送らない
 export TOKIWA_AGENT__HOST_SENSOR=false     # 待ち受けポートとプロセスの情報を送らない
 ```
 
+- **`gate.capture_omit_fields`** には、守りたいアプリのフォーム・クエリ・JSON・multipart で個人データが入る項目の名前を書きます。保存されるのは
+  `name=[REDACTED:field:le8:latin]` のように、名前・長さの区分・文字種だけです（アプリへ転送する要求は変わりません）。
+  - **書き方**: 名前の 1 部分だけを書きます。`tel` は `user[tel]`・`user.tel`・JSON の `{"user":{"tel":...}}` に効き、`address` はその下の項目も全部含みます。
+    大文字小文字・`_`・`-` は区別しません。`user[tel]` や `na*` のように一致しない書き方は、起動時にエラーになります。
+  - **攻撃の形をした値は残ります**（SQLi・XSS など）。検知はサーバーに保存した値を見るので、必ず空になる項目を作ると攻撃者の隠し場所になるためです。
+    逆に、TOKIWA が知らない形の攻撃は、指定した項目の中では検知できません。本当に必要な項目だけを指定してください。
+  - **LLM アプリの `message` などを指定する場合**: プロンプトインジェクションは値を残さず、種類だけを伝えます。検知は `llm_app.prompt_injection` から
+    `web.masked_payload`（medium）に変わります。
+  - **効かないもの**: パスの中の値（`/users/yamada`）、XML の要素の中身、CSV、GraphQL のクエリ文に直接書いた引数、
+    `{"name":"tel","value":"..."}` のように名前が値になっている並び、他のセンサーと取り込み API のイベント、指定する前に保存したイベント。
+- **`gate.credential_ref_key`**（既定は未設定）を設定すると、保存するものが 1 つ増えます。資格情報の値は今までどおり伏字のままですが、その鍵付きの参照
+  （`cookie:<16 桁の 16 進>` など）がイベントに残ります。値は戻せないものの、**同じ人の要求を結び付けられる仮名** なので、個人データとしてイベントと同じ
+  保持期間・閲覧権限で扱ってください。
+  - 鍵を持つのは Gate だけです。サーバーの DB を読まれても、鍵がなければ弱いパスワードを 1 つずつ試すことはできません。鍵をサーバー・リポジトリ・バックアップに置かないでください。
+  - 鍵を替えると、その後の参照は前のものと結び付きません（過去のイベントの参照は残ります）。
 - `sensitive_headers` に `deception.canary_header`（既定 `X-Debug-Auth`）を入れると、AI カナリアを検知できなくなります。
 - nginx の `log_format` には Cookie・Authorization・リクエストボディを入れないでください（`lab/nginx/tokiwa-json.conf` の注記）。
 - `mask_ips` を ON にすると、検知や対処の提案に影響しうるため、試験環境で確かめてから使ってください（影響の範囲は未確認）。
@@ -238,7 +255,7 @@ export TOKIWA_COPILOT__ENABLED=false           # コパイロットを止める
 次は一般的な論点の一覧で、網羅的なものではありません。
 
 - **利用目的**: 守りたいアプリの利用者のデータ（フォームの入力・IP アドレスなど）をセキュリティ監視に使うことを、特定・通知・公表する必要があるか。
-- **収集の最小化**: ボディの保存（`gate.capture_body_bytes`）は必要か。ログの形式やヘッダに不要な項目がないか。
+- **収集の最小化**: ボディの保存（`gate.capture_body_bytes`）は必要か。保存しなくてよい項目（`gate.capture_omit_fields`）はどれか。ログの形式やヘッダに不要な項目がないか。
 - **外部への提供**: LLM プロバイダや通知先サービスへの送信が、委託・第三者への提供・国外への移転のどれに当たるか。提供先での保存期間と二次利用の条件。
 - **保存期間**: 何日残すか。既定の保持期間（`retention.*`）で足りるか、監査ログなど既定で消えないものの扱いを決める。
 - **アクセス権**: 誰に `viewer` 以上の権限を渡すか。閲覧の記録が残らないことを前提にした管理。

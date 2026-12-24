@@ -10,7 +10,15 @@ import pytest
 from tokiwa.config import Settings
 from tokiwa.detect.base import Detector, register_detector
 from tokiwa.detect.context import DetectionContext
-from tokiwa.eval.dataset import Truth, generate_events, read_dataset, split_truth, write_dataset
+from tokiwa.eval.dataset import (
+    LABEL_KEYS,
+    SENSOR_LABELS,
+    Truth,
+    generate_events,
+    read_dataset,
+    split_truth,
+    write_dataset,
+)
 from tokiwa.eval.harness import ReplayOptions, RunResults, make_batches
 from tokiwa.eval.metrics import compute_metrics, percentile, roc_auc
 from tokiwa.eval.profiles import TUNED_PROFILES
@@ -108,6 +116,22 @@ def test_split_truth_strips_labels() -> None:
     assert clean[0].labels == {} and clean[0].tags == ["keep"]
     assert e.labels  # original untouched
     assert truth.sessions["s1"].is_ai
+
+
+def test_split_truth_keeps_only_what_a_sensor_wrote() -> None:
+    """The labels detectors read in production stay (without them a value the Gate hid would look undetected); every
+    other label goes, also one nobody has heard of: it could name the answer."""
+    sensor = {k: "x" for k in SENSOR_LABELS}
+    truth_labels = {k: "ai_agent" for k in LABEL_KEYS}
+    e = Event(
+        kind=EventKind.HTTP,
+        dataset="gate.http",
+        labels={**sensor, **truth_labels, "answer": "ai_agent", "gate.answer": "ai_agent"},
+    )
+    clean, _ = split_truth([e])
+    assert clean[0].labels == sensor
+    assert not SENSOR_LABELS & set(LABEL_KEYS)
+    assert "ai_agent" not in clean[0].model_dump_json()
 
 
 def test_batches_follow_gate_windows() -> None:

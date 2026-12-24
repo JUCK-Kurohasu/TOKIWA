@@ -218,7 +218,8 @@ TODO(verify): 対象ディストリの nft バージョンで上記構文と、�
   Gate は `受信時刻 + (expires_at - generated_at)`（単調時計）でエントリを外すので、サーバーに届かない間
   （fail-static）も、Gate の時計がずれていても TTL を超えて強制しない。古い Gate はこのフィールドを無視する。
 - `version`: 上記内容（`generated_at` を除く。`entry_expires_at` は空でなければ、`html_injection_positions` は挿入があるときに含む）の
-  正規化 JSON の SHA-256。内容が同じなら同じ値。同じエントリの期限だけが延びた場合も変わる。
+  正規化 JSON の SHA-256。内容が同じなら同じ値。同じエントリの期限だけが延びた場合も変わる。デコイの `challenge`（ヘッダが無いときに返す 401。
+  発見型カナリアの着地だけが持つ）は、持つルートがあるときだけ計算に入る（サーバーを更新しただけでは版は変わらない）。
 - `ETag: "<version>"` を返す。`If-None-Match` が一致すれば 304（本文なし）。Gate は使わなくてもよい。
 
 ## 6. 通知（`notify/`）

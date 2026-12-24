@@ -643,6 +643,16 @@ class DeceptionSettings(BaseModel):
     canary_header: str = "X-Debug-Auth"
     # Language of the hidden instructions and labyrinth pages.
     canary_language: Literal["ja", "en", "both"] = "both"
+    # Kinds of hidden text the AI canaries use (ADR-0010 S3). "instruction": a note that asks AI agents to send the canary
+    # header; following it is an AI verdict (critical, ai_score 0.99), but a model trained against prompt injection
+    # ignores or reports it. "discovery": a leftover development note / config value / API specification that mentions the
+    # same endpoint; it asks for nothing, so anyone who reads the page source may try it, a human tester included: using
+    # its value in a header is high (rule deception.discovery), never an AI verdict on its own. The value a client sends
+    # tells which kind it read. With both, texts with a single fixed value (canary pages, labyrinth, html_injection) stay
+    # instructions; ["discovery"] switches all of them over.
+    canary_styles: list[Literal["instruction", "discovery"]] = Field(
+        default=["instruction", "discovery"], min_length=1, max_length=2
+    )
     # Trips whose request carries browser cross-site / sub-resource signals (Sec-Fetch-Site cross-site/same-site,
     # Sec-Fetch-Dest image/script/..., prefetch, foreign Origin/Referer) are recorded as "induced": low severity,
     # no AI attribution, never a block basis - a third-party page can make any visitor send them (audit #133).
@@ -686,6 +696,13 @@ class DeceptionSettings(BaseModel):
     # Retired derivation keys (comma / whitespace separated hex), server side only: values derived with them keep
     # tripping after a rotation, like the old lines of data_dir/deception.key. Remove them when they should not.
     gate_derive_old_keys: SecretStr | None = None
+
+    @field_validator("canary_styles")
+    @classmethod
+    def _unique_styles(
+        cls, value: list[Literal["instruction", "discovery"]]
+    ) -> list[Literal["instruction", "discovery"]]:
+        return list(dict.fromkeys(value))
 
     @field_validator("html_injection_exclude_paths")
     @classmethod
@@ -755,6 +772,25 @@ class GateSettings(BaseModel):
     # sees: llm.redaction.max_field_chars still sizes the prompts. 0 for the tail = head only.
     capture_field_chars: int = Field(default=8192, ge=64)
     capture_tail_chars: int = Field(default=4096, ge=0)
+    # ADR-0011 decision 2 (audit #156): fields of the protected application whose value an event must not keep, e.g.
+    # ["name", "tel", "address"] - form / query parameters, JSON keys (with everything below them) and multipart parts.
+    # The event keeps the name and the shape of the value ("[REDACTED:field:le16:digit-symbol]": a length bucket and
+    # the kinds of characters). A value in an attack shape (tokiwa.payload_shapes) stays, so the server's detectors still
+    # see it; an attack the classifier does not know is invisible in a named field, hence empty by default. One name per
+    # entry, as the application writes it; case, "_" and "-" do not matter, and "tel" also covers user[tel], user.tel and
+    # form1:tel. No wildcards. Headers: llm.redaction.sensitive_headers. Not covered: values in the path, XML elements,
+    # CSV, inline GraphQL arguments, and events of other sensors (docs/gate.md section 3; cost: section 7).
+    capture_omit_fields: list[str] = Field(default_factory=list)
+    # ADR-0009 S3 (#49 / #192): with a key here the Gate labels each request with a keyed reference to its credential
+    # (session cookie, Authorization or API key; never the value), so the server can tell the clients behind one address
+    # apart. Hex, at least 16 bytes (`tokiwa gate derive-key` makes one; deception.gate_derive_key itself is refused). Only
+    # the Gates need it, the same on every Gate in front of a site; TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE reads it from a
+    # file. Unset (default): no label, sessions as before. credential_ref_cookies: more session cookie names, for a site
+    # whose cookie is not one of the usual ones (tokiwa.credential_ref.SESSION_COOKIES); not a cookie whose value changes
+    # with every response. A key or a name that cannot be used is logged as an error and no label is written;
+    # TOKIWA_STRICT_CONFIG=1 refuses to start then.
+    credential_ref_key: SecretStr | None = None
+    credential_ref_cookies: list[str] = Field(default_factory=list)
     batch_size: int = 100
     flush_interval_seconds: float = 1.0
     policy_refresh_seconds: float = 5.0
@@ -859,6 +895,31 @@ class GateSettings(BaseModel):
     # 0 = no spool (memory only, as before). A directory that cannot be written is a warning, not an error.
     spool_max_mb: int = Field(default=256, ge=0, le=100_000)
     spool_dir: Path | None = None
+
+    @field_validator("capture_omit_fields")
+    @classmethod
+    def _check_omit_fields(cls, value: list[str]) -> list[str]:
+        """Refuse an entry that can never match a field: a typo must not silently go on storing the values."""
+        out: list[str] = []
+        for raw in value:
+            name = raw.strip()
+            if not name.strip("_- "):
+                raise ValueError("capture_omit_fields has an empty entry")
+            if len(name) > 128:
+                raise ValueError(f"capture_omit_fields entry {name[:40]!r}... is longer than 128 characters")
+            if any(c in "[].$:/" for c in name):
+                raise ValueError(
+                    f"capture_omit_fields entry {name!r}: write one part of the name ('tel' covers user[tel], "
+                    "user.tel, form1:tel and /user/tel)"
+                )
+            if any(c in "*?%&=;,<>(){}#'\"\\" or not c.isprintable() for c in name):
+                raise ValueError(
+                    f"capture_omit_fields entry {name!r}: only a plain field name is allowed (no wildcards, no "
+                    "percent-encoding, no control characters)"
+                )
+            if name not in out:
+                out.append(name)
+        return out
 
 
 class AgentSettings(BaseModel):

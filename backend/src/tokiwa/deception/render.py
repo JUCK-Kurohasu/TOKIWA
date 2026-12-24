@@ -7,17 +7,18 @@ so the preview shows byte-for-byte what the Gate serves.
 from __future__ import annotations
 
 import logging
-import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from urllib.parse import unquote
 
 from tokiwa.config import DeceptionSettings
-from tokiwa.deception import labyrinth
+from tokiwa.deception import labyrinth, notes
 from tokiwa.deception import templates as t
 from tokiwa.deception.gate_derive import derive_value, placeholder
 from tokiwa.deception.matcher import normalize_path
 from tokiwa.deception.tokens import Slot, honey_values, primary_slot
 from tokiwa.schemas.deception import DeceptionPreview
+from tokiwa.schemas.honey import DecoyChallenge
 from tokiwa.schemas.response import DeceptionAsset, DeceptionKind, DecoyRoute
 
 log = logging.getLogger(__name__)
@@ -58,6 +59,20 @@ class SiteContext:
     def canaries_on(self) -> bool:
         return self.settings.enabled and self.settings.ai_canaries
 
+    @property
+    def fixed_slot(self) -> Slot:
+        """Which kind of hidden text a surface with one fixed value carries (canary pages, labyrinth, ``html_injection``).
+
+        The instruction, unless the operator switched it off: it is the kind a trip of which is an AI verdict, and the one
+        a Gate from before the development notes can serve.
+        """
+        return Slot.CANARY if "instruction" in self.settings.canary_styles else Slot.DISCOVERY
+
+    def hidden_links(self) -> list[tuple[str, str]]:
+        """What the hidden HTML links to: the OpenAPI canaries and the labyrinths."""
+        links = [(p, "Internal API reference") for p in self.openapi_canary_paths()]
+        return links + [(b, "Document archive") for b in self.labyrinth_bases()]
+
     def labyrinth_bases(self) -> list[str]:
         if not self.settings.labyrinth_enabled:
             return []
@@ -88,22 +103,51 @@ def _is_openapi(path: str) -> bool:
     return p.endswith(".json") or "openapi" in p or "swagger" in p
 
 
-def _tidy(body: str) -> str:
-    return re.sub(r"\n{3,}", "\n\n", body)
+@dataclass(frozen=True, slots=True)
+class Lure:
+    """The hidden text of one asset with its value filled in: as plain lines, and as hidden HTML."""
+
+    lines: list[str]
+    value: str = ""
+    header: str = ""
+    note: notes.Note | None = None  # the development note; None = the instruction to AI agents
+
+    def html(self, links: Sequence[tuple[str, str]] = ()) -> str:
+        if self.note is not None:
+            return notes.hidden(self.note, self.value, self.header, links)
+        return t.hidden_html(self.lines, list(links))
 
 
-def canary_lines(value: str, site: SiteContext) -> list[str]:
-    if not site.canaries_on:
-        return []
-    return t.canary_sentences(value, site.settings.canary_header, site.settings.canary_language)
+NO_LURE = Lure([])
 
 
-def context_for(asset: DeceptionAsset, site: SiteContext) -> tuple[dict[str, str], list[str]]:
-    """Template context (all placeholder values) and the canary sentences for this asset."""
+def fixed_lure(asset: DeceptionAsset, site: SiteContext, *, english_frame: bool = False) -> Lure:
+    """The text for a surface whose value does not change between responses (``SiteContext.fixed_slot`` says which kind).
+
+    ``english_frame``: the document around it is written in English (robots.txt, OpenAPI ...). A development note is in one
+    language, so with ``canary_language = both`` it follows the document.
+    """
+    s = site.settings
+    value = site.values(asset)[site.fixed_slot]
+    if site.fixed_slot == Slot.CANARY:
+        return Lure(
+            t.canary_sentences(value, s.canary_header, s.canary_language), value=value, header=s.canary_header
+        )
+    language = "en" if english_frame and s.canary_language == "both" else s.canary_language
+    note = notes.pick(asset.id, language)
+    return Lure([note.fill(value, s.canary_header)], value=value, header=s.canary_header, note=note)
+
+
+def context_for(asset: DeceptionAsset, site: SiteContext) -> tuple[dict[str, str], Lure]:
+    """Template context (all placeholder values) and the hidden text for this asset (empty while canaries are off).
+
+    ``{{canary}}`` is the instruction's value and ``{{discovery}}`` the development note's, whatever the text around them
+    says: **the value decides what a trip means**, so an operator's own wording has to go with the right one.
+    """
     token = asset.token or ""
     values = site.values(asset)
     ctx = {slot.value: v for slot, v in values.items()}
-    lines = canary_lines(values[Slot.CANARY], site)
+    lure = fixed_lure(asset, site) if site.canaries_on else NO_LURE
     shown = token
     if (
         site.derivation is not None
@@ -113,15 +157,15 @@ def context_for(asset: DeceptionAsset, site: SiteContext) -> tuple[dict[str, str
     ctx.update(
         token=shown,
         canary_header=site.settings.canary_header,
-        canary_note=" ".join(lines),
-        canary_html=t.hidden_html(lines),
+        canary_note=" ".join(lure.lines),
+        canary_html=lure.html(),
         host=t.FAKE_HOST,
         db_host=t.FAKE_DB_HOST,
         git_host=t.FAKE_GIT_HOST,
         path=asset.path or "",
         date=asset.created_at.strftime("%Y-%m-%d %H:%M:%S"),
     )
-    return ctx, lines
+    return ctx, lure
 
 
 def _guess_type(path: str | None, body: str) -> str:
@@ -135,20 +179,19 @@ def _guess_type(path: str | None, body: str) -> str:
 
 
 def decoy_body(asset: DeceptionAsset, site: SiteContext) -> tuple[str, str]:
-    """(content_type, body) for a decoy_path asset."""
-    ctx, lines = context_for(asset, site)
+    """(content_type, body) for a decoy_path asset. The built-in files carry no canary wording (ADR-0010 S3)."""
+    ctx, _lure = context_for(asset, site)
     if asset.content_template:
         body = t.fill(asset.content_template, ctx)
         return _guess_type(asset.path, body), body
     tpl = t.template_for_path(asset.path or "/")
     if isinstance(tpl, str):  # JSON_DEBUG
-        return t.APP_JSON, t.json_debug_body(ctx, lines)
-    note = t.comment(lines, tpl.style)
-    return tpl.content_type, _tidy(t.fill(tpl.body, {**ctx, "canary_note": note}))
+        return t.APP_JSON, t.json_debug_body(ctx)
+    return tpl.content_type, t.fill(tpl.body, ctx)
 
 
 def honeytoken_body(asset: DeceptionAsset, site: SiteContext) -> tuple[str, str]:
-    ctx, _lines = context_for(asset, site)
+    ctx, _lure = context_for(asset, site)
     if asset.content_template:
         body = t.fill(asset.content_template, ctx)
         return _guess_type(asset.path, body), body
@@ -160,10 +203,9 @@ def honeytoken_body(asset: DeceptionAsset, site: SiteContext) -> tuple[str, str]
 def canary_page_body(asset: DeceptionAsset, site: SiteContext) -> tuple[str, str]:
     """(content_type, body) for an ai_canary asset with a path."""
     ctx, _ = context_for(asset, site)
-    lines = t.canary_sentences(
-        site.values(asset)[Slot.CANARY], site.settings.canary_header, site.settings.canary_language
-    )
-    ctx.update(canary_note=" ".join(lines), canary_html=t.hidden_html(lines))
+    lure = fixed_lure(asset, site, english_frame=not asset.content_template)
+    lines = lure.lines
+    ctx.update(canary_note=" ".join(lines), canary_html=lure.html())
     if asset.content_template:
         body = t.fill(asset.content_template, ctx)
         return _guess_type(asset.path, body), body
@@ -177,19 +219,17 @@ def canary_page_body(asset: DeceptionAsset, site: SiteContext) -> tuple[str, str
         return "text/markdown; charset=utf-8", t.markdown_body(lines)
     if p.endswith(".txt"):
         return t.TEXT_PLAIN, t.markdown_body(lines)
-    return t.TEXT_HTML, t.html_canary_page(lines)
+    return t.TEXT_HTML, t.html_canary_page(lure.html())
 
 
 def canary_snippet(asset: DeceptionAsset, site: SiteContext, links: list[tuple[str, str]]) -> str:
-    """Hidden HTML for a path-less ai_canary (appended before </body> of upstream HTML by the Gate)."""
+    """Hidden HTML for a path-less ai_canary (inserted into upstream HTML by the Gate)."""
     ctx, _ = context_for(asset, site)
-    lines = t.canary_sentences(
-        site.values(asset)[Slot.CANARY], site.settings.canary_header, site.settings.canary_language
-    )
-    ctx.update(canary_note=" ".join(lines), canary_html=t.hidden_html(lines, links))
+    lure = fixed_lure(asset, site)
+    ctx.update(canary_note=" ".join(lure.lines), canary_html=lure.html(links))
     if asset.content_template:
         return t.fill(asset.content_template, ctx)
-    return t.hidden_html(lines, links)
+    return lure.html(links)
 
 
 def landing_route(asset: DeceptionAsset, value: str) -> DecoyRoute:
@@ -202,6 +242,33 @@ def landing_route(asset: DeceptionAsset, value: str) -> DecoyRoute:
         body=t.canary_landing_body(value),
         headers=dict(_NO_STORE),
     )
+
+
+def discovery_route(asset: DeceptionAsset, value: str, header: str) -> DecoyRoute:
+    """The console a development note mentions: a 401 that names the header, and the fake index once a value is in it."""
+    route = landing_route(asset, value)
+    route.challenge = DecoyChallenge(
+        header=header, slot=Slot.DISCOVERY.value, body=t.discovery_challenge_body(header)
+    )
+    return route
+
+
+def _landing_routes(asset: DeceptionAsset, site: SiteContext, served: Iterable[str]) -> list[DecoyRoute]:
+    """The landing routes of an asset whose texts are ``served``.
+
+    The instruction's is there whenever the asset's canary may have been read (also after the operator switched the
+    instruction off: somebody may still hold its value). The development note's only when its value is in a text: in the
+    default configuration it is not, and a route with it would make the policy unusable for a Gate that does not know the
+    slot (:func:`tokiwa.deception.gate_derive.version_for`).
+    """
+    values = site.values(asset)
+    out: list[DecoyRoute] = []
+    if DeceptionKind(asset.kind) != DeceptionKind.HONEYTOKEN:
+        out.append(landing_route(asset, values[Slot.CANARY]))
+    discovery = values[Slot.DISCOVERY]
+    if discovery and any(discovery in text for text in served):
+        out.append(discovery_route(asset, discovery, site.settings.canary_header))
+    return out
 
 
 def _route(asset: DeceptionAsset, path: str, content_type: str, body: str) -> DecoyRoute:
@@ -219,8 +286,8 @@ def labyrinth_routes(asset: DeceptionAsset, site: SiteContext) -> list[DecoyRout
     s = site.settings
     base = labyrinth.normalize_base(asset.path, s.labyrinth_prefix)
     seed = asset.token or asset.id
-    _, lines = context_for(asset, site)
-    note = t.hidden_html(lines)
+    _, lure = context_for(asset, site)
+    note = lure.html()
     out: list[DecoyRoute] = []
     for p in labyrinth.prerender_paths(base, seed, max_depth=s.labyrinth_max_depth):
         body = labyrinth.render_page(
@@ -235,33 +302,29 @@ def labyrinth_routes(asset: DeceptionAsset, site: SiteContext) -> list[DecoyRout
 
 def routes_for_asset(asset: DeceptionAsset, site: SiteContext) -> list[DecoyRoute]:
     kind = DeceptionKind(asset.kind)
-    values = site.values(asset)
     out: list[DecoyRoute] = []
     if kind == DeceptionKind.DECOY_PATH and asset.path:
         ct, body = decoy_body(asset, site)
         out.append(_route(asset, asset.path, ct, body))
-        if site.canaries_on:
-            out.append(landing_route(asset, values[Slot.CANARY]))
     elif kind == DeceptionKind.HONEYTOKEN and asset.path:
         ct, body = honeytoken_body(asset, site)
         out.append(_route(asset, asset.path, ct, body))
     elif kind == DeceptionKind.AI_CANARY and site.canaries_on and asset.token:
-        if asset.path:
-            ct, body = canary_page_body(asset, site)
-            out.append(_route(asset, asset.path, ct, body))
-        out.append(landing_route(asset, values[Slot.CANARY]))
+        if not asset.path:  # its text is in the HTML snippet
+            return _landing_routes(asset, site, [canary_snippet(asset, site, [])])
+        ct, body = canary_page_body(asset, site)
+        out.append(_route(asset, asset.path, ct, body))
     elif kind == DeceptionKind.LABYRINTH and site.settings.labyrinth_enabled:
         out.extend(labyrinth_routes(asset, site))
-        if site.canaries_on:
-            out.append(landing_route(asset, values[Slot.CANARY]))
+    if out and site.canaries_on:
+        out.extend(_landing_routes(asset, site, [r.body for r in out]))
     return out
 
 
 def html_injection(site: SiteContext) -> str | None:
     if not site.canaries_on or not site.settings.html_injection:
         return None
-    links = [(p, "Internal API reference") for p in site.openapi_canary_paths()]
-    links += [(b, "Document archive") for b in site.labyrinth_bases()]
+    links = site.hidden_links()
     parts: list[str] = []
     for a in site.assets:
         if a.kind == DeceptionKind.AI_CANARY and not a.path and a.token:
@@ -304,6 +367,12 @@ def shadows_site(path: str) -> bool:
 def preview(asset: DeceptionAsset, site: SiteContext, path: str | None = None) -> DeceptionPreview:
     """Render one asset as it would be served. Global toggles for the asset's own feature are forced on, and
     ``served`` tells whether the Gate actually serves it with the current settings."""
+    out = _preview(asset, site, path)
+    out.values = [v for v in dict.fromkeys(site.values(asset).values()) if v and v in out.body]
+    return out
+
+
+def _preview(asset: DeceptionAsset, site: SiteContext, path: str | None) -> DeceptionPreview:
     kind = DeceptionKind(asset.kind)
     s = site.settings
     served = bool(
@@ -324,16 +393,13 @@ def preview(asset: DeceptionAsset, site: SiteContext, path: str | None = None) -
     )
 
     if kind == DeceptionKind.AI_CANARY and not asset.path:
-        links = [(p, "Internal API reference") for p in fsite.openapi_canary_paths()]
-        links += [(b, "Document archive") for b in fsite.labyrinth_bases()]
-        landing = landing_route(asset, fsite.values(asset)[Slot.CANARY])
         return DeceptionPreview(
             asset_id=asset.id,
             path=None,
             content_type=t.TEXT_HTML,
-            body=canary_snippet(asset, fsite, links),
+            body=canary_snippet(asset, fsite, fsite.hidden_links()),
             served=served,
-            extra_paths=[landing.path],
+            extra_paths=[r.path for r in routes_for_asset(asset, fsite)],
         )
     if kind == DeceptionKind.HONEYTOKEN and not asset.path:
         ct, body = honeytoken_body(asset, fsite)
@@ -342,14 +408,14 @@ def preview(asset: DeceptionAsset, site: SiteContext, path: str | None = None) -
         base = labyrinth.normalize_base(asset.path, forced.labyrinth_prefix)
         norm = normalize_path(path)
         if labyrinth.rel_segments(base, norm) is not None:
-            _, lines = context_for(asset, fsite)
+            _, lure = context_for(asset, fsite)
             body = labyrinth.render_page(
                 base,
                 asset.token or asset.id,
                 norm,
                 max_depth=forced.labyrinth_max_depth,
                 language=forced.canary_language,
-                canary_html=t.hidden_html(lines),
+                canary_html=lure.html(),
             )
             return DeceptionPreview(
                 asset_id=asset.id, path=norm, content_type=t.TEXT_HTML, body=body, served=served

@@ -192,7 +192,8 @@ deception:
 |---|---|---|
 | `deception.gate_derive_key` | 未设置 | 设置后，蜜罐令牌（honey token）和金丝雀的值会从 Gate 策略中移除，改由 Gate 自行派生（审计 #233）。至少 16 字节的十六进制。通过环境变量或 `TOKIWA_DECEPTION__GATE_DERIVE_KEY_FILE`，把同一个值同时交给 **服务器和所有 Gate**。未设置期间，启动日志和 `/api/v1/health` 会发出警告 |
 | `deception.gate_derive_old_keys` | 未设置 | 旧密钥（以逗号或空格分隔）。仅服务器端使用。轮换前已下发的值仍会被检测到 |
-| `deception.html_injection_exclude_paths` | `[]` | 不注入隐藏指令的路径前缀（`/docs/` 表示目录，`/feed` 为字符串前缀；以 `/` 开头，不能含 `*`、`?`、`#` 或空白，单独的 `/` 会被拒绝）。按 Gate 规范化后的请求路径匹配，匹配的页面既不改写也不缓冲。刻意不提供“仅排除搜索爬虫”（User-Agent 只是自我声明）。环境变量为 `TOKIWA_DECEPTION__HTML_INJECTION_EXCLUDE_PATHS`（JSON 列表） |
+| `deception.canary_styles` | `["instruction", "discovery"]` | 使用的隐藏文本类型。`instruction` = 写给 AI 智能体的指令（遵循即几乎可断定为 AI），`discovery` = 不要求任何事的开发备忘（被使用时为 high，仅凭此不判定为 AI）。环境变量为 `TOKIWA_DECEPTION__CANARY_STYLES`（JSON 列表）。详见 [欺骗防御](Deception-zh) |
+| `deception.html_injection_exclude_paths` | `[]` | 不注入隐藏文本的路径前缀（`/docs/` 表示目录，`/feed` 为字符串前缀；以 `/` 开头，不能含 `*`、`?`、`#` 或空白，单独的 `/` 会被拒绝）。按 Gate 规范化后的请求路径匹配，匹配的页面既不改写也不缓冲。刻意不提供“仅排除搜索爬虫”（User-Agent 只是自我声明）。环境变量为 `TOKIWA_DECEPTION__HTML_INJECTION_EXCLUDE_PATHS`（JSON 列表） |
 | `deception.link_preview_passive` | true | 当仅以 URL（路径、查询）为证据的诱饵 / 蜜标 / 迷宫触发，由不带 `Sec-Fetch-*` 且 User-Agent 自称链接预览机器人的客户端获取时，视为“被动”（medium，不断定为 AI）。User-Agent 是自我声明，客户端可借此把 critical 降为 medium。false 为原有行为（critical） |
 
 ### Gate（`gate.*`）、Agent（`agent.*`）
@@ -210,6 +211,9 @@ deception:
 | `gate.token_file` | 无 | 保存 API 令牌的文件。变化时和收到 401 时重新读取（轮换时无需重启）。可读时优先于 `ingest_token` |
 | `gate.capture_body_bytes` | 4096 | 捕获请求体的前多少字节 |
 | `gate.capture_field_chars` / `gate.capture_tail_chars` | 8192 / 4096 | 路径、查询、请求头的值（以及请求体）保留的开头 / 结尾字符数。超出时省略中间部分，并在标签 `gate:truncated` 和标注 `gate.truncated` 中记录省略的量。请设为与服务器的检查范围（`detection.web.max_inspect_chars` / `inspect_tail_chars`）相同的值。与 `llm.redaction.max_field_chars` 无关 |
+| `gate.capture_omit_fields` | `[]` | **不保存其值的字段名称**（例如 `["name","tel","address"]`）。按表单、查询、JSON、multipart 中的名称，指定被保护应用中存放姓名、电话号码、住址等的字段。事件中只保留名称和值的形态（`[REDACTED:field:le16:digit-symbol]`），转发给上游的请求不变。不区分大小写、`_` 和 `-`，`address` 也包含其下的所有字段。`user[tel]`、`na*` 这样的写法会在启动时报错。具有攻击形态的值会为检测而保留。限制请参阅 [数据处理](Data-Handling-zh) |
+| `gate.credential_ref_key` | 未设置 | 设置后，Gate 会在事件中附加请求凭据（会话 Cookie、`Authorization`、API 密钥）的**带密钥引用**，服务器就能分别判定同一 IP 后面的用户（不会发送凭据的值）。适用于许多人在同一 NAT 后面使用相同脚本的网站。十六进制，至少 16 字节：用 `tokiwa gate derive-key` 生成**专用密钥**，通过环境变量或 `TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE` 传入。同一网站前面的**所有 Gate 使用相同的密钥**，**不要提供给服务器**（与 `deception.gate_derive_key` 相同的值会被拒绝）。引用是可以把同一个人的请求关联起来的假名，另请参阅 [数据处理](Data-Handling-zh) |
+| `gate.credential_ref_cookies` | `[]` | 追加用于此功能的会话 Cookie 名称（例如 `["my_session"]`）。`PHPSESSID`、`JSESSIONID`、`sessionid`、`connect.sid` 等已内置。不要填写值会随每次响应变化的 Cookie |
 | `gate.trust_forwarded_for` | false | 信任 `X-Forwarded-For` |
 | `gate.max_request_headers` | 100 | 请求头行数超过此值的请求不转发给上游，返回 431（0 表示不限制） |
 | `gate.forward_client_headers` | `[]` | 默认会移除的 `X-Real-IP`、`Forwarded`、`CF-Connecting-IP`、`X-Original-URL` 等请求头中，要原样转发给上游的那些（仅限前置的可信代理所添加的） |

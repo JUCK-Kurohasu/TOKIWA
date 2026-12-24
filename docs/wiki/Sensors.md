@@ -85,6 +85,9 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | capture_body_bytes | `--capture-body-bytes` | 4096 | 捕捉するリクエストボディの先頭バイト数（0 で捕捉しない） |
 | capture_field_chars | （環境変数 / YAML） | 8192 | パス・クエリ・ヘッダ値で、伏字のあとに残す先頭の文字数。`llm.redaction.max_field_chars` とは別 |
 | capture_tail_chars | （環境変数 / YAML） | 4096 | 上の値とボディについて、先頭に加えて残す末尾の文字数（ボディはバイト）。0 で先頭だけ。サーバーの `detection.web.max_inspect_chars` / `inspect_tail_chars` と同じ値にしておく。長い値を持つ要求だけ保存が増える |
+| capture_omit_fields | （環境変数 / YAML） | `[]` | 値を保存しない項目の名前のリスト（氏名・電話番号などの欄。`TOKIWA_GATE__CAPTURE_OMIT_FIELDS='["name","tel"]'`）。落としたイベントにはタグ `gate:fields_omitted` とラベル `gate.omitted_fields`（指定した名前だけ）が付く。限界は [データの取扱い](Data-Handling) を参照 |
+| credential_ref_key | （環境変数 / YAML） | なし | 同じ IP の利用者を資格情報で分けて判定するための鍵（`TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE`）。イベントにはラベル `gate.credential_ref`（種類と 16 桁の参照だけ）が付く。鍵の指紋が `/__tokiwa/health` の `credential_ref_key` に出るので、同じサイトの前の Gate で揃っているか見比べられる。鍵の作り方と注意は [設定リファレンス](Configuration) を参照 |
+| credential_ref_cookies | （環境変数 / YAML） | `[]` | 上で使うセッション Cookie の名前の追加 |
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | ポリシーを取りに行く間隔（±10% のゆらぎ。下限 0.5）。**承認した遮断が効くまでの遅延の上限は約「この値 × 1.1」**。短くするとサーバーの負荷が増える。サーバーも同じ `TOKIWA_GATE__POLICY_REFRESH_SECONDS` を読み、Gate が途絶えたかの判定（この値の 12 倍、最短 120 秒）に使うので、長くするときはサーバーにも同じ値を設定する。[対処](Response)参照 |
 | trust_forwarded_for | `--trust-forwarded-for` | false | `X-Forwarded-For` から送信元 IP を決める（`trusted_proxies` の接続元からだけ。右から読み、信頼プロキシを飛ばす） |
 | max_request_headers | —（`TOKIWA_GATE__MAX_REQUEST_HEADERS`） | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431（0 で無効） |
@@ -169,7 +172,7 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   `<object>` `<embed>`、`on*` 属性、`javascript:` や外部への URL などは返さず、ポリシーの残りはそのまま強制します。拒否した内容は ERROR ログと
   `/__tokiwa/health` の `policy.content_rejected` / `content_rejections` に出ます。サーバーが既定で作るカナリア・デコイは全部通ります。自分で書いた
   `content_template` の HTML が拒否されることがあります（`<style>`、スクリプト、`id` / `class` 属性など）。
-- **隠された攻撃の形**: Gate がマスクや長さの上限で隠した値（Cookie・`X-Api-Key` の中身、上限を超えた部分、取り込み範囲より後ろの本文）に
+- **隠された攻撃の形**: Gate がマスクや長さの上限で隠した値（Cookie・`X-Api-Key` の中身、上限を超えた部分、取り込み範囲より後ろの本文、`capture_omit_fields` の項目に入ったプロンプトインジェクション）に
   SQLi・XSS・コマンド注入などの形（Authorization や `token=` の JWT は、ヘッダ部だけを読んだ alg none・kid のパス・jku 等の形）があれば、値は送らずに種類だけをラベル `gate.hidden_signals`（例 `sqli@header:cookie`、`jwt_alg_none@header:authorization`）とタグ
   `gate:hidden_signals` で伝え、検知 `web.masked_payload`（medium）が出ます。`gate` スコープの無いトークンから来たラベルは無視します。
 - `token=` や `password:` などの後ろの値は、攻撃の形をしている場合だけ伏字にしません（検知器がそのまま検査できるように。ヘッダ名で伏字にする
