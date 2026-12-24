@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import yaml
 from sqlalchemy import select
 
+from tokiwa.config import default_sigma_rule_dirs
 from tokiwa.correlate import scoring
 from tokiwa.db.models.detection import AlertRow, IncidentRow
 from tokiwa.db.models.response import ResponseActionRow
@@ -13,6 +15,9 @@ from tokiwa.db.session import session_scope
 BROWSER_UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 )
+
+NL = "ai.natural_language_payload"
+CHAT_OUTPUT = "sigma:d2d481f5-8c00-48b7-b5ee-7fdc9656fe94"
 
 # Benign technical questions a forum / Q&A site receives every day (ja / en).
 TECH_POSTS = [
@@ -24,13 +29,28 @@ TECH_POSTS = [
 
 
 def test_incident_ai_score_rule() -> None:
-    nl = "ai.natural_language_payload"
-    assert scoring.incident_ai_score([(nl, 0.85)], 0.7) == 0.69  # alone: just below the threshold
-    assert scoring.incident_ai_score([(nl, 0.85), ("web.sqli", None)], 0.7) == 0.69
-    assert scoring.incident_ai_score([(nl, 0.85), ("ai.semantic_recon", 0.6)], 0.7) == 0.85  # corroborated
-    assert scoring.incident_ai_score([(nl, 0.6), ("ai.agent_session", 0.9)], 0.7) == 0.9
-    assert scoring.incident_ai_score([("web.sqli", None)], 0.7) is None
-    assert scoring.incident_ai_score([(nl, 0.5)], 0.7) == 0.5
+    def score(*alerts: tuple[str, float | None]) -> float | None:
+        # a generator, as correlate.service passes it: a list hid that the function read its argument twice
+        return scoring.incident_ai_score((a for a in alerts), 0.7)
+
+    assert score((NL, 0.85)) == 0.69  # alone: just below the threshold
+    assert score((NL, 0.85), ("web.sqli", None)) == 0.69
+    assert score((NL, 0.85), ("ai.semantic_recon", 0.6)) == 0.85  # corroborated
+    assert score((NL, 0.6), ("ai.agent_session", 0.9)) == 0.9
+    assert score(("web.sqli", None)) is None
+    assert score((NL, 0.5)) == 0.5
+    assert score(("ai.semantic_recon", 0.0)) == 0.0  # a score of zero is a score
+    assert score((CHAT_OUTPUT, 0.7)) == 0.69
+    assert score((CHAT_OUTPUT, 0.7), (NL, 0.85)) == 0.69  # two weak signals do not back each other up
+    assert score((CHAT_OUTPUT, 0.7), ("ai.semantic_recon", 0.6)) == 0.7
+
+
+def test_the_sigma_rule_named_in_the_list_exists() -> None:
+    """A rule that gets a new id would otherwise count in full again without anybody noticing."""
+    sigma = {r.removeprefix("sigma:") for r in scoring.UNCORROBORATED_AI_RULES if r.startswith("sigma:")}
+    files = [f for d in default_sigma_rule_dirs() for f in d.rglob("*.yml")]
+    known = {yaml.safe_load(f.read_text(encoding="utf-8"))["id"] for f in files}
+    assert sigma and sigma <= known
 
 
 async def test_benign_technical_posts_are_not_an_ai_incident(client, ingest_headers, make_http_event) -> None:  # type: ignore[no-untyped-def]
@@ -61,5 +81,5 @@ async def test_benign_technical_posts_are_not_an_ai_incident(client, ingest_head
     assert incidents  # the SQLi / SSTI words do make an incident
     for inc in incidents:
         assert inc.actor_type != "ai_agent", (inc.title, inc.ai_score, rules)
-        assert inc.ai_score is None or inc.ai_score < threshold
+        assert inc.ai_score is not None and inc.ai_score < threshold
     assert not [a for a in actions if a.action_type == "deceive"]
