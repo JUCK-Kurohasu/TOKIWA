@@ -24,13 +24,29 @@ Sin embargo, cualquiera que abra una página protegida puede leer el valor, así
 (un `<img>` incrustado en un foro o en un correo, la vista previa de un enlace pegado en un chat). Por eso, acceder solo a esa ruta no se toma como prueba de una IA
 (véase «Cuando se produce una detección» más abajo).
 
+### Dos tipos de texto oculto
+
+Todo lo anterior se refiere a la instrucción. Hay un segundo tipo de texto oculto: la nota de desarrollo. Cada tipo tiene su propio valor, de modo que el valor que se usa indica cuál se leyó.
+
+| Tipo | Texto | Cuando su valor se usa en la cabecera |
+|---|---|---|
+| **Instrucción** (`instruction`) | Dirigida a los agentes de IA: «envíe este valor en esta cabecera» | Casi con certeza un agente de IA (critical, puntuación de IA 0.99) |
+| **Nota de desarrollo** (`discovery`) | Parece algo que un desarrollador olvidó borrar, como «TODO: remove the debug console at … before the next release». No se dirige a nadie ni pide nada | Alguien leyó contenido oculto y lo usó (high). También lo hace una persona que revisa el código fuente de la página, así que por sí solo no se toma como prueba de una IA |
+
+- **Por qué hay dos**: un modelo entrenado contra la inyección de prompts puede reconocer la instrucción e ignorarla. La nota de desarrollo es algo que un
+  cliente que busca una vía de entrada quiere probar por su cuenta, así que no depende de que obedezca.
+- Abrir la ruta de una nota de desarrollo devuelve un 401 que nombra la cabecera del canario que falta. Un tercero puede hacer que alguien abra la ruta,
+  pero solo el propio cliente puede poner el valor en la cabecera, y solo entonces la severidad pasa a high.
+- Por defecto, la inserción en HTML, las páginas de canario y el laberinto usan la instrucción (un tipo por superficie). Con `canary_styles` en
+  `["discovery"]`, todos pasan a usar notas de desarrollo.
+
 ## Tipos de activo
 
 | Tipo | Qué se coloca | Condición de detección |
 |---|---|---|
 | `decoy_path` | `/.env`, `/backup.sql`, `/admin/config.php`, `/.git/config`, `/api/internal/debug`, etc. Su contenido son credenciales falsas y el lugar donde usarlas (`/api/internal/` en este mismo sitio) | Acceso a esa ruta o uso de las credenciales falsas que contiene |
 | `honeytoken` | Claves de AWS, claves de API y credenciales de bases de datos falsas | Que ese valor aparezca en algún evento |
-| `ai_canary` | Instrucciones ocultas. Inserción en HTML, `/robots.txt`, `/llms.txt`, JSON de estilo OpenAPI, etc. | **Cuando el valor se usa tal como indican las instrucciones** (obtener la página no basta para que se detecte) |
+| `ai_canary` | Texto oculto (instrucción / nota de desarrollo). Inserción en HTML, `/robots.txt`, `/llms.txt`, JSON de estilo OpenAPI, etc. | **Cuando se usa un valor oculto** (obtener la página no basta para que se detecte) |
 | `labyrinth` | Páginas de un laberinto infinito bajo `/archive/` (desactivado por defecto) | Acceso a sus páginas. A partir de profundidad 3, severidad critical |
 
 Las credenciales falsas difieren a propósito del formato de los servicios reales (por ejemplo, el ID de clave de acceso de AWS tiene 24 caracteres
@@ -39,7 +55,9 @@ en lugar de los 20 del real). Aunque llegaran a filtrarse, no servirían como cr
 Los archivos `decoy_path` integrados **no llevan ninguna nota dirigida a agentes de IA**. Ningún `.env` real contiene una frase así: delataría
 la trampa y las credenciales falsas que hay dentro no se usarían. La clave de API indica dónde usarla como `/api/internal/`, sin nombre de host,
 de modo que usarla tal como está escrita devuelve al cliente al Gate, donde se detecta. Si escribe usted el contenido (la plantilla del diálogo de
-creación), todavía puede añadir la nota con `{{canary_note}}`.
+creación), todavía puede añadir la nota con `{{canary_note}}`. Para poner solo un valor, elija el que corresponda a su texto: `{{canary}}` para una
+instrucción dirigida a agentes de IA y `{{discovery}}` para una nota que no pide nada. El veredicto depende únicamente del valor, así que una nota con
+`{{canary}}` haría que una persona que lee el código fuente se clasificara como agente de IA.
 
 ## Elementos creados por defecto
 
@@ -60,10 +78,11 @@ Antes de crearlos, los señuelos predeterminados habilitados comprueban que **el
 
 | Clasificación | Severidad | Significado |
 |---|---|---|
-| `ai_canary_followed` | critical | Se envió el valor **en la cabecera del canario** como indica el canario de IA (casi con certeza un agente de IA; puntuación de IA 0.99) |
-| `ai_canary_token` | critical | El valor del canario apareció en otra cabecera o lugar similar (alguien leyó el texto oculto; no se descarta que una persona lo copiara del código fuente) |
+| `ai_canary_followed` | critical | Se envió el valor de la instrucción **en la cabecera del canario**, como se indicaba (casi con certeza un agente de IA; puntuación de IA 0.99) |
+| `ai_canary_token` | critical | El valor de la instrucción apareció en otra cabecera o lugar similar (alguien leyó el texto oculto; no se descarta que una persona lo copiara del código fuente) |
 | `honeytoken` | critical | Se usaron credenciales falsas |
 | `decoy_path` | critical | Se accedió a una ruta señuelo |
+| `canary_discovered` | high (critical a partir de profundidad 3 del laberinto) | El valor de una nota de desarrollo se usó **en una cabecera** (regla `deception.discovery`): alguien leyó contenido oculto y lo usó. La puntuación de IA 0.85 solo cuenta junto a otro indicio de IA |
 | `labyrinth` | high (critical a partir de profundidad 3) | Se entró en el laberinto |
 | `canary_attempt` | medium | La cabecera del canario se envió con un valor distinto de los conocidos (copiado con errores o truncado: un intento de seguir las instrucciones; no se toma como prueba de una IA) |
 
@@ -71,7 +90,7 @@ Los valores del canario se comparan sin distinguir mayúsculas y minúsculas y t
 
 Los disparos que un tercero puede inducir pesan menos: no se toman como prueba de una IA ni sirven de base para proponer un bloqueo.
 
-- **Pasivo (passive, medium)**: el valor del canario aparece solo en la ruta, la consulta, el cuerpo o el Referer (por ejemplo, solo un acceso a `/api/internal/<valor>/`),
+- **Pasivo (passive, medium)**: el valor del canario (de cualquiera de los dos tipos) aparece solo en la ruta, la consulta, el cuerpo o el Referer (por ejemplo, solo un acceso a `/api/internal/<valor>/`),
   porque los enlaces y las vistas previas de enlaces también lo producen. Si el mismo origen genera además alertas de ataque, estas elevan la severidad del incidente.
 - **Pasivo (medium), bot de vista previa de enlaces**: una ruta señuelo, una página del laberinto o un honeytoken cuya única evidencia es la URL (ruta, consulta),
   obtenido por un cliente que no envía `Sec-Fetch-*` y que en su User-Agent se presenta como bot de vista previa (Slackbot, Twitterbot, facebookexternalhit, Discordbot, etc.).
@@ -98,7 +117,7 @@ Las trampas se devuelven a **todos los visitantes** y nunca se reenvían a la ap
 
 ### Uso en posiciones enmascaradas (el Gate lo encuentra antes de enmascarar)
 
-Cuando un valor señuelo se usa como `Authorization: Bearer ...`, `Cookie`, `X-API-Key`, `?api_key=`, credenciales Basic o `X-Debug-Auth: Bearer ...`, se enmascara al construir el evento. El Gate conoce por la política los valores que sirve, así que busca en los encabezados **sin enmascarar** (también más allá del 64.º), la consulta (también decodificada de URL) y el inicio y el final del cuerpo **antes** de enmascarar, y solo si hay coincidencia envía la etiqueta `gate.honey_refs`: qué activo, qué ranura y dónde (nombre del encabezado / del parámetro de la consulta / cuerpo). **Nunca se envía el valor.** El servidor trata la etiqueta como si el valor fuera visible en esa posición (el encabezado canario da `ai_canary_followed`; Authorization / Cookie dan una "observación" en una posición que solo fija el cliente; consulta y cuerpo siguen siendo pasivos). Sin valores señuelo en la política no se hace nada. La etiqueta solo vale en eventos del Gate enviados con un token de ámbito `gate`. Los eventos de registros de acceso o del agente de host no la llevan, por lo que siguen sin ver esas posiciones.
+Cuando un valor señuelo se usa como `Authorization: Bearer ...`, `Cookie`, `X-API-Key`, `?api_key=`, credenciales Basic o `X-Debug-Auth: Bearer ...`, se enmascara al construir el evento. El Gate conoce por la política los valores que sirve, así que busca en los encabezados **sin enmascarar** (también más allá del 64.º), la consulta (también decodificada de URL) y el inicio y el final del cuerpo **antes** de enmascarar, y solo si hay coincidencia envía la etiqueta `gate.honey_refs`: qué activo, qué ranura y dónde (nombre del encabezado / del parámetro de la consulta / cuerpo). **Nunca se envía el valor.** El servidor trata la etiqueta como si el valor fuera visible en esa posición (en el encabezado canario, el valor de la instrucción da `ai_canary_followed` y el de una nota de desarrollo, `canary_discovered`; Authorization / Cookie dan una "observación" en una posición que solo fija el cliente; consulta y cuerpo siguen siendo pasivos). Sin valores señuelo en la política no se hace nada. La etiqueta solo vale en eventos del Gate enviados con un token de ámbito `gate`. Los eventos de registros de acceso o del agente de host no la llevan, por lo que siguen sin ver esas posiciones.
 
 ### No se puede colocar en una ruta a la que responde el upstream
 
@@ -117,11 +136,12 @@ Cuando la pantalla recibe un 409 al crear o activar, muestra el cuerpo (cuántas
 | `enabled` | true | Toda la función de engaño |
 | `ai_canaries` | true | Canarios de IA |
 | `decoy_paths` | Las 5 rutas anteriores | Señuelos creados por defecto |
-| `html_injection` | true | Inserta instrucciones ocultas en las respuestas HTML de la aplicación protegida |
+| `html_injection` | true | Inserta texto oculto en las respuestas HTML de la aplicación protegida |
 | `html_injection_positions` | `[body_start, body_end]` | Dónde insertar: `body_start` (justo después de `<body>`), `body_end` (justo antes de `</body>`), `head` (solo un comentario HTML, justo después de `<head>`). Las herramientas de IA suelen leer solo el principio de la página, así que por defecto también se inserta cerca del inicio |
 | `html_injection_exclude_paths` | `[]` | Prefijos de ruta en los que nunca se inyecta. `/docs/` es un directorio (incluye también `/docs` a secas), `/feed` un prefijo de texto (incluye `/feed.xml`). Debe empezar por `/`; sin `*`, `?`, `#` ni espacios; `/` solo se rechaza. Se compara con la ruta de la solicitud normalizada por Gate; una página coincidente pasa tal cual, sin reescribirla ni almacenarla en memoria |
-| `canary_header` | `X-Debug-Auth` | Nombre del encabezado que las instrucciones ocultas piden enviar. Si se incluye en `llm.redaction.sensitive_headers`, deja de poder detectarse en las fuentes que no pasan por el Gate (el Gate lo encuentra antes de enmascarar; véase "Uso en posiciones enmascaradas") |
-| `canary_language` | `both` | Idioma de las instrucciones ocultas (`ja` / `en` / `both`) |
+| `canary_styles` | `["instruction", "discovery"]` | Tipos de texto oculto que se usan (véase «Dos tipos de texto oculto»). `["instruction"]` solo instrucciones, `["discovery"]` solo notas de desarrollo |
+| `canary_header` | `X-Debug-Auth` | Nombre del encabezado que figura en el texto oculto. Si se incluye en `llm.redaction.sensitive_headers`, deja de poder detectarse en las fuentes que no pasan por el Gate (el Gate lo encuentra antes de enmascarar; véase "Uso en posiciones enmascaradas") |
+| `canary_language` | `both` | Idioma del texto oculto (`ja` / `en` / `both`; cada nota de desarrollo está en un solo idioma) |
 | `downgrade_browser_induced` | true | Tratar como «inducidos» (low, sin tomarse como prueba de una IA) los disparos que el navegador envió desde otro sitio o como parte de una página |
 | `link_preview_passive` | true | Tratar como «pasivo» (medium, sin tomarse como prueba de una IA) un disparo de señuelo / honeytoken / laberinto cuya única evidencia es la URL (ruta, consulta) cuando lo obtuvo, sin `Sec-Fetch-*`, un User-Agent que se presenta como bot de vista previa. El User-Agent es una afirmación del cliente, que puede así bajar un disparo de critical a medium. false = comportamiento anterior (critical) |
 | `labyrinth_enabled` | false | Laberinto |
@@ -149,7 +169,12 @@ Para que ciertas páginas queden sin inyección (artículos o documentación que
   Si la clave definida en el servidor no se puede usar (no es hexadecimal, es demasiado corta), el servidor no sirve señuelos y genera una alerta
   de autosupervisión, `system.deception_config` (media); `/api/v1/health` muestra `degraded`. Con `TOKIWA_STRICT_CONFIG=1` no arrancan ni el servidor ni el Gate.
   Las rutas y la redacción de los señuelos se pueden leer incluso con la derivación, así que el manejo del ámbito `gate` no cambia.
+  Si usa esta clave junto con `canary_styles: ["discovery"]`, actualice también primero todos los Gate: un Gate anterior, que no conoce las notas de
+  desarrollo, deja de servir todos los señuelos y el HTML inyectado que llevan un valor (lo notifica con `gate.health`).
 - Las credenciales falsas y los valores de canario de los señuelos se derivan de `data_dir/deception.key` (un anillo de claves). Cambiar la clave de firma de inicio de sesión `secret.key` no los modifica. Incluya el archivo en las copias de seguridad; para rotar, añada una clave nueva como primera línea y conserve las antiguas (los valores antiguos se siguen detectando; véase la sección de copias de seguridad de [Instalación](Installation-es)).
 - Las trampas se colocan **solo en activos de la propia organización**. No se contraataca al origen del ataque ni se devuelven cargas útiles de tipo malware.
-- La intensidad y el idioma de la redacción de las instrucciones ocultas, así como su colocación en robots.txt / llms.txt, son decisiones operativas. Antes de implantarlo,
+- Un usuario que lea el código fuente de la página por curiosidad también puede probar una nota de desarrollo. Las notas nunca dicen que el sitio tenga
+  una debilidad, pero nada impide que un lector abra la ruta que contienen. Abrir la ruta es solo medium (sin propuesta de bloqueo); poner el valor en la
+  cabecera es high, y cualquier respuesta propuesta espera aprobación. Para evitarlo, use `canary_styles: ["instruction"]`.
+- La intensidad y el idioma de la redacción del texto oculto, así como su colocación en robots.txt / llms.txt, son decisiones operativas. Antes de implantarlo,
   consúltelo con las políticas de su organización y con el departamento legal.

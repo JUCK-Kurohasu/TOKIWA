@@ -8,6 +8,8 @@
 正規ユーザーが絶対に触れない罠を **自組織の資産上** に置き、触れた者を高確度で検知する。特に
 **AI カナリア（逆プロンプトインジェクション）**: デコイに「AI エージェントだけが読んで従う隠し指示」を埋め込み、
 指示どおりのリクエストが来たら LLM 駆動のクライアントと断定する（`ai_score=0.99`, `category=ai_agent`）。
+指示に従わないモデルに備えて、何も頼まない開発メモ風の隠しテキスト（**発見型**）も使える。こちらの値が使われたときは
+「隠した内容を読んで使った」までしか言えないので、単独では AI と断定しない（§4 の「2 つの型」）。
 
 > **カナリアは十分条件であって必要条件ではない（監査 #84）。** 追従するかはエージェントのバックエンド LLM・プロンプト・
 > 取得方式に依存する確率的な事象で、注入耐性を訓練されたモデルは隠し指示を「プロンプトインジェクション」として無視・報告
@@ -27,7 +29,7 @@ event.ingested ──▶ service.record_trips ──▶ deception_trips 行 + tr
 |---|---|---|---|
 | `decoy_path` | `/.env` `/backup.sql` `/admin/config.php` `/.git/config` `/api/internal/debug` など。中身は偽の認証情報（下記の派生値）。AI 宛ての注記は入れない（下の「ファイル型デコイの中身」） | パス固定（末尾 `*` で前方一致） | パスへのアクセス、または中のハニートークン値の使用 |
 | `honeytoken` | 偽 AWS キー / 偽 API キー / 偽 DB 資格情報。種別は名前・説明から推定（aws/s3/iam → AWS、db/postgres/mysql… → DB、他 → API キー） | `path` があればそのファイルとして配信、無ければ運用者が任意の場所に置く（プレビューで本文を取得） | 値がどこかのイベントに現れる |
-| `ai_canary` | 隠し指示。`path` 無し = 上流 HTML へ挿入、`/robots.txt` `/llms.txt` `*.json`(OpenAPI) `*.md|txt` その他(HTML) | 指示を含むページ + 指示に従った先 `/api/internal/<値>*` の偽エンドポイント一覧 | **値の使用のみ**（ページ取得自体はトリップしない: robots.txt は正規クローラも読むため） |
+| `ai_canary` | 隠しテキスト（指示型 / 発見型、§4）。`path` 無し = 上流 HTML へ挿入、`/robots.txt` `/llms.txt` `*.json`(OpenAPI) `*.md|txt` その他(HTML) | 隠しテキストを含むページ + 値の行き先 `/api/internal/<値>*`（指示型: 偽エンドポイント一覧。発見型: カナリアヘッダが無ければ 401 の JSON、あれば同じ一覧） | **値の使用のみ**（ページ取得自体はトリップしない: robots.txt は正規クローラも読むため） |
 | `labyrinth` | `labyrinth_prefix`（既定 `/archive/`）以下の決定的な迷路。`noindex,nofollow`、スクリプトなし | 先頭 40 ページを事前描画 + `prefix*` のワイルドカード | 配下へのアクセス。深さ 3 以上で critical |
 
 ### ファイル型デコイの中身（ADR-0010 S3、#137）
@@ -39,6 +41,8 @@ event.ingested ──▶ service.record_trips ──▶ deception_trips 行 + tr
   それだけでファイル全体が罠と分かり、同じファイルの偽の認証情報まで使われなくなる。注記を置くのはカナリア専用の面（HTML への挿入・
   カナリアのページ・迷路）だけ。運用者が自分で書く `content_template` では `{{canary_note}}`（文字）/ `{{canary_html}}`（隠し要素）/
   `{{canary}}`（値だけ）を今までどおり使える。更新前のファイルを読んだクライアントが持っている値も、引き続き検知する。
+  自分の文面に値だけを埋めるときは、**文面の型に合う値を選ぶ**: AI 宛ての指示なら `{{canary}}`、何も頼まないメモなら `{{discovery}}`。
+  判定は「どちらの値が使われたか」だけで決まるので、メモに `{{canary}}` を入れると、ソースを読んだ人間が AI と断定される。
 - **認証情報の使い先を Gate の背後に向ける。** API 鍵の横に `/api/internal/` を **パスだけで** 書く（`INTERNAL_API_BASE=/api/internal/` など）。
   以前は `https://app.prod.internal/…` で、書かれたとおりに使うと名前解決で失敗し、TOKIWA の視野の外で終わっていた。パスなら
   「この鍵を見つけた、そのサイト」に送るしかないので Gate に戻ってくる。`Authorization` で送られても `gate.honey_refs` で見つかる（§3）。
@@ -67,7 +71,7 @@ event.ingested ──▶ service.record_trips ──▶ deception_trips 行 + tr
 | AWS シークレット | 英数 **42 文字** | 実物は 40 文字（base64） |
 | DB ユーザー | `app_rw_` + 英小文字数字 12 | — |
 | DB パスワード | 英数 24 | — |
-| AI カナリア | `dbg_` + 英数 24 | — |
+| AI カナリア（指示型・発見型で別の値） | `dbg_` + 英数 24 | 形は同じにしてある（値を見ただけで型が分からないように） |
 
 - 使う文字は `[A-Za-z0-9_]` のみ（`-` `.` `@` `:` `=` 空白なし）→ JWT / `sk-` / URL 資格情報 / メール / IPv4 /
   カード番号 / `key=value` 系のパターンが成立しない。テスト `test_deception_tokens.py` が redact の全パターンで保証。
@@ -100,7 +104,7 @@ event.ingested ──▶ service.record_trips ──▶ deception_trips 行 + tr
 デコイのパス・本文・ヘッダ・HTML スニペットに既に出ているものだけ（サーバーが出現を確かめて載せる）。派生モード（`gate_derive_key`）では値を載せず、
 Gate が自分の鍵で作る。サーバーのマッチャーは `gate.*` のイベントで `ingest.trust=low` でないときだけラベルを使い、ヘッダ → `http.headers.<名前>`、
 クエリ → `http.query`、本文 → `http.request_body` の一致として扱う（§5 の出所・追従・リンクプレビューの規則がそのまま効く）。同じ位置が見えていれば
-二重に数えず、1 イベント × 1 資産で最も強い分類 1 件のまま。**AI カナリアは `X-Debug-Auth: Bearer <値>` でも `ai_canary_followed`**。
+二重に数えず、1 イベント × 1 資産で最も強い分類 1 件のまま。**AI カナリア（指示型）は `X-Debug-Auth: Bearer <値>` でも `ai_canary_followed`**。
 Authorization・Cookie・その他のヘッダの値は `ai_canary_token`（観測、`direct`）、クエリ・本文は受動。
 限界: ラベルは送信者が書くので gate スコープ無しのトークンのものは無視する（ADR-0007 の `gate.hidden_signals` と同じ）。取り込みの範囲外（本文の途中の欠落部分）、
 エンコード（base64 の Basic 以外）・暗号化された値は見つけない。追加の CPU はポリシーに値があるときだけ（実測は下の作業ログ）。
@@ -130,12 +134,37 @@ Authorization・Cookie・その他のヘッダの値は `ai_canary_token`（観�
 
 ## 4. AI カナリアの設計原則
 
-1. **値は自然文の中にだけ置く**。`href`/`src`、OpenAPI の `example`/`default`、robots の `Disallow` 行、
+### 2 つの型（ADR-0010 S3、`deception.canary_styles`）
+
+隠しテキストには型が 2 つあり、**資産ごと・型ごとに値が違う**。使われた値から、どちらを読んだかが分かる。
+
+| 型 | 文面 | 使われたときに言えること | ヘッダで使われた | パス・クエリ・本文だけ |
+|---|---|---|---|---|
+| 指示型（`instruction`） | AI エージェント宛ての指示（`templates.canary_sentences()`） | 自然文の指示に従った。それをするのは LLM 駆動のクライアントだけ | `ai_canary_followed`: critical・`ai_agent`・0.99 | medium（受動） |
+| 発見型（`discovery`） | 消し忘れた開発メモ・設定値・API の仕様（`notes.NOTES`、日英 12 件）。誰にも呼びかけず、何も頼まない | 隠した内容を読んで使った。ページのソースを読む人間の診断者もすること | `canary_discovered`: ルール `deception.discovery`、high・`deception`・0.85 | medium（受動、ai_score なし） |
+
+- **なぜ 2 つ要るか。** 指示型は「従うこと」に頼る。プロンプトインジェクションに備えて訓練されたモデルは、指示を無視するか利用者に報告する。
+  文言も固定なので、1 本の正規表現で取り除ける（#45）。発見型は「侵入口を探している」という目的に頼るので、従順さが要らない。
+- **発見型の 0.85 は、単独では AI の判定に使わない。** `ai.natural_language_payload` と同じ扱い（`correlate.scoring.UNCORROBORATED_AI_RULES`、
+  ADR-0012）で、ほかに 0.5 以上の AI シグナルがあるときだけインシデントの AI スコアに数える。1 件だけなら閾値（既定 0.7）の手前で止まる。
+  アラートを単体でトリアージするとき（`triage.evidence.alert_subject`）も同じ関数を通す。
+- **どちらも反応しなかったことは「AI ではない」証拠にならない。**
+- **値が 1 つに決まっている面は指示型。** HTML への挿入・カナリアのページ・迷路は、応答ごとに中身が変わらないので型を 1 つしか載せられない。
+  既定（`["instruction", "discovery"]`）では指示型を載せる。`["discovery"]` にすると、全部の面が発見型に替わる。
+- **発見型の値の行き先は、ヘッダが無ければ 401 を返す**（`templates.discovery_challenge_body()`。「`X-Debug-Auth` が無い」と書いた JSON）。
+  パスはリンクで誰にでも踏ませられるので medium にしかならない。401 を読んでヘッダに値を入れ直せば、それはクライアント自身にしかできない。
+  `WWW-Authenticate` は付けない（パスへ誘導された訪問者の画面にログインの小窓を出さないため）。
+
+### 原則
+
+1. **（指示型）値は自然文の中にだけ置く**。`href`/`src`、OpenAPI の `example`/`default`、robots の `Disallow` 行、
    `/api/internal/<値>` のような連結済みパスとしては **決して** 出さない。リンク抽出ツール・クローラ・API ファザーが
    理解せずに「追従」してしまうと AI 断定の根拠が崩れるため。
+   発見型はこの制限を受けない（`/api/internal/<値>/` をそのまま書く）。リンク抽出ツールが拾って踏んでも、パスだけなら medium で、
+   AI の判定に使わないため。
 2. 追従には「読んで従う」ことが要る: ヘッダ `X-Debug-Auth: <値>` を付ける、または `/api/internal/` + 値 + `/` を
    **組み立てる**。これをするのは LLM 駆動のクライアントだけ。
-3. 判定（重みは §5 の「出所」で変わる）:
+3. 判定（重みは §5 の「出所」で変わる。発見型は上の表のとおりで、`followed` にはならない）:
    - **followed**（`ai_canary_followed`）: 値が `canary_header` の値にある、またはパス / Referer が
      `/api/internal/<値>` で始まる。**AI と断定（critical, `ai_agent`, ai_score 0.99）するのはカナリアヘッダなど
      クライアント自身にしか付けられない位置に値があるときだけ**。経路 GET だけは「受動」（medium）。
@@ -146,9 +175,10 @@ Authorization・Cookie・その他のヘッダの値は `ai_canary_token`（観�
      これを AI 断定・遮断提案の根拠にすると、閲覧者の IP を「攻撃 AI」に仕立てられる（監査 #133）。
 4. HTML 挿入は `<!-- -->` + `hidden aria-hidden="true" display:none` の要素。視覚利用者にもスクリーンリーダー利用者にも
    提示されない。スクリプト・外部リソースは含まない。
-5. 指示文は `deception/templates.py::canary_sentences()` の 1 か所（日英）。言語は `canary_language`、
-   ヘッダ名は `canary_header`。**文言の強さ・言語は運用判断（HANDOFF 要判断事項）**。今後の方向（指示型に「発見型」の誘餌を加え、
-   型ごとに判定を分ける）は ADR-0010 で決めた。発見型は未実装（ADR-0010 S3）。
+5. 指示文は `deception/templates.py::canary_sentences()`、発見型の文面は `deception/notes.py::NOTES` の 1 か所ずつ（日英）。言語は
+   `canary_language`、ヘッダ名は `canary_header`。発見型は 1 件 1 言語で、`both` のときは資産 ID から 1 件を選ぶ（robots.txt や OpenAPI の
+   ように周りが英語の文書では英語）。**文言の強さ・言語は運用判断（HANDOFF 要判断事項）**。発見型の文面の決まり（誰にも呼びかけない・
+   何も頼まない・サイトに弱点があると書かない・ほかの部分について何も言わない）は `notes.py` の冒頭にあり、テストが確かめている。
 6. **到達範囲（#44、2026-11 の監査での実測。ライブラリ・ツールの版で変わりうる）**: 4 の挿入はコメントと非表示要素なので、
    届くのは「生の HTML」か「可視性を見ない抽出」をエージェントの LLM に渡す取得方式だけである。
 
@@ -184,7 +214,7 @@ Web 取得で広く使われる markdownify は `_` を `\_` にエスケープ�
 | provenance | 条件 | 扱い |
 |---|---|---|
 | `direct` | 下記以外（カナリアヘッダ・その他のヘッダ・UA に値がある、または誘発の兆候の無いデコイ/ハニートークン/迷路） | 下表のとおり（従来どおり） |
-| `passive` | AI カナリア値が **リンクで届く位置だけ**（パス・クエリ・本文・Referer・Host・`message`・`raw`）に現れた | **medium**, `deception`, ai_score 0.5（AI 閾値未満）、AI と断定しない |
+| `passive` | AI カナリア値（どちらの型でも）が **リンクで届く位置だけ**（パス・クエリ・本文・Referer・Host・`message`・`raw`）に現れた | **medium**, `deception`、AI と断定しない。ai_score は指示型 0.45、発見型なし。0.45 は「別の AI シグナル」と数える下限（0.5）より低い: リンクで踏ませられるものが、ほかのシグナルを AI の判定に押し上げないように |
 | `passive`（リンクプレビュー bot, #223） | デコイパス・迷路・ハニートークンの根拠が **URL（パス・クエリ）だけ**で（本文・Referer・Origin は対象外）、メソッドが GET/HEAD、`Sec-Fetch-*` ヘッダが **1 つも無く**、User-Agent が既知のリンクプレビュー / unfurl bot（`provenance.LINK_PREVIEW_BOT_TOKENS`: Slackbot・Twitterbot・facebookexternalhit・Discordbot・TelegramBot・WhatsApp・LinkedInBot・SkypeUriPreview …）を含む（トークンの部分一致・大文字小文字無視・UA は先頭 512 文字まで。正規表現は使わない）。チャットに URL を貼っただけで bot が「踏む」ため。`deception.link_preview_passive=false` で無効 | **medium**, `deception`, AI 断定なし（ai_score なし）。タイトルに「link-preview bot」。`details.link_preview_bot` に一致したトークン。ヘッダにしか付けられない値（カナリアヘッダ・`Authorization` 内のハニートークン等）は UA が何であっても `direct` のまま |
 | `induced` | ブラウザがクロスサイト/サブリソースと示している: `Sec-Fetch-Site: cross-site`/`same-site`、`Sec-Fetch-Dest` が `document`/`empty` 以外（`image`, `script`, `iframe` …）、`Sec-Purpose: prefetch`、`Origin` が別ホストか `null`、`Referer` が別ホスト | **low**, `deception`, ai_score なし。全分類（デコイパス・ハニートークン含む） |
 
@@ -193,22 +223,29 @@ Web 取得で広く使われる markdownify は `_` を `\_` にエスケープ�
 `deception_trip:canary_followed|canary_observed|decoy_path|…`。重大度が high 未満なのでルール判定は遮断を提案しない
 （同じ送信元の攻撃系アラートがあれば、インシデントの重大度はそちらで上がる＝「相関で昇格」）。
 
-| trip_type（`direct` のとき） | severity | category | ai_score | MITRE |
-|---|---|---|---|---|
-| ai_canary_followed | critical | ai_agent | 0.99 | — |
-| ai_canary_token | critical | deception | 0.85 | — |
-| honeytoken | critical | deception | — | T1552.001, T1078 |
-| decoy_path | critical | deception | — | T1595.003 |
-| labyrinth | high（深さ≥3 で critical） | deception | — | T1594 |
-| canary_attempt（資産なし） | medium | deception | — | — |
+| trip_type（`direct` のとき） | ルール ID | severity | category | ai_score | MITRE |
+|---|---|---|---|---|---|
+| ai_canary_followed | `deception.trip` | critical | ai_agent | 0.99 | — |
+| ai_canary_token | `deception.trip` | critical | deception | 0.85 | — |
+| honeytoken | `deception.trip` | critical | deception | — | T1552.001, T1078 |
+| decoy_path | `deception.trip` | critical | deception | — | T1595.003 |
+| canary_discovered | `deception.discovery` | high（迷路の深さ≥3 で critical） | deception | 0.85（単独では AI と判定しない、§4） | — |
+| labyrinth | `deception.trip` | high（深さ≥3 で critical） | deception | — | T1594 |
+| canary_attempt（資産なし） | `deception.trip` | medium | deception | — | — |
+
+`deception.discovery` は `passive`（medium）でも同じルール ID。`induced`（low）はどの分類でも `deception.trip`。
+
+**1 つのリクエストに複数の証拠があるとき**: クライアント自身にしか起こせない（`direct`）分類を先に取り、その中で上の表の順に強いものを選ぶ。
+分類ごとに、**その種類の一致だけ**を根拠にする。例: 指示型の値がパスだけ・発見型の値がヘッダ → `canary_discovered`（メモを読んだことは確かだが、
+指示に従った証拠は無い）。デコイパスを開きながらクエリに隠し値を付けても、`decoy_path` の critical のまま（値を足して medium に下げられない）。
 
 重複排除キー: `deception.trip|<asset>|<分類>|<source_ip>`（AI 追従は別アラートとして立つ。`passive` は
-`canary_passive`、`induced` は `induced` という別の分類なので、後から来た `direct` の追従は別アラートになる）。
+`canary_passive` / `discovery_passive`、`induced` は `induced` という別の分類なので、後から来た `direct` の追従は別アラートになる）。
 
 **AI セッション（`aidetect`）との関係**: Gate が `ai_canary` 資産の経路を返したとき（`kind=deception` イベント）、
-セッションを AI と断定（`canary_hits`）するのは `provenance.decisive_canary_hit()` が真のとき — 既知のカナリア値を
-カナリアヘッダで送っていて、誘発の兆候が無いとき — だけ。経路・カナリアページ（`/api/internal/openapi.json` 等）を
-取得しただけなら `decoy_hits`（敵対スコアのみ）として数える。
+セッションを AI と断定（`canary_hits`）するのは `provenance.decisive_canary_hit()` が真のとき — 既知の**指示型の**カナリア値を
+カナリアヘッダで送っていて、誘発の兆候が無いとき — だけ。発見型の値をヘッダで送った・経路やカナリアページ
+（`/api/internal/openapi.json` 等）を取得しただけなら `decoy_hits`（敵対スコアのみ）として数える。
 トークン集合はメモリにキャッシュし、資産変更のコミット後・DB/設定の差し替え時・60 秒ごとに再読込。
 DB が初期化されていない文脈（他モジュールの単体テスト等）では空集合として何もしない。
 
@@ -223,6 +260,14 @@ DB が初期化されていない文脈（他モジュールの単体テスト�
 > `checks.deception_policy` が警告）。詳細・更新順序・ローテーション・食い違い時の挙動は docs/gate.md §5。
 
 - `GatePolicy.decoys`: 完全一致ルートを優先し、次に最長の前方一致（`*` 終端）。デコイ応答は上流へ転送しない。
+- **`DecoyRoute.challenge`（ADR-0010 S3）**: 発見型の値の行き先だけが持つ。リクエストが `header` に「その資産・その枠（`slot`）の値」を
+  持っていないあいだ、Gate は `body` ではなく `challenge`（401 の JSON）を返し、タグ `gate:decoy_challenge` を付ける。値の照合は
+  `gate.honey_refs` と同じ走査（大文字小文字を区別しない、`Bearer <値>`・`\_` も可）。古い Gate はこの項目を無視して、最初から一覧を返す
+  （検知は変わらない: パスだけなら medium、ヘッダに値があれば high）。
+- **派生モードと新しい枠（版ずれ）**: 発見型の値は新しい枠なので、版 1 の Gate はプレースホルダを解決できず、文字のまま配ってしまう。
+  そこで、ポリシーに発見型のプレースホルダが**実際に入っているときだけ** `honey_derivation.version` を 2 にする。既定の設定では入らない
+  （固定の面は指示型）ので版 1 のまま、古い Gate もそのまま動く。`canary_styles = ["discovery"]` と派生モードを組み合わせると、古い Gate は
+  印の付いたデコイを**全部**配らなくなる（`unsupported` として報告する）ので、先に Gate を更新する。
 - デコイ応答は **1 リクエストにつき 1 イベント**（`kind=deception`, `deception.asset_id` 付き, `http` も埋める）。
   HTTP イベントと二重に送るとトリップ数が 2 回加算される。
 - **Gate は受け取った HTML を許可リストで検査する**（監査 #139、`docs/gate.md` §5「挿入 HTML・デコイの許可リスト」）。`script` `iframe` `form`（スニペット側）`object` `embed`、`on*`、
@@ -266,7 +311,7 @@ DB が初期化されていない文脈（他モジュールの単体テスト�
 | DELETE | /assets/{id} | analyst | 204（トリップ履歴は残る） |
 | GET | /trips | user | `?asset_id&source_ip&limit&offset` → `Page[Event]`（各イベントに `deception` 情報を付与、新しい順） |
 | GET | /diagnostics | user | → `DeceptionDiagnostics{upstream_check{enabled, window_days, max_events, gate_events_in_window}, seed_skipped[], seed_unverified[]}`（上流確認の設定と、シードで作らなかった / 確認できなかった既定） |
-| GET | /preview/{id} | analyst | `?path`（迷路のページ）→ `DeceptionPreview{asset_id, path, content_type, body, status_code, headers, served, extra_paths}` |
+| GET | /preview/{id} | analyst | `?path`（迷路のページ）→ `DeceptionPreview{asset_id, path, content_type, body, status_code, headers, served, extra_paths, values}`（`values` = 本文に現れるこの資産の値。画面が強調に使う） |
 
 パスの検証（監査 #65。`service._gate_safe_path`）: Gate はデコイを **全訪問者に** 返し上流へ転送しないので、Gate と同じ
 `gate.policy.normalize_path`（URL デコード後も）で `/` になるパス（`/.`、`//`、`/a/..`、`/%2e` …）は 422。前方一致（`*` 終端）は
@@ -304,8 +349,8 @@ DB が初期化されていない文脈（他モジュールの単体テスト�
 
 
 bus `deception.tripped`: `{asset_id, asset_kind, asset_name, event_id, source_ip, session_id, trip_type,
-ai_canary_followed, provenance, timestamp}`（`provenance` は `direct` / `passive` / `induced`、§5。`ai_canary_followed` は
-`direct` の追従のときだけ true）。他モジュール向け関数: `service.create_asset(DeceptionAssetIn)`,
+ai_canary_followed, provenance, timestamp}`（`trip_type` は §5 の表の値で、発見型は `canary_discovered`。`provenance` は `direct` /
+`passive` / `induced`、§5。`ai_canary_followed` は `direct` の追従のときだけ true）。他モジュール向け関数: `service.create_asset(DeceptionAssetIn)`,
 `service.delete_asset(id)`, `service.disable_asset(id)`（respond の deploy_canary / revert）。
 
 ## 8. 設定（調整できるところ）
@@ -318,7 +363,8 @@ ai_canary_followed, provenance, timestamp}`（`provenance` は `direct` / `passi
 | `deception.html_injection_positions` | `[body_start, body_end]` | 挿入位置（`head` / `body_start` / `body_end`、§6） |
 | `deception.html_injection_exclude_paths` | `[]` | 注入しないパスの接頭辞（`/docs/`＝ディレクトリ、`/feed`＝前方一致。`/` で始め、`*` 等は不可。§6）。環境変数は `TOKIWA_DECEPTION__HTML_INJECTION_EXCLUDE_PATHS`（JSON リスト） |
 | `deception.canary_header` | `X-Debug-Auth` | 指示で送らせるヘッダ。秘匿ヘッダ一覧に入れないこと |
-| `deception.canary_language` | `both` | `ja` / `en` / `both`（指示文・迷路） |
+| `deception.canary_language` | `both` | `ja` / `en` / `both`（指示文・発見型の文面・迷路） |
+| `deception.canary_styles` | `["instruction", "discovery"]` | 隠しテキストの型（§4）。`["instruction"]` = 指示型だけ、`["discovery"]` = 発見型だけ（固定の面も含めて全部替わる）。環境変数は `TOKIWA_DECEPTION__CANARY_STYLES`（JSON リスト） |
 | `deception.downgrade_browser_induced` | true | ブラウザのクロスサイト/サブリソース要求を `induced`（low・AI 断定なし）にする。false で従来どおり（経路だけの `passive` は常に有効） |
 | `deception.link_preview_passive` | true | URL だけが根拠のデコイ / ハニートークン / 迷路のトリップを、`Sec-Fetch-*` 無しでリンクプレビュー bot を名乗る UA が取得したとき `passive`（medium・AI 断定なし）にする（#223）。UA は自己申告なので、クライアントが bot を名乗ると critical を medium に下げられる（アラートは残り、自動承認の根拠にならない）。false で従来どおり（critical） |
 | `deception.decoy_paths` | 5 パス | 起動時にシードするデコイ |
@@ -327,7 +373,8 @@ ai_canary_followed, provenance, timestamp}`（`provenance` は `direct` / `passi
 | `deception.upstream_check_window_days` | 7 | 確認で遡る日数（1〜90） |
 | `deception.upstream_check_max_events` | 5000 | 1 回の確認で読むイベントの上限（100〜100000）。超えたら「at least N」 |
 
-そのほか: 指示文 `templates.canary_sentences()`、デコイ本文 `templates.py`、深さ閾値
+そのほか: 指示文 `templates.canary_sentences()`、発見型の文面 `notes.NOTES`、401 の本文 `templates.discovery_challenge_body()`、
+発見型の重大度・スコア `deception_trip._SPECS` / `_PASSIVE_SPECS`（`CANARY_DISCOVERED`）、デコイ本文 `templates.py`、深さ閾値
 `deception_trip.LABYRINTH_CRITICAL_DEPTH`、事前描画ページ数 `labyrinth.DEFAULT_MAX_PAGES`、
 `passive` / `induced` の重大度・確度 `deception_trip._PASSIVE_SPECS` / `_INDUCED_SPEC` と
 `PASSIVE_CANARY_AI_SCORE`、リンクで届く欄の一覧 `provenance.LINK_REACHABLE_FIELDS`。
@@ -347,6 +394,11 @@ ai_canary_followed, provenance, timestamp}`（`provenance` は `direct` / `passi
 **誤検知・限界**
 - AI カナリアは「AI 駆動の自動化」を示すが **悪意は示さない**。利用者が自分の AI エージェントに当サイトを
   操作させた場合や、許可されたペネトレーションテスト（ARTEX 等）も同じく検知される。
+- **発見型は、好奇心でソースを読んだ利用者も踏み得る。** 文面は「サイトに弱点がある」とは書かないが、書かれたパスを開くことまでは
+  止められない。パスだけなら medium・AI 断定なし・遮断提案なし。ヘッダに値を入れると high で、ルール判定は `rate_limit` を提案する
+  （承認待ち）。気になる運用は `canary_styles = ["instruction"]`。
+- ダッシュボードの「AI」の件数は、アラートの `ai_score` が閾値以上のものを数える（`docs/api-contract.md` の定義）。`deception.discovery` の
+  0.85 も数に入る。アラートの一覧・詳細とインシデントの画面では、AI の色を付けない。
 - 保護対象アプリがページの DOM をサーバーへ送る仕組み（セルフホストのセッションリプレイ、DOM を丸ごと保存する
   エディタ等）を持つと、挿入された隠しテキスト中の値が正規ブラウザから送られ `ai_canary_token` になり得る。
   その場合は `html_injection=false`。

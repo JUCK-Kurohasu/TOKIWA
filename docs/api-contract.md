@@ -146,7 +146,7 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
 | GET | /deception/diagnostics | user | → `DeceptionDiagnostics`（`{upstream_check{enabled, window_days, max_events, gate_events_in_window}, seed_skipped[], seed_unverified[]}`） |
 | DELETE | /deception/assets/{id} | analyst | 204 |
 | GET | /deception/trips | user | `?asset_id&source_ip&limit&offset` → `Page[Event]`（トリップしたイベント。`deception` 情報付き） |
-| GET | /deception/preview/{id} | analyst | `?path` → `DeceptionPreview`（`{asset_id, path, content_type, body, status_code, headers, served, extra_paths}`） |
+| GET | /deception/preview/{id} | analyst | `?path` → `DeceptionPreview`（`{asset_id, path, content_type, body, status_code, headers, served, extra_paths, values}`。`values` = `body` に現れるこの資産の値〔カナリア値・ハニートークン〕。画面が強調に使う。ADR-0010 S3 より前のサーバーには無い） |
 
 ## 通知（`routes/notify.py`）
 | GET | /notify/channels | admin | → `NotificationChannel[]`（秘密はマスク） |

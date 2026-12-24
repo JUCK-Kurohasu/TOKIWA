@@ -99,7 +99,8 @@ Gate を再起動させると悪化するため）。インターネットから
 7. パスが `DecoyRoute` に一致 → デコイを返す（**アップストリームへは一切転送しない**）。HTTP イベント（`gate:decoy`）+
    `kind=deception` イベント（`dataset=gate.deception`, `deception.asset_id/asset_kind`）を送る。`X-Original-URL` / `X-Rewrite-URL` /
    `X-Override-URL` の値がデコイに一致する場合も同じ（`gate:route_override`。監査 #147: 上流がこのヘッダでルーティングする構成では
-   要求行を `/static/app.js` にしたままデコイの実体に届いていた）
+   要求行を `/static/app.js` にしたままデコイの実体に届いていた）。`challenge` を持つルート（発見型カナリアの値の行き先、ADR-0010 S3）は、
+   指定のヘッダにその資産の値が入っているときだけ本文を返し、無ければ 401 の JSON を返す（`gate:decoy_challenge`。`WWW-Authenticate` は付けない）
 8. `deceive` に一致する IP → 全リクエストをデコイで応答。ルール不一致なら汎用 404 デコイ（`gate:decoy_generic`。
    DECEPTION イベントは出さない＝ノイズ回避）
 9. ヘッダ行が `max_request_headers` を超える → **431**（イベントに残せるのは 64 名までなので、見えない分を上流へ渡さない）
@@ -170,7 +171,7 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   `gate:req_encoded`（要求ボディを展開した。label `gate.request_encoding`, `gate.request_body_decoded_bytes`）、
   `gate:req_encoding_unknown`（br・zstd・3 段以上など展開できない符号化。本文は記録しない）、`gate:req_decode_failed`（gzip/deflate と
   宣言したが壊れている）、`gate:client_ip_header`（§6 で除去したヘッダがあった。label `gate.stripped_headers`）、
-  `gate:inject_excluded`（`html_injection_exclude_paths` に当たり、注入しなかった）、`gate:route_override`（`X-Original-URL` 等があった）、`gate:path_anomaly`（§5。label `gate.path_anomaly`）、
+  `gate:decoy_challenge`（デコイがヘッダの値を求めて 401 を返した）、`gate:inject_excluded`（`html_injection_exclude_paths` に当たり、注入しなかった）、`gate:route_override`（`X-Original-URL` 等があった）、`gate:path_anomaly`（§5。label `gate.path_anomaly`）、
   `gate:tarpit_overflow`（tarpit の枠が埋まっていて 429）、
   `gate:protected_path`（`gate.protected_paths` に一致して Gate が 404 を返した。ラベルは下）
 - labels: `gate.action`（proxy/blocked/rate_limited/decoy/deceive/protected_path/upstream_error/websocket/too_many_headers/tarpit_overflow/client_disconnect）, `gate.rule`, `gate.protected_path`（一致した `gate.protected_paths` の項目）, `gate.policy`,
@@ -495,6 +496,7 @@ tokiwa gate spool purge --scope own --yes   # この Gate 自身の退避を消�
   と、検査を通る `text/html`（`page`: 上のタグに `html head body title meta form label input button` と `class`、`meta` は `charset` か `name`+`content`
   で `http-equiv` は不可、`form action` は同一サイトのパス）。`svg` `xml` `xhtml` `javascript` `css` `wasm` などは出さない。ステータスは 200–599（3xx は同一サイトの
   `Location` つきのみ）。ヘッダは `Set-Cookie` `Refresh` `Link` `Content-Location` `Access-Control-*` `Clear-Site-Data` と外部向けの `Location` を除く（デコイ自体は返す）。
+  `challenge`（401 の本文）も同じ検査を通し、通らなければ `challenge` だけを外す（デコイは本文を返す）。
 - **見え方**: ログ ERROR（「デコイとカナリアが黙って欠ける」旨）、`/__tokiwa/health` の `policy.content_rejected` / `content_rejections`（先頭 10 件の理由。例
   `html_injection:tag:script`、`decoy:/x.svg:content_type:image/svg+xml`）。拒否した `html_injection` は注入されず、拒否したデコイのパスは上流（本物のアプリ）が応答する。
 - **サーバーの既定の出力は全部通る**ことをテストで保証している（既定のカナリア・全言語・全テンプレート・迷路・各種デコイ。`tests/gate/test_gate_htmlcheck_server_content.py`）。
@@ -519,7 +521,7 @@ tokiwa gate spool purge --scope own --yes   # この Gate 自身の退避を消�
   `deception.trip` は従来どおり。`/deception` のプレビューは Gate が配信する値そのものを表示する。
 - **鍵の食い違い・欠落は検知を静かに失う**ので、ポリシーが鍵の指紋（鍵の HMAC の先頭 8 桁。鍵ではない）を運び、Gate は
   自分の指紋と比べる。鍵が無い・使えない・指紋が違う・プレースホルダなのに宣言が無い（旧 Gate）ときは、**プレースホルダを
-  含むデコイと注入 HTML を配らず**（文字列のまま出すことは決してない）、ログ・`/__tokiwa/health`（`degraded` の
+  含むデコイと注入 HTML を配らず**（文字列のまま出すことは決してない。この Gate が知らない種類のプレースホルダが 1 つでもあるときも同じ）、ログ・`/__tokiwa/health`（`degraded` の
   `deception_derive_key`、`policy.honey_derivation`）・`gate.health` イベント（`health.policy_event` =
   `derive_key_missing` / `derive_key_mismatch` / `derive_unsupported`、検知器 `sensor.gate_policy_health` が medium で起票）で知らせる。
   遮断など他のポリシーは通常どおり強制する。`tokiwa gate derive-key --fingerprint` で各プロセスの指紋を確かめられる。
@@ -529,6 +531,9 @@ tokiwa gate spool purge --scope own --yes   # この Gate 自身の退避を消�
   **サーバーも Gate も起動を拒否**する（2026-12-09 の決定。既定の `env=prod` では拒否しない: 鍵は環境変数・シークレットファイルで
   入り、環境変数の問題は警告に留める方針（#206）で、デセプションの設定ミスで検知全体を止めないため）。
 - **更新順序**: 先に全 Gate を更新してからサーバーに鍵を入れる。#233 より前の Gate は placeholder を理解せず、文字列のまま配る。
+  発見型カナリアだけにする設定（`deception.canary_styles = ["discovery"]`、ADR-0010 S3）を鍵と一緒に使うときも同じ順序にする。発見型の値の
+  プレースホルダが入ったポリシーは `honey_derivation.version` が 2 になり、版 1 しか知らない Gate は印の付いたデコイを全部配らなくなる
+  （`derive_unsupported` で報告する）。既定の設定では発見型のプレースホルダが入らないので、版は 1 のまま。
 - 鍵のローテーション: 新しい鍵をサーバーと全 Gate に入れ、旧鍵をサーバーの `gate_derive_old_keys` に残す（配布済みの値が照合され続ける。
   配った値は鍵ごとに別物になるので、旧鍵を外すと古い値の使用は検知されなくなる）。
 - 調整点: 有効化するか、旧鍵の保持期間。限界: 派生はデコイの**値**だけを隠す。経路・文面・カナリアヘッダ名は読めるので、

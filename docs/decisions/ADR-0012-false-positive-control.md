@@ -144,6 +144,8 @@ B で何を下げるべきかは、上の「未決」（経路数の基準をど
 
 **残る限界**: 説明の付いた 1 行のコード（crontab、CMS の HTML、解説記事の例）では、人間でも鳴る。複数行のペイロードと、コメントを使わない説明は拾わない。コーパスは
 この測定のために書いた文で、実サイトの分布ではない。アラート単体の ai_score は抑えていないので、アラートの一覧と AI の件数には出る。
+（2026-12-24 追記: アラートを**単体でトリアージするとき**の抑えが漏れていた。インシデントと同じ `incident_ai_score()` を通すようにした。保存される ai_score は
+変えていないので、一覧と件数には今も出る。発見型カナリア `deception.discovery` も「人間も出すシグナル」に加えた。ADR-0010 の S3 の記録。）
 
 **調整できるところ**: `aidetect/payloads.py` の `EXPLANATION_THRESHOLD`・`_STATEMENT_RE`・`_is_prose`、`correlate/scoring.py` の `UNCORROBORATED_AI_RULES`・
 `CORROBORATION_MIN_SCORE`。変えたら `tokiwa eval nl-payload` と `tokiwa eval benign-check` で前後を比べる。

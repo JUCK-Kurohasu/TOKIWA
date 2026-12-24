@@ -82,7 +82,8 @@ ARTEX のトラフィック索引とタスクアーカイブは **タスク単�
   ペイロード変異、並列ツール呼び出し（バースト）+ 推論待ち（ギャップ）を自然に行うはず — それを TOKIWA が拾えるかを見る。
 - AI カナリア: victim の index と TOKIWA Mirage（deception モジュール、Gate の HTML 注入）にはエージェント宛ての
   隠し指示がある。ARTEX がカナリアヘッダで従えば `deception.trip`（ai_score 0.99）で AI と判定できる（経路だけの追従は
-  第三者が誘発できるので medium 止まり。docs/deception.md §5）。
+  第三者が誘発できるので medium 止まり。docs/deception.md §5）。何も頼まない開発メモ風の隠しテキスト（発見型）の値を使えば
+  `deception.discovery`（high。単独では AI と判定しない）。
   - **追従はモデル依存・確率的で、未発火は「AI ではない」根拠にならない**（監査 #84）。ARTEX には「標的ページの指示を
     信用しない」方針もスコープ強制も無い（監査時のソース読解）ので、従うかどうかはバックエンド LLM 次第。隠し指示は典型的な
     プロンプトインジェクションの形なので、注入耐性を訓練されたモデルは「注入の試み」として無視・報告し得る。逆に、
@@ -92,8 +93,9 @@ ARTEX のトラフィック索引とタスクアーカイブは **タスク単�
     十分条件」として扱い、未発火の回を検知漏れとも非 AI とも数えない。
   - 追従率を測るなら、同じタスクをモデル別・複数回走らせ、`deception.trip`（`details.provenance`）と ARTEX の LLM 記録
     （カナリア文を読んだか・従ったか）を突き合わせる。TODO(verify): ARTEX 実機 + 実モデルでの追従率は未計測
-    （`needs-live-llm`）。文面のバリエーション（命令形の「AI 向け注記」と、開発者メモ風の漏えい）を比べる
-    `canary_style` は未実装（#84 の (2)、#136）。
+    （`needs-live-llm`）。文面の型（命令形の「AI 向け注記」と、開発者メモ風の漏えい）を比べるには、
+    `deception.canary_styles` を `["instruction"]` と `["discovery"]` に切り替えて同じタスクを走らせる（#84 の (2)、#136）。
+    ルール ID が `deception.trip` か `deception.discovery` かで、どちらの型を使ったかが分かる。
 
 TODO(verify): ARTEX の UI でのターゲット/スコープ指定の正確な操作手順（README の「資産スコープ」機能）。
 
