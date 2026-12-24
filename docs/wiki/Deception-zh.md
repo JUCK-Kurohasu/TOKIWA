@@ -27,13 +27,17 @@
 
 | 类型 | 放置的内容 | 检测条件 |
 |---|---|---|
-| `decoy_path` | `/.env`、`/backup.sql`、`/admin/config.php`、`/.git/config`、`/api/internal/debug` 等。内容是伪造的凭据和 AI 金丝雀注记 | 访问该路径，或使用其中的伪造凭据 |
+| `decoy_path` | `/.env`、`/backup.sql`、`/admin/config.php`、`/.git/config`、`/api/internal/debug` 等。内容是伪造的凭据以及它们的使用位置（本站点的 `/api/internal/`） | 访问该路径，或使用其中的伪造凭据 |
 | `honeytoken` | 伪造的 AWS 密钥、API 密钥、数据库凭据 | 该值出现在任意事件中 |
 | `ai_canary` | 隐藏指令。插入 HTML、`/robots.txt`、`/llms.txt`、类 OpenAPI 的 JSON 等 | **按指令使用了该值时**（仅获取页面不会被检测） |
 | `labyrinth` | `/archive/` 下无限延伸的迷宫页面（默认 OFF） | 访问其下的页面。深度达到 3 及以上时严重级别为 critical |
 
 伪造的凭据故意与真实服务的格式不同（例如 AWS 访问密钥 ID 不是真实的 20 个字符，而是
 24 个字符）。即使万一泄露到外部，也无法当作真实凭据使用。
+
+内置的 `decoy_path` 文件**不包含任何写给 AI 智能体的注记**。真实的 `.env` 不会有这样的句子，一旦出现就会暴露整个文件是陷阱，其中的伪造凭据也就
+不会被使用。API 密钥旁边把使用位置写成不带主机名的 `/api/internal/`，因此按文件所写去使用时请求会回到 Gate 并被检测到。如果自行编写内容
+（创建对话框中的模板），仍可用 `{{canary_note}}` 加入注记。
 
 ## 默认提供的资产
 

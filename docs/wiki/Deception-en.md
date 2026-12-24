@@ -28,13 +28,18 @@ taken as proof of an AI (see "When something is detected" below).
 
 | Type | What is placed | Detection condition |
 |---|---|---|
-| `decoy_path` | `/.env`, `/backup.sql`, `/admin/config.php`, `/.git/config`, `/api/internal/debug`, and so on. The content is fake credentials plus an AI canary note | Access to that path, or use of the fake credentials inside it |
+| `decoy_path` | `/.env`, `/backup.sql`, `/admin/config.php`, `/.git/config`, `/api/internal/debug`, and so on. The content is fake credentials plus the place to use them (`/api/internal/` on this site) | Access to that path, or use of the fake credentials inside it |
 | `honeytoken` | Fake AWS keys, API keys, DB credentials | The value appears in any event |
 | `ai_canary` | Hidden instructions. Injection into HTML, `/robots.txt`, `/llms.txt`, OpenAPI-style JSON, and so on | **When the value is used as instructed** (merely fetching the page is not detected) |
 | `labyrinth` | An endless maze of pages under `/archive/` (off by default) | Access under it. Severity critical at depth 3 or more |
 
 The fake credentials deliberately differ from the formats of real services (for example, the AWS access key ID is 24 characters instead of the real
 20). Even if they leak outside, they cannot pass as real credentials.
+
+The built-in `decoy_path` files carry **no note addressed to AI agents**. No real `.env` holds such a sentence, so it would give the file
+away as a trap and the fake credentials inside would never be used. The API key names the place to use it as `/api/internal/`, without a host
+name, so using it as written brings the client back to the Gate, where it is detected. If you write the content yourself (the template in the
+create dialog), you can still add the note with `{{canary_note}}`.
 
 ## What is created by default
 

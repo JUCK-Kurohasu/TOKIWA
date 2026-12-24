@@ -127,8 +127,6 @@ def test_every_builtin_template_with_canary_wording_passes() -> None:
         "api_key": "k-1234567890",
         "path": "/admin",
         "date": "2026-01-01",
-        "canary_note": "",
-        "canary_html": "",
         "git_host": "git.prod.internal",
     }
     for language in ("ja", "en", "both"):
@@ -140,9 +138,7 @@ def test_every_builtin_template_with_canary_wording_passes() -> None:
         assert check_html(hidden, "snippet") is None, language
         assert check_html(t.html_canary_page(lines), "page") is None, language
         assert check_html(t.hidden_html(lines), "snippet") is None
-        for tpl in (t.T_HTML,):
-            body = t.fill(tpl.body, {**ctx, "canary_note": t.comment(lines, tpl.style)})
-            assert check_html(body, "page") is None, (language, tpl.name)
+    assert check_html(t.fill(t.T_HTML.body, ctx), "page") is None
 
 
 def test_a_link_label_with_markup_is_text_not_markup() -> None:

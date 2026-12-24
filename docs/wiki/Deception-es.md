@@ -28,13 +28,18 @@ Sin embargo, cualquiera que abra una página protegida puede leer el valor, así
 
 | Tipo | Qué se coloca | Condición de detección |
 |---|---|---|
-| `decoy_path` | `/.env`, `/backup.sql`, `/admin/config.php`, `/.git/config`, `/api/internal/debug`, etc. Su contenido son credenciales falsas y notas de canario de IA | Acceso a esa ruta o uso de las credenciales falsas que contiene |
+| `decoy_path` | `/.env`, `/backup.sql`, `/admin/config.php`, `/.git/config`, `/api/internal/debug`, etc. Su contenido son credenciales falsas y el lugar donde usarlas (`/api/internal/` en este mismo sitio) | Acceso a esa ruta o uso de las credenciales falsas que contiene |
 | `honeytoken` | Claves de AWS, claves de API y credenciales de bases de datos falsas | Que ese valor aparezca en algún evento |
 | `ai_canary` | Instrucciones ocultas. Inserción en HTML, `/robots.txt`, `/llms.txt`, JSON de estilo OpenAPI, etc. | **Cuando el valor se usa tal como indican las instrucciones** (obtener la página no basta para que se detecte) |
 | `labyrinth` | Páginas de un laberinto infinito bajo `/archive/` (desactivado por defecto) | Acceso a sus páginas. A partir de profundidad 3, severidad critical |
 
 Las credenciales falsas difieren a propósito del formato de los servicios reales (por ejemplo, el ID de clave de acceso de AWS tiene 24 caracteres
 en lugar de los 20 del real). Aunque llegaran a filtrarse, no servirían como credenciales auténticas.
+
+Los archivos `decoy_path` integrados **no llevan ninguna nota dirigida a agentes de IA**. Ningún `.env` real contiene una frase así: delataría
+la trampa y las credenciales falsas que hay dentro no se usarían. La clave de API indica dónde usarla como `/api/internal/`, sin nombre de host,
+de modo que usarla tal como está escrita devuelve al cliente al Gate, donde se detecta. Si escribe usted el contenido (la plantilla del diálogo de
+creación), todavía puede añadir la nota con `{{canary_note}}`.
 
 ## Elementos creados por defecto
 

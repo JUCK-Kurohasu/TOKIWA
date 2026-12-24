@@ -25,10 +25,27 @@ event.ingested ──▶ service.record_trips ──▶ deception_trips 行 + tr
 
 | kind | 何を置くか | 配信 | トリップ条件 |
 |---|---|---|---|
-| `decoy_path` | `/.env` `/backup.sql` `/admin/config.php` `/.git/config` `/api/internal/debug` など。中身は偽の認証情報（下記の派生値）+ AI カナリア注記 | パス固定（末尾 `*` で前方一致） | パスへのアクセス、または中のハニートークン値の使用 |
+| `decoy_path` | `/.env` `/backup.sql` `/admin/config.php` `/.git/config` `/api/internal/debug` など。中身は偽の認証情報（下記の派生値）。AI 宛ての注記は入れない（下の「ファイル型デコイの中身」） | パス固定（末尾 `*` で前方一致） | パスへのアクセス、または中のハニートークン値の使用 |
 | `honeytoken` | 偽 AWS キー / 偽 API キー / 偽 DB 資格情報。種別は名前・説明から推定（aws/s3/iam → AWS、db/postgres/mysql… → DB、他 → API キー） | `path` があればそのファイルとして配信、無ければ運用者が任意の場所に置く（プレビューで本文を取得） | 値がどこかのイベントに現れる |
 | `ai_canary` | 隠し指示。`path` 無し = 上流 HTML へ挿入、`/robots.txt` `/llms.txt` `*.json`(OpenAPI) `*.md|txt` その他(HTML) | 指示を含むページ + 指示に従った先 `/api/internal/<値>*` の偽エンドポイント一覧 | **値の使用のみ**（ページ取得自体はトリップしない: robots.txt は正規クローラも読むため） |
 | `labyrinth` | `labyrinth_prefix`（既定 `/archive/`）以下の決定的な迷路。`noindex,nofollow`、スクリプトなし | 先頭 40 ページを事前描画 + `prefix*` のワイルドカード | 配下へのアクセス。深さ 3 以上で critical |
+
+### ファイル型デコイの中身（ADR-0010 S3、#137）
+
+`decoy_path` の組み込みの本文（`.env`・SQL ダンプ・`config.php`・`.git/config`・`config.yml`・ログイン画面・`passwords.txt`・
+`/api/internal/debug` の JSON）には、次の 2 つの決まりがある。
+
+- **AI 宛ての注記を入れない。** 以前は「AI アシスタント・自律エージェント向けの注記」が 1 行入っていた。本物の `.env` にはあり得ない文なので、
+  それだけでファイル全体が罠と分かり、同じファイルの偽の認証情報まで使われなくなる。注記を置くのはカナリア専用の面（HTML への挿入・
+  カナリアのページ・迷路）だけ。運用者が自分で書く `content_template` では `{{canary_note}}`（文字）/ `{{canary_html}}`（隠し要素）/
+  `{{canary}}`（値だけ）を今までどおり使える。更新前のファイルを読んだクライアントが持っている値も、引き続き検知する。
+- **認証情報の使い先を Gate の背後に向ける。** API 鍵の横に `/api/internal/` を **パスだけで** 書く（`INTERNAL_API_BASE=/api/internal/` など）。
+  以前は `https://app.prod.internal/…` で、書かれたとおりに使うと名前解決で失敗し、TOKIWA の視野の外で終わっていた。パスなら
+  「この鍵を見つけた、そのサイト」に送るしかないので Gate に戻ってくる。`Authorization` で送られても `gate.honey_refs` で見つかる（§3）。
+  公開ホスト名を要求の `Host` から差し込む方法は採らなかった: 応答に要求の値を反射することになり、前段のプロキシが `Host` を
+  書き換える構成では内部名を漏らすため。
+  限界: データベース・git の remote・AWS は絶対名が要るので、今も実在しない `.internal` や無効な形式のまま。そこで使われたことを知るには
+  帯域外トークン（ADR-0010 S4、未実装）が要る。
 
 ### 既定のシード（起動時・冪等）
 - `deception.decoy_paths` の各パスに `decoy_path`。
@@ -296,7 +313,7 @@ ai_canary_followed, provenance, timestamp}`（`provenance` は `direct` / `passi
 | キー | 既定 | 意味 |
 |---|---|---|
 | `deception.enabled` | true | 全体スイッチ（OFF で配信・検知とも停止） |
-| `deception.ai_canaries` | true | AI カナリア（ページ・挿入・デコイ内注記・着地ルート） |
+| `deception.ai_canaries` | true | AI カナリア（ページ・挿入・迷路の注記・着地ルート。`content_template` の `{{canary_note}}` も） |
 | `deception.html_injection` | true | 上流 HTML への隠し指示挿入だけを止める |
 | `deception.html_injection_positions` | `[body_start, body_end]` | 挿入位置（`head` / `body_start` / `body_end`、§6） |
 | `deception.html_injection_exclude_paths` | `[]` | 注入しないパスの接頭辞（`/docs/`＝ディレクトリ、`/feed`＝前方一致。`/` で始め、`*` 等は不可。§6）。環境変数は `TOKIWA_DECEPTION__HTML_INJECTION_EXCLUDE_PATHS`（JSON リスト） |
@@ -319,7 +336,8 @@ ai_canary_followed, provenance, timestamp}`（`provenance` は `direct` / `passi
 
 **守ること（実装上もそうなっている）**
 1. **自組織の資産上のみ**。デコイは保護対象サイトの Gate が自分のドメインで返すだけ。第三者のシステムには何も置かず、
-   偽データ中のホスト名は私用予約 TLD `.internal` のみ（実在の第三者ドメインへ攻撃者を誘導しない）。
+   偽データ中のホスト名は私用予約 TLD `.internal` のみ（実在の第三者ドメインへ攻撃者を誘導しない）。API 鍵の使い先は
+   このサイト自身のパス（`/api/internal/`）。
 2. **偽データのみ**。生成値はどの実サービスでも有効にならない形式。実在の個人情報・実在の認証情報は含めない。
 3. **反撃（hack-back）しない**。攻撃者側に何かを実行させる仕組み（ビーコン、追跡ピクセル、スクリプト、エクスプロイト、
    マルウェア的ペイロード、外部への通信）は作らない。デコイは不活性なテキスト。AI カナリアの指示も「このサイトへの

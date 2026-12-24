@@ -7,7 +7,6 @@ so the preview shows byte-for-byte what the Gate serves.
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass, field
 from urllib.parse import unquote
 
@@ -88,10 +87,6 @@ def _is_openapi(path: str) -> bool:
     return p.endswith(".json") or "openapi" in p or "swagger" in p
 
 
-def _tidy(body: str) -> str:
-    return re.sub(r"\n{3,}", "\n\n", body)
-
-
 def canary_lines(value: str, site: SiteContext) -> list[str]:
     if not site.canaries_on:
         return []
@@ -135,16 +130,15 @@ def _guess_type(path: str | None, body: str) -> str:
 
 
 def decoy_body(asset: DeceptionAsset, site: SiteContext) -> tuple[str, str]:
-    """(content_type, body) for a decoy_path asset."""
-    ctx, lines = context_for(asset, site)
+    """(content_type, body) for a decoy_path asset. The built-in files carry no canary wording (ADR-0010 S3)."""
+    ctx, _lines = context_for(asset, site)
     if asset.content_template:
         body = t.fill(asset.content_template, ctx)
         return _guess_type(asset.path, body), body
     tpl = t.template_for_path(asset.path or "/")
     if isinstance(tpl, str):  # JSON_DEBUG
-        return t.APP_JSON, t.json_debug_body(ctx, lines)
-    note = t.comment(lines, tpl.style)
-    return tpl.content_type, _tidy(t.fill(tpl.body, {**ctx, "canary_note": note}))
+        return t.APP_JSON, t.json_debug_body(ctx)
+    return tpl.content_type, t.fill(tpl.body, ctx)
 
 
 def honeytoken_body(asset: DeceptionAsset, site: SiteContext) -> tuple[str, str]:
