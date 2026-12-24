@@ -37,12 +37,15 @@ MAX_SCAN_CHARS = 64 * 1024
 
 _I = re.IGNORECASE
 SHAPES: dict[str, re.Pattern[str]] = {
+    # The words share one "\b": this runs on every hidden value of every request at the Gate, and one word-boundary test per
+    # alternative made it three times as slow.
     "sqli": re.compile(
-        r"'\s*(?:or|and)\s+[\w'\"(]|\bunion\b[\s/*]+(?:all[\s/*]+)?select\b|;\s*(?:drop|insert|update|delete|select)\b"
-        r"|\b(?:sleep|benchmark|pg_sleep)\s*\(|\bwaitfor\s+delay\b|'\s*(?:--|#|/\*)"
+        r"'\s*(?:(?:or|and)\s+[\w'\"(]|--|#|/\*)"
+        r"|\b(?:union\b[\s/*]+(?:all[\s/*]+)?select\b|(?:sleep|benchmark|pg_sleep)\s*\(|waitfor\s+delay\b"
         # Without a quote (a number in the query): "1 AND 1=2", "1 AND (SELECT 1 FROM ...)=1". Words after "(select" are
         # not enough: "(select an item from the list)" is English.
-        r"|\b(?:or|and)\s+\(?\s*\d{1,9}\s*=\s*\d{1,9}\b|\binformation_schema\b"
+        r"|(?:or|and)\s+\(?\s*\d{1,9}\s*=\s*\d{1,9}\b|information_schema\b)"
+        r"|;\s*(?:drop|insert|update|delete|select)\b"
         r"|\(\s*select\s+(?:\d|\*|@@|'|null\b|distinct\b|\w{1,40}\s*\(|[\w.,]{1,80}\s+from\s+[\w.]{1,80}\s*(?:\)|where\b|limit\b))",
         _I,
     ),
