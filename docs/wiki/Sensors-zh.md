@@ -167,7 +167,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
   `content_template` 中的 HTML 可能被拒绝（`<style>`、脚本、`id` / `class` 属性等）。
 - **被隐藏的攻击形态**：如果 Gate 遮蔽或截断的值（Cookie、`X-Api-Key` 的内容、超出长度上限的部分、采集范围之后的请求体、`capture_omit_fields` 所指定字段中的提示注入）具有 SQLi、XSS、
   命令注入等形态（对于 Authorization 请求头或 `token=` 中的 JWT，则是仅读取头部得到的 alg none、kid 路径、jku 等形态），Gate 不发送值本身，只通过标签 `gate.hidden_signals`（例如 `sqli@header:cookie`、`jwt_alg_none@header:authorization`）和标签 `gate:hidden_signals` 传递类别，
-  并产生检测 `web.masked_payload`（medium）。来自没有 `gate` 作用域的令牌的标签会被忽略。
+  并产生检测 `web.masked_payload`（medium）。如果请求头文本过多而无法全部检查，事件会带有标签 `gate:hidden_scan_limit`。来自没有 `gate` 作用域的令牌的标签会被忽略。
 - `token=`、`password:` 等之后的值，只有在具有攻击形态时才不遮蔽（以便检测器直接检查。按请求头名称遮蔽的 Cookie、Authorization 等不受影响）。
 - **速率限制的单位**：对范围（如 `/24`）的 rate_limit 在整个范围内共用一个额度（在范围内轮换地址不会增加额度）。单一地址的限制、
   `max_requests_per_client` 和 tarpit 名额对 IPv6 按 /64 计数。

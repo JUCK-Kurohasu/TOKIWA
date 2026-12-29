@@ -171,7 +171,8 @@ Opciones operativas disponibles solo en la CLI: `--upstream-timeout` (30 s), `--
 - **Formas de ataque ocultas**: si un valor que Gate enmascaró o recortó (el contenido de una Cookie / `X-Api-Key`, la parte que supera un límite,
   el cuerpo tras el prefijo capturado, o una inyección de prompts en un campo indicado en `capture_omit_fields`) tenía forma de SQLi, XSS, inyección de comandos, etc. (en un encabezado Authorization o un JWT en `token=`, formas leídas solo de la parte de cabecera: alg none, una ruta en `kid`, `jku`, etc.), Gate envía solo la clase, nunca el valor, en la etiqueta
   `gate.hidden_signals` (p. ej. `sqli@header:cookie`, `jwt_alg_none@header:authorization`) con la etiqueta `gate:hidden_signals`, y se genera la detección `web.masked_payload` (medium).
-  La etiqueta se ignora en eventos enviados con un token sin el ámbito `gate`.
+  Si una petición trae demasiado texto en los encabezados para examinarlo todo, el evento lleva la etiqueta `gate:hidden_scan_limit`.
+  La etiqueta `gate.hidden_signals` se ignora en eventos enviados con un token sin el ámbito `gate`.
 - Un valor tras `token=`, `password:`, etc. solo queda sin enmascarar si tiene forma de ataque, para que los detectores lo inspeccionen (los
   encabezados enmascarados por nombre, como Cookie y Authorization, no cambian).
 - **Unidad de los límites de tasa**: un rate_limit sobre un rango (`/24`, etc.) es un único presupuesto para todo el rango (rotar dentro no aporta nada).

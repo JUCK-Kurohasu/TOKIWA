@@ -103,8 +103,9 @@ async def test_hidden_header_text_is_searched_up_to_a_limit(
     monkeypatch.setattr(payload_shapes, "hidden_classes", spy)
     # 95 names, of which 64 minus the client's own are in the event: these are past them, so all of their text is hidden.
     headers = [(f"x-pad-{i}", "a" * 9000) for i in range(95)]
-    await _event(make_gate, fake_server, method="GET", url="/", headers=headers)
+    event = await _event(make_gate, fake_server, method="GET", url="/", headers=headers)
     assert limit <= sum(searched) < limit + 9000
+    assert "gate:hidden_scan_limit" in event["tags"]  # not the same as "nothing was hidden"
 
 
 async def test_payload_padded_past_the_capture_limit(make_gate: GateFactory, fake_server: FakeServer) -> None:

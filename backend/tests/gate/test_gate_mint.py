@@ -27,6 +27,7 @@ from tokiwa.deception.honey_label import HONEY_LABEL, SERVED_LABEL
 from tokiwa.deception.matcher import DeceptionIndex, TripType, match_event
 from tokiwa.deception.provenance import Provenance
 from tokiwa.deception.tokens import Slot
+from tokiwa.gate import honeyscan
 from tokiwa.gate.app import GateOptions
 from tokiwa.gate.honey import HoneyKey, materialize
 from tokiwa.gate.mint import CanaryMinter, sanitize_mint
@@ -213,6 +214,35 @@ async def test_the_path_of_a_value_is_answered(
     deception = [e for e in await events_of(gate, fake_server) if e["kind"] == "deception"]
     assert [e["deception"]["asset_id"] for e in deception] == [ASSET] * 4
     assert {e["deception"]["asset_kind"] for e in deception} == {"ai_canary"}
+
+
+def test_a_repeated_header_does_not_raise_the_limit_on_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One limit for all lines of the header and one amount of text, as for the search in the whole request."""
+    checked: list[str] = []
+    real = minted.MintIndex.check
+
+    def spy(self: minted.MintIndex, value: str) -> minted.Minted | None:
+        checked.append(value)
+        return real(self, value)
+
+    monkeypatch.setattr(minted.MintIndex, "check", spy)
+    scanner = honeyscan.HoneyScanner(mint=minted.MintIndex([(ASSET, D.value, _key(D))]))
+    good = (b"x-debug-auth", _value(D).encode())
+
+    def fake(line: int) -> tuple[bytes, bytes]:
+        return b"X-Debug-Auth", " ".join(f"dbg_{line * 100 + i:024d}" for i in range(16)).encode()
+
+    assert scanner.holds([fake(1), (b"x-other", b"1"), good], "X-Debug-Auth", ASSET, D.value)
+    assert not scanner.holds([good], "X-Other", ASSET, D.value)
+    checked.clear()
+    assert not scanner.holds([fake(n) for n in range(200)], "X-Debug-Auth", ASSET, D.value)
+    assert len(checked) == minted.MAX_CHECKS_PER_REQUEST
+
+    padding = [(b"X-Debug-Auth", b"a" * honeyscan.MAX_HEADER_CHARS)] * (
+        honeyscan.MAX_HEADERS_TOTAL // honeyscan.MAX_HEADER_CHARS
+    )
+    assert scanner.holds([*padding[1:], good], "X-Debug-Auth", ASSET, D.value)
+    assert not scanner.holds([*padding, good], "X-Debug-Auth", ASSET, D.value)
 
 
 @pytest.mark.parametrize(

@@ -80,7 +80,8 @@ users / tokens の変更はすべて `audit_log` に記録（パスワード・�
 
 スキーマは `schemas/dashboard.py`（`DashboardSummary` / `DashboardTimeline`）。定義: alerts_24h = last_seen が 24h 以内、
 open_incidents = resolved / false_positive 以外、ai_sessions_24h = classification=ai_agent または ai_score ≥ `detection.ai_agent_threshold`、
-ai_alerts = category=ai_agent または ai_score ≥ 同閾値、llm_cost_today_usd = ゲートウェイの予算判定と同じ直近 24h 合計、
+ai_alerts = category=ai_agent または ai_score ≥ 同閾値（人間でも付く点は除く: `correlate.scoring.UNCORROBORATED_AI_RULES`、`deception.discovery` など）、
+top_sources の ai_score = そのアドレスのアラートの最大。ただし人間でも付く点しか無ければ、インシデントと同じく閾値の直下に抑える、llm_cost_today_usd = ゲートウェイの予算判定と同じ直近 24h 合計、
 top_* の count = アラートの重複排除カウント合計。テーブルが空でも 0 を返す。応答は 5 秒メモリキャッシュ。
 
 ## センサー状態（`routes/sensor_status.py`）

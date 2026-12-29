@@ -659,9 +659,10 @@ class SessionTracker:
         if o is not None:
             o.credential = trusted_ref(e.dataset, e.labels)
             self._add_obs(s, o)
+            # Also without a credential: whoever uses a decoy's value is hostile, so everybody is judged as a whole.
+            trap = bool(trusted_hits(e.dataset, e.labels))
+            s.trapped |= trap
             if o.credential is not None:
-                trap = bool(trusted_hits(e.dataset, e.labels))
-                s.trapped |= trap
                 own = self._own_session(s, o, e.timestamp, trap=trap)
         self._count(own or s, e, h)
         if own is None:

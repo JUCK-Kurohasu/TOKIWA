@@ -317,6 +317,18 @@ def test_a_decoy_ends_the_own_session_and_the_shared_one_is_judged_as_a_whole() 
         assert shared_of(tr).judged_whole, trap
 
 
+def test_a_decoys_value_counts_without_a_credential_too() -> None:
+    a, b = labelled(script(8), lambda i: "a"), labelled(script(8, start=5), lambda i: "b")
+    tr = SessionTracker()
+    tr.observe_batch(a + b)
+    assert not shared_of(tr).judged_whole
+    (hit,) = labelled(script(1, start=200), lambda i: None)
+    hit.labels[HONEY_LABEL] = "asset1:api_key@query:key"
+    tr.observe_batch([hit])
+    assert shared_of(tr).judged_whole
+    assert own_of(tr, "a") is not None and own_of(tr, "b") is not None  # nobody knows which of them it was
+
+
 def test_a_client_that_says_it_is_an_ai_agent_is_judged_as_a_whole() -> None:
     b = synth._Builder(NAT, synth.library_headers("Claude-User/1.0"), seed=1)
     for _ in range(20):

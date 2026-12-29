@@ -114,11 +114,21 @@ class HoneyScanner:
         """Does a request header ``name`` carry a value of the asset's ``slot``? (:class:`tokiwa.schemas.honey.DecoyChallenge`)
 
         Any such value will do, also one from another response than the path: a client may have read several pages.
+        The header may be repeated: all of its lines share one memo and one budget, as in :meth:`scan`.
         """
         key = name.lower().encode("latin-1", errors="replace")
-        lines = [v for k, v in headers[:MAX_HEADER_LINES] if k.lower() == key]
-        found = (hit for v in lines for hit in self.find(v[:MAX_HEADER_CHARS].decode("latin-1")))
-        return any((a, s) == (asset_id, slot) for a, s, _ in found)
+        memo: Memo = {}
+        budget = MAX_HEADERS_TOTAL
+        for raw_name, raw_value in headers[:MAX_HEADER_LINES]:
+            if raw_name.lower() != key:
+                continue
+            if budget <= 0:
+                break
+            value = raw_value[:MAX_HEADER_CHARS].decode("latin-1")
+            budget -= len(value)
+            if any((a, s) == (asset_id, slot) for a, s, _ in self.find(value, memo)):
+                return True
+        return False
 
     def _name(self, raw: str, memo: Memo) -> str:
         """A header / parameter name for the label; a name that itself holds a honey value is not echoed."""

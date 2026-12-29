@@ -870,6 +870,9 @@ class EventBuilder:
             if raw_value == shown_value:
                 continue
             if budget <= 0:
+                ex.tag(
+                    "gate:hidden_scan_limit"
+                )  # "nothing hidden" and "not looked at" must differ for the analyst
                 break
             budget -= min(len(raw_value), payload_shapes.MAX_SCAN_CHARS)
             note(f"header:{name[:48]}", payload_shapes.hidden_classes(raw_value, shown_value))

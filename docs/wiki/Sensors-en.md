@@ -173,7 +173,8 @@ Operational knobs that exist only on the CLI: `--upstream-timeout` (30 seconds),
 - **Hidden attack shapes**: when a value the Gate masked or cut (a Cookie / `X-Api-Key` value, the part past a size limit, body bytes past the
   captured prefix, or a prompt injection in a field named in `capture_omit_fields`) had the shape of SQLi, XSS, command injection, etc. (for an Authorization header or a JWT in `token=`, shapes read from the header part alone: alg none, a `kid` path, `jku`, and so on), the Gate sends only the class, never the value, in the label
   `gate.hidden_signals` (e.g. `sqli@header:cookie`, `jwt_alg_none@header:authorization`) with tag `gate:hidden_signals`, and the detection `web.masked_payload` (medium) fires.
-  The label is ignored on events sent with a token without the `gate` scope.
+  When a request has too much header text to examine all of it, the event gets the tag `gate:hidden_scan_limit`.
+  The label `gate.hidden_signals` is ignored on events sent with a token without the `gate` scope.
 - A value after `token=`, `password:` etc. is left unmasked only when it has an attack shape, so the detectors can inspect it (headers masked
   by name, such as Cookie and Authorization, are not affected).
 - **Rate-limit units**: a rate_limit on a range (`/24` etc.) is one budget for the whole range (rotating inside it gains nothing). Single-address
