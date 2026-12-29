@@ -37,8 +37,23 @@ Everything above is about the instruction. There is a second kind of hidden text
   looking for a way in wants to try on its own, so it does not depend on obedience.
 - Opening the path in a development note returns a 401 that names the missing canary header. A third party can make somebody open the path, but only
   the client itself can put the value in the header, and only then does the trip become high.
-- By default the instruction is used for HTML injection, canary pages and the labyrinth (one kind per surface). Set `canary_styles` to `["discovery"]`
-  to switch all of them to development notes.
+- By default HTML injection uses one of the two in each response (see "Values that change with every response" below). Canary pages and the labyrinth
+  never change, so they carry the instruction only. Set `canary_styles` to `["discovery"]` to switch all of them to development notes.
+
+### Values that change with every response
+
+By default the hidden text injected into HTML **changes its kind, its wording and its value with every response** (`canary_per_response`). A fixed
+string can be removed with one search pattern, and when its value is used you only learn that somebody read it at some time.
+
+- **You can tell in which response a value was read.** The Gate keeps part of the value (ten random characters) in the label `gate.canary_served` of
+  the event for the response it served. When the value is used, the alert details show the same ten characters as `canary_nonce`. Together they lead
+  back to the page, time and IP the value was handed to (the UI cannot search for it yet, so query the database; see `docs/deception.md` §4 for an
+  example). The value itself never goes into the label.
+- **Whoever got the value is not necessarily who used it.** When a CDN or another cache stores the page, several people get the same value.
+- The **preview** lets you switch between all the texts that may be injected. The value shown is an example, but using it is detected like any other.
+- **The price**: a client that fetches the same page twice and compares can tell that it is a trap (a real leftover does not change). Monitoring that
+  alerts on changed page content does not go well with it either. Disable `canary_per_response` to go back to one fixed text and value. Values handed
+  out before are still detected.
 
 ## Asset types
 
@@ -140,6 +155,7 @@ When the page's create or enable request is refused with a 409, it shows the bod
 | `html_injection_positions` | `[body_start, body_end]` | Where to insert: `body_start` (right after `<body>`), `body_end` (right before `</body>`), `head` (only an HTML comment, right after `<head>`). AI tools often read only the beginning of a page, so by default it also goes near the top |
 | `html_injection_exclude_paths` | `[]` | Path prefixes that are never injected into. `/docs/` is a directory (also the bare `/docs`), `/feed` a string prefix (also `/feed.xml`). Must start with `/`; no `*`, `?`, `#` or whitespace; `/` alone is refused. Matched against the request path as the Gate normalises it; a matching page passes through untouched, neither rewritten nor buffered |
 | `canary_styles` | `["instruction", "discovery"]` | Kinds of hidden text to use (see "Two kinds of hidden text"). `["instruction"]` for instructions only, `["discovery"]` for development notes only |
+| `canary_per_response` | true | Change the text injected into HTML with every response (see "Values that change with every response"). false for one fixed text and value |
 | `canary_header` | `X-Debug-Auth` | Header name written in the hidden text. If you add it to `llm.redaction.sensitive_headers`, it can no longer be detected from sources that do not go through the Gate (the Gate finds it before masking; see "Use in masked positions") |
 | `canary_language` | `both` | Language of the hidden text (`ja` / `en` / `both`; a development note is always in one language) |
 | `downgrade_browser_induced` | true | Treat trips that the browser sent from another site or as a page part as "induced" (low, not taken as proof of an AI) |

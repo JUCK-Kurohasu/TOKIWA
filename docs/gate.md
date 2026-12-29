@@ -100,11 +100,12 @@ Gate を再起動させると悪化するため）。インターネットから
    `kind=deception` イベント（`dataset=gate.deception`, `deception.asset_id/asset_kind`）を送る。`X-Original-URL` / `X-Rewrite-URL` /
    `X-Override-URL` の値がデコイに一致する場合も同じ（`gate:route_override`。監査 #147: 上流がこのヘッダでルーティングする構成では
    要求行を `/static/app.js` にしたままデコイの実体に届いていた）。`challenge` を持つルート（発見型カナリアの値の行き先、ADR-0010 S3）は、
-   指定のヘッダにその資産の値が入っているときだけ本文を返し、無ければ 401 の JSON を返す（`gate:decoy_challenge`。`WWW-Authenticate` は付けない）
+   指定のヘッダにその資産の値が入っているときだけ本文を返し、無ければ 401 の JSON を返す（`gate:decoy_challenge`。`WWW-Authenticate` は付けない）。
+   Gate が応答ごとに作った値の行き先（`/api/internal/<値>*`、`canary_mint`）もここで答える。MAC が合わない値は上流へ渡す
 8. `deceive` に一致する IP → 全リクエストをデコイで応答。ルール不一致なら汎用 404 デコイ（`gate:decoy_generic`。
    DECEPTION イベントは出さない＝ノイズ回避）
 9. ヘッダ行が `max_request_headers` を超える → **431**（イベントに残せるのは 64 名までなので、見えない分を上流へ渡さない）
-10. それ以外 → アップストリームへストリーミング転送。`html_injection` があれば HTML 応答の `html_injection_positions` の位置（既定 `<body>` 直後と最後の `</body>` 直前。位置の無い古いポリシーは `</body>` 直前のみ。docs/deception.md §6）に挿入。パスが `html_injection_exclude_paths`（Gate の正規化後に接頭辞一致）に当たるときは**注入せず**、バッファもせずに流し、`Accept-Encoding` も絞らない（タグ `gate:inject_excluded`）
+10. それ以外 → アップストリームへストリーミング転送。`html_injection` があれば HTML 応答の `html_injection_positions` の位置（既定 `<body>` 直後と最後の `</body>` 直前。位置の無い古いポリシーは `</body>` 直前のみ。docs/deception.md §6）に挿入。`canary_mint` があれば、入れる文面と値を応答ごとに選び直す（§6「HTML カナリア注入」）。パスが `html_injection_exclude_paths`（Gate の正規化後に接頭辞一致）に当たるときは**注入せず**、バッファもせずに流し、`Accept-Encoding` も絞らない（タグ `gate:inject_excluded`）
 
 ゲート生成の応答（403/429/デコイ）には直近のアップストリームの `Server` ヘッダを付け、デコイが浮かないようにする。
 ゲート生成の応答には **すべて `Cache-Control: no-store`** を付ける（403/429/431/501 に加え、deceive の汎用 404・デコイ・上流障害の
@@ -176,7 +177,9 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
   `gate:protected_path`（`gate.protected_paths` に一致して Gate が 404 を返した。ラベルは下）
 - labels: `gate.action`（proxy/blocked/rate_limited/decoy/deceive/protected_path/upstream_error/websocket/too_many_headers/tarpit_overflow/client_disconnect）, `gate.rule`, `gate.protected_path`（一致した `gate.protected_paths` の項目）, `gate.policy`,
   `gate.tarpit_ms`, `gate.upstream_ms`, `gate.decoy_asset`, `gate.peer_ip`（XFF 採用時の実ピア）, `gate.error`,
-  `gate.credential_ref`（資格情報の鍵付きの参照。`gate.credential_ref_key` を設定したときだけ。下の「同じアドレスの利用者を資格情報で分ける」）
+  `gate.credential_ref`（資格情報の鍵付きの参照。`gate.credential_ref_key` を設定したときだけ。下の「同じアドレスの利用者を資格情報で分ける」）、
+  `gate.canary_served`（この応答の HTML に入れたカナリア。`<資産 ID>:<枠>#<乱数部>` をカンマ区切り。応答ごとに変わる値を入れたときだけ。
+  乱数部だけでは使える値にならない。1 イベントあたり約 75 バイト増える。docs/deception.md §4）
 
 **送信前に `tokiwa.llm.redact`** を適用: ヘッダ（`sensitive_headers` は値を丸ごとマスク）、パス、クエリ、Referer、UA、本文。
 切り詰めは `llm.redaction.max_field_chars`（LLM プロンプト用、2048）ではなく `capture_field_chars` / `capture_tail_chars` /
@@ -192,7 +195,8 @@ deceive の汎用 404 に付く `no-store` は、上流の本物の 404 と見�
 約 12.3 KB（`capture_field_chars + capture_tail_chars`）で、ヘッダ 60 本が全部その上限なら 127 KB → 482 KB。
 DB の増加量（#80）が気になるなら `capture_tail_chars` / `capture_field_chars` を下げる（下げた分だけ検知の範囲が狭まる）。
 
-伏字の前に、ポリシーが配っているハニートークン・AI カナリアの値を生のヘッダ（全部）・クエリ・本文の先頭と末尾から探し（`tokiwa.gate.honeyscan`）、見つけたときだけ資産 ID・枠・位置（ヘッダ名 / クエリのパラメータ名 / 本文）をラベル `gate.honey_refs`（タグ `gate:honey_ref`）で送る。値は送らない（#29、ADR-0010 S2。docs/deception.md §3）。
+伏字の前に、ポリシーが配っているハニートークン・AI カナリアの値を生のヘッダ（全部）・クエリ・本文の先頭と末尾から探し（`tokiwa.gate.honeyscan`）、見つけたときだけ資産 ID・枠・位置（ヘッダ名 / クエリのパラメータ名 / 本文）をラベル `gate.honey_refs`（タグ `gate:honey_ref`）で送る。値は送らない（#29、ADR-0010 S2。docs/deception.md §3）。応答ごとに作ったカナリアは、
+形（`dbg_` + 24 文字）で候補を拾い、MAC を確かめて見つける（1 リクエスト 64 件まで）。このときは末尾に `#<乱数部>` が付く。
 
 伏字・切り詰めの前に、変わった値だけを `tokiwa.payload_shapes` で分類し、表示されない攻撃の形（JWT は **ヘッダ部だけ** を読んだ alg none / kid のパス・注入 / jku・x5u / 埋め込み jwk。#50 c）の **種類だけ** をラベル `gate.hidden_signals`（タグ `gate:hidden_signals`）で送る（ADR-0007 C）。取り込み範囲（`capture_body_bytes`）より後ろの本文も流れる途中で最大 64 KiB まで分類する（`body_beyond`）。`secret_param`（`token=` 等の後ろの値）は、分類器が攻撃の形と判定した値だけ伏字にしない（ADR-0007 B。ヘッダ名で伏字にする Cookie 等は対象外）。
 
@@ -445,6 +449,7 @@ tokiwa gate spool purge --scope own --yes   # この Gate 自身の退避を消�
   **AI カナリアの着地ルート**（`/api/internal/<値>*`、監査 #224）は、サーバーのカナリア照合（#30: 大文字小文字を区別しない、`\` を除いた版）と
   揃えるため、通常の照合で外れたときに限り **`\` を除いた形**でも照合する（エージェントの Web 取得が `_` を `\_` にエスケープして
   送る場合。`%5c`・二重エンコードも同じ）。他のデコイは `\` を `/` と読むままで変えない（`/adm\in/` を `/admin/` にしない）。
+  応答ごとに作った値の行き先も同じ表記ゆれで着地する（`tests/gate/test_gate_mint.py`）。
   大文字小文字・二重スラッシュ・ドットセグメント・`;` は元の照合キーで着地する。値の切り詰め・1 文字違いは着地せず上流へ転送される
   （サーバー側の HTTP イベントではカナリア値と一致しないので追従にならない）。`/api/internal\<値>`（`\` を区切りと読む）は Gate では着地するが、
   サーバーでは「値を観測」（`ai_canary_token`、受動扱い）になる。一覧は `tests/gate/test_gate_landing_variants.py`。
@@ -497,8 +502,10 @@ tokiwa gate spool purge --scope own --yes   # この Gate 自身の退避を消�
   で `http-equiv` は不可、`form action` は同一サイトのパス）。`svg` `xml` `xhtml` `javascript` `css` `wasm` などは出さない。ステータスは 200–599（3xx は同一サイトの
   `Location` つきのみ）。ヘッダは `Set-Cookie` `Refresh` `Link` `Content-Location` `Access-Control-*` `Clear-Site-Data` と外部向けの `Location` を除く（デコイ自体は返す）。
   `challenge`（401 の本文）も同じ検査を通し、通らなければ `challenge` だけを外す（デコイは本文を返す）。
+- **応答ごとに選ぶ文面（`canary_mint`）**: 候補を 1 件ずつ、例の値を入れた形で `html_injection` と同じ検査に掛ける。通らない文面だけが候補から外れる。
+  `html_injection`（古い Gate 向けの固定の 1 件）が通らなくても、候補が残っていれば挿入は続く。
 - **見え方**: ログ ERROR（「デコイとカナリアが黙って欠ける」旨）、`/__tokiwa/health` の `policy.content_rejected` / `content_rejections`（先頭 10 件の理由。例
-  `html_injection:tag:script`、`decoy:/x.svg:content_type:image/svg+xml`）。拒否した `html_injection` は注入されず、拒否したデコイのパスは上流（本物のアプリ）が応答する。
+  `html_injection:tag:script`、`canary_mint:discovery:tag:script`、`decoy:/x.svg:content_type:image/svg+xml`）。拒否した `html_injection` は注入されず、拒否したデコイのパスは上流（本物のアプリ）が応答する。
 - **サーバーの既定の出力は全部通る**ことをテストで保証している（既定のカナリア・全言語・全テンプレート・迷路・各種デコイ。`tests/gate/test_gate_htmlcheck_server_content.py`）。
   通らないとデセプションが黙って止まるため、**サーバーのテンプレートを変えたらこのテストを回す**。運用者が `content_template` に書いた HTML（`<style>` やスクリプトなど）は拒否されうる。
   調整するには許可リストの定数（`gate/htmlcheck.py` の `_TAGS` / `_GLOBAL_ATTRS` / `_TEXTUAL_TYPES`）を変える（設定項目は用意していない）。
@@ -517,6 +524,8 @@ tokiwa gate spool purge --scope own --yes   # この Gate 自身の退避を消�
   このモードでは描画されない。
 - Gate は**ポリシーを採用するとき**にプレースホルダを自分の鍵で値に置き換える。保存コピー（`gate.policy_cache_file`）は
   プレースホルダのままなので、ファイルを盗まれても値は分からない（メモリ上のコンパイル済みポリシーには値が入る）。
+- 応答ごとに変わるカナリアの鍵（`canary_mint`）もポリシーに載らず、Gate が同じ鍵から資産・枠ごとに作る。鍵を設定しないときは、資産・枠ごとの
+  鍵（大元の `deception.key` ではない）がポリシーに載る。
 - サーバーも同じ鍵で値を導いて索引に入れる（旧鍵は `deception.gate_derive_old_keys` に残すと照合され続ける）ので、
   `deception.trip` は従来どおり。`/deception` のプレビューは Gate が配信する値そのものを表示する。
 - **鍵の食い違い・欠落は検知を静かに失う**ので、ポリシーが鍵の指紋（鍵の HMAC の先頭 8 桁。鍵ではない）を運び、Gate は
@@ -535,7 +544,8 @@ tokiwa gate spool purge --scope own --yes   # この Gate 自身の退避を消�
   プレースホルダが入ったポリシーは `honey_derivation.version` が 2 になり、版 1 しか知らない Gate は印の付いたデコイを全部配らなくなる
   （`derive_unsupported` で報告する）。既定の設定では発見型のプレースホルダが入らないので、版は 1 のまま。
 - 鍵のローテーション: 新しい鍵をサーバーと全 Gate に入れ、旧鍵をサーバーの `gate_derive_old_keys` に残す（配布済みの値が照合され続ける。
-  配った値は鍵ごとに別物になるので、旧鍵を外すと古い値の使用は検知されなくなる）。
+  配った値は鍵ごとに別物になるので、旧鍵を外すと古い値の使用は検知されなくなる）。Gate は旧鍵を持たないので、旧鍵の値が `Authorization` など
+  伏字になる位置で使われたときは見つけられない（パスやカナリアヘッダなど、伏字にならない位置ならサーバーが見つける）。
 - 調整点: 有効化するか、旧鍵の保持期間。限界: 派生はデコイの**値**だけを隠す。経路・文面・カナリアヘッダ名は読めるので、
   トークン管理（`gate` スコープは Gate 専用）と失効の運用は変わらない。トークンと送信元 CIDR の紐付け（#40）は別件。
 
@@ -660,7 +670,18 @@ TLS を中継するプロキシ、DNS の乗っ取り）で、ポリシー取得
 先頭 1024 バイト内の `<meta charset>` / `<meta http-equiv="Content-Type" content="...; charset=...">` の順（監査 #146: ヘッダに charset が
 無く `<meta charset=Shift_JIS>` だけのページに日本語の注記を UTF-8 で入れて文字化けしていた）。どれでも決まらない・未知の名前のときは
 **ASCII だけ**（日本語はすべて `&#NNNN;`）で書く。どの ASCII 互換の文字コードでも同じに読めるが、`head` 位置の HTML コメント内の
-文字参照はブラウザでは展開されない（生の HTML を読む AI には読める）。
+文字参照はブラウザでは展開されない（生の HTML を読む AI には読める）。Python がページの文字コードとしては使えない名前（`hex`・`idna`・
+`undefined` など）も「未知」として扱う。以前は `<meta charset="hex">` のようなページで例外になり、ページの代わりにエラーを返していた。
+
+**応答ごとに変わる文面（`GatePolicy.canary_mint`、ADR-0010 S3、既定 on）**: ポリシーに文面の候補があるときは、応答ごとに型（指示型 / 発見型）、
+文面、値の順に選び直し、作った値の乱数部をラベル `gate.canary_served` に残す。同じ応答の中の挿入位置（`body_start` と `body_end`）には同じものを入れる。
+文面は、文書の文字コードでそのまま書けるものを優先する（文字コードが決まらないページでは英語の発見型になりやすい。指示型は既定で日英併記の
+1 件なので、日本語が `&#NNNN;` になる）。候補の件数は `/__tokiwa/health` の `policy.html_injection_texts`（0 = 固定の 1 件）。
+`canary_mint` の無いポリシー（古いサーバー）や、知らない版のときは、固定の `html_injection` を入れる。止めるのはサーバー側の
+`deception.canary_per_response = false`。
+
+応答ごとに作った値を探す追加時間（2026-12-29、サンドボックスの 1 コア、`MintIndex.find` だけ）: 普通の文字列 1 つで約 0.2 µs、1 MiB の文字列で
+0.7 ms。最も重くなるように作ったリクエスト（偽の候補を 64 件で打ち切り）は、挿入用の資産 1 件（既定）で約 0.3 ms、20 件で約 3.5 ms。
 
 ## 7. 性能（ラボ, `backend/scripts/bench_gate.py`）
 

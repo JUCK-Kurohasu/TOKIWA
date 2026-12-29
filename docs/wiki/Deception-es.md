@@ -37,8 +37,25 @@ Todo lo anterior se refiere a la instrucción. Hay un segundo tipo de texto ocul
   cliente que busca una vía de entrada quiere probar por su cuenta, así que no depende de que obedezca.
 - Abrir la ruta de una nota de desarrollo devuelve un 401 que nombra la cabecera del canario que falta. Un tercero puede hacer que alguien abra la ruta,
   pero solo el propio cliente puede poner el valor en la cabecera, y solo entonces la severidad pasa a high.
-- Por defecto, la inserción en HTML, las páginas de canario y el laberinto usan la instrucción (un tipo por superficie). Con `canary_styles` en
-  `["discovery"]`, todos pasan a usar notas de desarrollo.
+- Por defecto, la inserción en HTML usa uno de los dos tipos en cada respuesta (véase «Valores que cambian en cada respuesta» más abajo). Las páginas de
+  canario y el laberinto no cambian nunca, así que solo llevan la instrucción. Con `canary_styles` en `["discovery"]`, todos pasan a usar notas de
+  desarrollo.
+
+### Valores que cambian en cada respuesta
+
+Por defecto, el texto oculto que se inserta en el HTML **cambia de tipo, de redacción y de valor en cada respuesta** (`canary_per_response`). Una cadena
+fija se puede eliminar con un solo patrón de búsqueda y, cuando su valor se usa, solo se sabe que alguien lo leyó en algún momento.
+
+- **Se sabe en qué respuesta se leyó un valor.** El Gate conserva una parte del valor (diez caracteres aleatorios) en la etiqueta `gate.canary_served`
+  del evento de la respuesta que sirvió. Cuando el valor se usa, los detalles de la alerta muestran los mismos diez caracteres como `canary_nonce`.
+  Juntos llevan a la página, la hora y la IP a la que se entregó el valor (la interfaz todavía no permite buscarlo, así que hay que consultar la base de
+  datos; véase el ejemplo en `docs/deception.md` §4). El valor en sí nunca se guarda en la etiqueta.
+- **Quien recibió el valor no es necesariamente quien lo usó.** Si una CDN u otra caché guarda la página, varias personas reciben el mismo valor.
+- La **vista previa** permite cambiar entre todos los textos que pueden insertarse. El valor que se muestra es un ejemplo, pero usarlo se detecta igual
+  que cualquier otro.
+- **El precio**: un cliente que obtiene la misma página dos veces y las compara puede darse cuenta de que es una trampa (un descuido real no cambia).
+  Tampoco se lleva bien con una monitorización que avisa cuando cambia el contenido de las páginas. Desactive `canary_per_response` para volver a un único
+  texto y valor fijos. Los valores entregados antes se siguen detectando.
 
 ## Tipos de activo
 
@@ -140,6 +157,7 @@ Cuando la pantalla recibe un 409 al crear o activar, muestra el cuerpo (cuántas
 | `html_injection_positions` | `[body_start, body_end]` | Dónde insertar: `body_start` (justo después de `<body>`), `body_end` (justo antes de `</body>`), `head` (solo un comentario HTML, justo después de `<head>`). Las herramientas de IA suelen leer solo el principio de la página, así que por defecto también se inserta cerca del inicio |
 | `html_injection_exclude_paths` | `[]` | Prefijos de ruta en los que nunca se inyecta. `/docs/` es un directorio (incluye también `/docs` a secas), `/feed` un prefijo de texto (incluye `/feed.xml`). Debe empezar por `/`; sin `*`, `?`, `#` ni espacios; `/` solo se rechaza. Se compara con la ruta de la solicitud normalizada por Gate; una página coincidente pasa tal cual, sin reescribirla ni almacenarla en memoria |
 | `canary_styles` | `["instruction", "discovery"]` | Tipos de texto oculto que se usan (véase «Dos tipos de texto oculto»). `["instruction"]` solo instrucciones, `["discovery"]` solo notas de desarrollo |
+| `canary_per_response` | true | Cambiar en cada respuesta el texto que se inserta en el HTML (véase «Valores que cambian en cada respuesta»). false para un único texto y valor fijos |
 | `canary_header` | `X-Debug-Auth` | Nombre del encabezado que figura en el texto oculto. Si se incluye en `llm.redaction.sensitive_headers`, deja de poder detectarse en las fuentes que no pasan por el Gate (el Gate lo encuentra antes de enmascarar; véase "Uso en posiciones enmascaradas") |
 | `canary_language` | `both` | Idioma del texto oculto (`ja` / `en` / `both`; cada nota de desarrollo está en un solo idioma) |
 | `downgrade_browser_induced` | true | Tratar como «inducidos» (low, sin tomarse como prueba de una IA) los disparos que el navegador envió desde otro sitio o como parte de una página |

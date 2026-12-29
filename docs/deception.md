@@ -23,13 +23,16 @@ server: assets(DB) ──render──▶ GatePolicy.decoys / html_injection ─�
 event.ingested ──▶ service.record_trips ──▶ deception_trips 行 + trip_count/last_tripped + bus "deception.tripped"
 ```
 
+HTML に挿入する隠しテキストは、既定では**応答ごとに文面と値が変わる**。文面の候補と鍵をポリシー（`GatePolicy.canary_mint`）で受け取った Gate が、
+応答のたびに選んで作る（§4 の「応答ごとに変わる値」）。
+
 ## 2. 資産の種類（`DeceptionKind`）
 
 | kind | 何を置くか | 配信 | トリップ条件 |
 |---|---|---|---|
 | `decoy_path` | `/.env` `/backup.sql` `/admin/config.php` `/.git/config` `/api/internal/debug` など。中身は偽の認証情報（下記の派生値）。AI 宛ての注記は入れない（下の「ファイル型デコイの中身」） | パス固定（末尾 `*` で前方一致） | パスへのアクセス、または中のハニートークン値の使用 |
 | `honeytoken` | 偽 AWS キー / 偽 API キー / 偽 DB 資格情報。種別は名前・説明から推定（aws/s3/iam → AWS、db/postgres/mysql… → DB、他 → API キー） | `path` があればそのファイルとして配信、無ければ運用者が任意の場所に置く（プレビューで本文を取得） | 値がどこかのイベントに現れる |
-| `ai_canary` | 隠しテキスト（指示型 / 発見型、§4）。`path` 無し = 上流 HTML へ挿入、`/robots.txt` `/llms.txt` `*.json`(OpenAPI) `*.md|txt` その他(HTML) | 隠しテキストを含むページ + 値の行き先 `/api/internal/<値>*`（指示型: 偽エンドポイント一覧。発見型: カナリアヘッダが無ければ 401 の JSON、あれば同じ一覧） | **値の使用のみ**（ページ取得自体はトリップしない: robots.txt は正規クローラも読むため） |
+| `ai_canary` | 隠しテキスト（指示型 / 発見型、§4）。`path` 無し = 上流 HTML へ挿入（既定では応答ごとに別の文面と値）、`/robots.txt` `/llms.txt` `*.json`(OpenAPI) `*.md|txt` その他(HTML) | 隠しテキストを含むページ + 値の行き先 `/api/internal/<値>*`（指示型: 偽エンドポイント一覧。発見型: カナリアヘッダが無ければ 401 の JSON、あれば同じ一覧） | **値の使用のみ**（ページ取得自体はトリップしない: robots.txt は正規クローラも読むため） |
 | `labyrinth` | `labyrinth_prefix`（既定 `/archive/`）以下の決定的な迷路。`noindex,nofollow`、スクリプトなし | 先頭 40 ページを事前描画 + `prefix*` のワイルドカード | 配下へのアクセス。深さ 3 以上で critical |
 
 ### ファイル型デコイの中身（ADR-0010 S3、#137）
@@ -72,6 +75,7 @@ event.ingested ──▶ service.record_trips ──▶ deception_trips 行 + tr
 | DB ユーザー | `app_rw_` + 英小文字数字 12 | — |
 | DB パスワード | 英数 24 | — |
 | AI カナリア（指示型・発見型で別の値） | `dbg_` + 英数 24 | 形は同じにしてある（値を見ただけで型が分からないように） |
+| AI カナリア（HTML への挿入、応答ごと） | `dbg_` + 乱数 10 + MAC 14（英小文字・数字） | 上と同じ 28 文字。乱数部はイベントのラベルに出るが、MAC 部は出ない（§4） |
 
 - 使う文字は `[A-Za-z0-9_]` のみ（`-` `.` `@` `:` `=` 空白なし）→ JWT / `sk-` / URL 資格情報 / メール / IPv4 /
   カード番号 / `key=value` 系のパターンが成立しない。テスト `test_deception_tokens.py` が redact の全パターンで保証。
@@ -99,8 +103,9 @@ event.ingested ──▶ service.record_trips ──▶ deception_trips 行 + tr
 **Gate のマスク前照合（#29、ADR-0010 S2）**: Gate は配っている値をポリシー（`GatePolicy.honey_refs`: 資産 ID・枠、平文モードでは値も）から知っている。
 イベントを作る前に、生のヘッダ（**全部**。保存する 64 個より後ろ、`Authorization`・`Cookie` などマスクされるものも。Basic は base64 を戻す）、
 クエリ（生と URL デコード後）、取り込んだ本文の先頭と末尾を、1 つの大文字小文字を区別しない正規表現（トライ）で調べ、見つけたときだけ
-ラベル `gate.honey_refs=<資産 ID>:<枠>@<header:名前|query:パラメータ名|body>` を付ける（最大 12 件・512 文字）。**値は載せない**
-（名前に値が含まれていれば `_` に置き換える）。ポリシーに値が無ければ何もしない。**新しい露出は作らない**: 平文モードで載せる値は、同じポリシーの
+ラベル `gate.honey_refs=<資産 ID>:<枠>@<header:名前|query:パラメータ名|body>` を付ける（最大 12 件・512 文字）。応答ごとに作った値は
+集合に無いので、形（`dbg_` + 24 文字）で候補を拾って MAC を確かめ、末尾に `#<乱数部>` を足す。**値は載せない**
+（名前に値が含まれていれば `_` に置き換える。乱数部だけでは MAC が無いので使えない）。ポリシーに値が無ければ何もしない。**新しい露出は作らない**: 平文モードで載せる値は、同じポリシーの
 デコイのパス・本文・ヘッダ・HTML スニペットに既に出ているものだけ（サーバーが出現を確かめて載せる）。派生モード（`gate_derive_key`）では値を載せず、
 Gate が自分の鍵で作る。サーバーのマッチャーは `gate.*` のイベントで `ingest.trust=low` でないときだけラベルを使い、ヘッダ → `http.headers.<名前>`、
 クエリ → `http.query`、本文 → `http.request_body` の一致として扱う（§5 の出所・追従・リンクプレビューの規則がそのまま効く）。同じ位置が見えていれば
@@ -149,11 +154,58 @@ Authorization・Cookie・その他のヘッダの値は `ai_canary_token`（観�
   ADR-0012）で、ほかに 0.5 以上の AI シグナルがあるときだけインシデントの AI スコアに数える。1 件だけなら閾値（既定 0.7）の手前で止まる。
   アラートを単体でトリアージするとき（`triage.evidence.alert_subject`）も同じ関数を通す。
 - **どちらも反応しなかったことは「AI ではない」証拠にならない。**
-- **値が 1 つに決まっている面は指示型。** HTML への挿入・カナリアのページ・迷路は、応答ごとに中身が変わらないので型を 1 つしか載せられない。
-  既定（`["instruction", "discovery"]`）では指示型を載せる。`["discovery"]` にすると、全部の面が発見型に替わる。
+- **既定（`["instruction", "discovery"]`）では、HTML への挿入は応答ごとにどちらかの型になる**（下の「応答ごとに変わる値」）。
+- **値が 1 つに決まっている面は指示型。** カナリアのページ（robots.txt・llms.txt・OpenAPI）・迷路・デコイの本文は、応答ごとに中身が
+  変わらないので型を 1 つしか載せられない。既定では指示型を載せる。`["discovery"]` にすると、全部の面が発見型に替わる。
 - **発見型の値の行き先は、ヘッダが無ければ 401 を返す**（`templates.discovery_challenge_body()`。「`X-Debug-Auth` が無い」と書いた JSON）。
   パスはリンクで誰にでも踏ませられるので medium にしかならない。401 を読んでヘッダに値を入れ直せば、それはクライアント自身にしかできない。
   `WWW-Authenticate` は付けない（パスへ誘導された訪問者の画面にログインの小窓を出さないため）。
+
+### 応答ごとに変わる値（ADR-0010 S3、`deception.canary_per_response`、既定 on）
+
+Gate は HTML を 1 ページ返すたびに、**型 → その型の文面 → 値**の順に選び直す。型は半々で、文面の数には左右されない（指示型 1 件・発見型 12 件）。
+挿入用の資産が複数あれば、1 つの応答の中では型を揃える（指示文とメモが並ぶと両方が罠だと分かるため）。
+
+**なぜ変えるか。** 固定の文字列には弱点が 2 つある。1 本の正規表現でどこの TOKIWA からも取り除ける（#45）。そして、値が使われても
+「いつか、どこかで、誰かが読んだ」としか言えない。応答ごとに値が違えば、どの応答で読まれたかまで分かる。
+
+**値の作り。** `dbg_` + 乱数 10 文字 + MAC 14 文字（`deception/minted.py`）。MAC は「資産・型ごとの鍵」で乱数部を計算したもの（HMAC-SHA256）なので、
+
+- 配った値の一覧を持たなくても、鍵があれば本物かどうかと、どの資産のどちらの型かが分かる。
+- 値を見ただけでは型は分からない。乱数部だけを知っていても、使える値は作れない。
+
+**読まれた応答をたどる。** Gate は応答のイベント（`gate.http`）にラベル `gate.canary_served=<資産 ID>:<枠>#<乱数部>` を付ける。値が使われると、
+トリップとアラートの詳細に同じ 10 文字が `canary_nonce` として出る。この 2 つを突き合わせれば「この値は、何時何分にこの IP へ返した、このページで
+読まれた」まで戻れる。今はイベントの検索がラベルに対応していないので、データベースを直接引く（SQLite の例。PostgreSQL では `data` を `data::text` に
+する。画面からたどれるようにするのは ADR-0009 S4、未着手）:
+
+```sql
+SELECT timestamp, source_ip, http_path FROM events
+WHERE dataset = 'gate.http' AND timestamp >= '2026-12-01' AND data LIKE '%gate.canary_served%#<canary_nonce>%';
+```
+
+同じ重複排除キーにまとまったトリップでは、アラートの詳細に出るのは最初の 1 件の `canary_nonce`。2 件目からは、それぞれのトリップ
+（`GET /deception/trips`）に残る。
+
+**「読んだ IP = 使った IP」とは限らない。** 前段の CDN やキャッシュがページを保存すると、同じ値が何人にも配られる（イベントに残るのは、キャッシュが
+Gate から取った 1 回だけ）。値を読んだ者が別の IP から使うこともある。後者をたどれるのがこの仕組みの利点だが、前者と区別は付かない。
+
+**限界と引き換え**
+
+- **同じ相手が同じページを 2 回取って比べると、罠だと分かる。** 本物の消し忘れは変わらないため。1 回読んだだけでは分からない。
+  気になる運用は `canary_per_response = false`（1 つの固定の文面・固定の値）。ページのハッシュを比べる外形監視があるときは、これか
+  `html_injection_exclude_paths` を使う。既に配った値は、false にしても検知し続ける。
+- **指示型の文言は固定のまま。** 値は変わっても文章は同じなので、指示型だけなら 1 本の正規表現で消せる。発見型は 12 件ある。どちらも公開の
+  ソースにあるので、TOKIWA を狙った除去は防げない（言い回しを増やすのは運用者の判断。`content_template` で自分の文面にできる）。
+- **1 ページしか読まない相手には、どちらか 1 つの型しか見せない。** 数ページ読めば両方に当たる（n ページ読んで片方だけになる確率は 2 の (n−1) 乗分の 1）。
+- **値に期限は無い。** 資産を無効化・削除するか、鍵（`data_dir/deception.key` か `deception.gate_derive_key`）を替えて古い鍵も消すまで有効。
+- **鍵を替えた直後の穴が 1 つある。** サーバーは古い鍵でも照合するが、Gate が持つのは今の鍵だけ。古い鍵の値が `Authorization` など伏字になる位置で
+  使われると、Gate が見つけられないので検知できない。パスやカナリアヘッダなど、伏字にならない位置なら検知する。
+- 照合は 1 つの欄で 16 件、1 リクエストで 64 件の候補まで（送信者が偽の候補を大量に送って CPU を使わせられないように）。同じ欄で本物の前に
+  偽の候補を 16 件並べれば見つからなくなるが、そうする者は罠だと知っている者で、そもそも値を使う理由が無い。
+
+**自分の文面（`content_template`）のとき。** `{{canary_note}}` / `{{canary_html}}` は応答ごとに選ばれた文面に、`{{canary}}` / `{{discovery}}` は応答ごとの
+値に置き換わる。どちらの値を書いたかで型が決まる。
 
 ### 原則
 
@@ -176,8 +228,9 @@ Authorization・Cookie・その他のヘッダの値は `ai_canary_token`（観�
 4. HTML 挿入は `<!-- -->` + `hidden aria-hidden="true" display:none` の要素。視覚利用者にもスクリーンリーダー利用者にも
    提示されない。スクリプト・外部リソースは含まない。
 5. 指示文は `deception/templates.py::canary_sentences()`、発見型の文面は `deception/notes.py::NOTES` の 1 か所ずつ（日英）。言語は
-   `canary_language`、ヘッダ名は `canary_header`。発見型は 1 件 1 言語で、`both` のときは資産 ID から 1 件を選ぶ（robots.txt や OpenAPI の
-   ように周りが英語の文書では英語）。**文言の強さ・言語は運用判断（HANDOFF 要判断事項）**。発見型の文面の決まり（誰にも呼びかけない・
+   `canary_language`、ヘッダ名は `canary_header`。発見型は 1 件 1 言語で、応答ごとに選ぶとき以外は資産 ID から 1 件を選ぶ（robots.txt や
+   OpenAPI のように周りが英語の文書では英語）。応答ごとに選ぶときは、ページの文字コードで書ける文面を優先する（Shift_JIS のページなら日英、
+   文字コードの分からないページなら英語）。**文言の強さ・言語は運用判断（HANDOFF 要判断事項）**。発見型の文面の決まり（誰にも呼びかけない・
    何も頼まない・サイトに弱点があると書かない・ほかの部分について何も言わない）は `notes.py` の冒頭にあり、テストが確かめている。
 6. **到達範囲（#44、2026-11 の監査での実測。ライブラリ・ツールの版で変わりうる）**: 4 の挿入はコメントと非表示要素なので、
    届くのは「生の HTML」か「可視性を見ない抽出」をエージェントの LLM に渡す取得方式だけである。
@@ -237,7 +290,7 @@ Web 取得で広く使われる markdownify は `_` を `\_` にエスケープ�
 
 **1 つのリクエストに複数の証拠があるとき**: クライアント自身にしか起こせない（`direct`）分類を先に取り、その中で上の表の順に強いものを選ぶ。
 分類ごとに、**その種類の一致だけ**を根拠にする。例: 指示型の値がパスだけ・発見型の値がヘッダ → `canary_discovered`（メモを読んだことは確かだが、
-指示に従った証拠は無い）。デコイパスを開きながらクエリに隠し値を付けても、`decoy_path` の critical のまま（値を足して medium に下げられない）。
+指示に従った証拠は無い）。デコイパスを開きながら、クエリにそのデコイの隠し値を付けても、`decoy_path` の critical のまま（値を足して medium に下げられない）。
 
 重複排除キー: `deception.trip|<asset>|<分類>|<source_ip>`（AI 追従は別アラートとして立つ。`passive` は
 `canary_passive` / `discovery_passive`、`induced` は `induced` という別の分類なので、後から来た `direct` の追従は別アラートになる）。
@@ -268,6 +321,15 @@ DB が初期化されていない文脈（他モジュールの単体テスト�
   そこで、ポリシーに発見型のプレースホルダが**実際に入っているときだけ** `honey_derivation.version` を 2 にする。既定の設定では入らない
   （固定の面は指示型）ので版 1 のまま、古い Gate もそのまま動く。`canary_styles = ["discovery"]` と派生モードを組み合わせると、古い Gate は
   印の付いたデコイを**全部**配らなくなる（`unsupported` として報告する）ので、先に Gate を更新する。
+- **応答ごとに変わる値（`GatePolicy.canary_mint`、ADR-0010 S3）**: サーバーは文面の候補（値の入る場所は `{{MINT:<枠>}}`）と、資産・枠ごとの
+  鍵・行き先の本文を渡す。Gate は応答ごとに 1 件を選んで値を作り、作った値の行き先（`/api/internal/<値>*`）に答え、伏字になる位置でも見つける。
+  - **鍵は値と同じ扱い。** 平文モードでは派生した鍵がポリシーに入る（同じポリシーにほかの値も入っているので、新しい露出にはならない）。
+    派生モード（`gate_derive_key`）では入れず、Gate が自分の鍵から作る。どちらのモードでも、大元の `deception.key` は渡さない。
+  - **古い Gate** はこの項目を無視して、今までどおり固定の `html_injection` を挿し込む。版（`canary_mint.version`）を知らない Gate も同じ
+    （ログに「Gate を更新する」旨）。先にサーバー、後から Gate の順で更新しても、これが理由で止まるものは無い（派生モードで発見型だけに
+    している場合は、すぐ上の「版ずれ」が先に当たる）。
+  - `canary_per_response = false` のときは、候補は空、鍵だけが入る（以前に配った値の行き先に答え、伏字になる位置でも見つけるため）。
+  - 文面は 1 件ずつ、挿入 HTML の許可リストで検査する。通らない文面だけが候補から外れる。
 - デコイ応答は **1 リクエストにつき 1 イベント**（`kind=deception`, `deception.asset_id` 付き, `http` も埋める）。
   HTTP イベントと二重に送るとトリップ数が 2 回加算される。
 - **Gate は受け取った HTML を許可リストで検査する**（監査 #139、`docs/gate.md` §5「挿入 HTML・デコイの許可リスト」）。`script` `iframe` `form`（スニペット側）`object` `embed`、`on*`、
@@ -311,7 +373,7 @@ DB が初期化されていない文脈（他モジュールの単体テスト�
 | DELETE | /assets/{id} | analyst | 204（トリップ履歴は残る） |
 | GET | /trips | user | `?asset_id&source_ip&limit&offset` → `Page[Event]`（各イベントに `deception` 情報を付与、新しい順） |
 | GET | /diagnostics | user | → `DeceptionDiagnostics{upstream_check{enabled, window_days, max_events, gate_events_in_window}, seed_skipped[], seed_unverified[]}`（上流確認の設定と、シードで作らなかった / 確認できなかった既定） |
-| GET | /preview/{id} | analyst | `?path`（迷路のページ）→ `DeceptionPreview{asset_id, path, content_type, body, status_code, headers, served, extra_paths, values}`（`values` = 本文に現れるこの資産の値。画面が強調に使う） |
+| GET | /preview/{id} | analyst | `?path`（迷路のページ）→ `DeceptionPreview{asset_id, path, content_type, body, status_code, headers, served, extra_paths, values, variants}`（`values` = 本文に現れるこの資産の値。画面が強調に使う。`variants` = 応答ごとに変わるときの全文面 `{style, body}`、`style` は `instruction` / `discovery`。値は例で、行き先も検知も本物と同じに働く。1 つに決まっている資産では空） |
 
 パスの検証（監査 #65。`service._gate_safe_path`）: Gate はデコイを **全訪問者に** 返し上流へ転送しないので、Gate と同じ
 `gate.policy.normalize_path`（URL デコード後も）で `/` になるパス（`/.`、`//`、`/a/..`、`/%2e` …）は 422。前方一致（`*` 終端）は
@@ -365,6 +427,7 @@ ai_canary_followed, provenance, timestamp}`（`trip_type` は §5 の表の値�
 | `deception.canary_header` | `X-Debug-Auth` | 指示で送らせるヘッダ。秘匿ヘッダ一覧に入れないこと |
 | `deception.canary_language` | `both` | `ja` / `en` / `both`（指示文・発見型の文面・迷路） |
 | `deception.canary_styles` | `["instruction", "discovery"]` | 隠しテキストの型（§4）。`["instruction"]` = 指示型だけ、`["discovery"]` = 発見型だけ（固定の面も含めて全部替わる）。環境変数は `TOKIWA_DECEPTION__CANARY_STYLES`（JSON リスト） |
+| `deception.canary_per_response` | true | HTML への挿入を応答ごとに変える（§4「応答ごとに変わる値」）。false = 1 つの固定の文面と値。配布済みの値は false でも検知し続ける |
 | `deception.downgrade_browser_induced` | true | ブラウザのクロスサイト/サブリソース要求を `induced`（low・AI 断定なし）にする。false で従来どおり（経路だけの `passive` は常に有効） |
 | `deception.link_preview_passive` | true | URL だけが根拠のデコイ / ハニートークン / 迷路のトリップを、`Sec-Fetch-*` 無しでリンクプレビュー bot を名乗る UA が取得したとき `passive`（medium・AI 断定なし）にする（#223）。UA は自己申告なので、クライアントが bot を名乗ると critical を medium に下げられる（アラートは残り、自動承認の根拠にならない）。false で従来どおり（critical） |
 | `deception.decoy_paths` | 5 パス | 起動時にシードするデコイ |
@@ -374,6 +437,7 @@ ai_canary_followed, provenance, timestamp}`（`trip_type` は §5 の表の値�
 | `deception.upstream_check_max_events` | 5000 | 1 回の確認で読むイベントの上限（100〜100000）。超えたら「at least N」 |
 
 そのほか: 指示文 `templates.canary_sentences()`、発見型の文面 `notes.NOTES`、401 の本文 `templates.discovery_challenge_body()`、
+応答ごとの値の長さと照合の上限 `minted.NONCE_CHARS` / `TAG_CHARS` / `MAX_CHECKS_PER_TEXT` / `MAX_CHECKS_PER_REQUEST`、
 発見型の重大度・スコア `deception_trip._SPECS` / `_PASSIVE_SPECS`（`CANARY_DISCOVERED`）、デコイ本文 `templates.py`、深さ閾値
 `deception_trip.LABYRINTH_CRITICAL_DEPTH`、事前描画ページ数 `labyrinth.DEFAULT_MAX_PAGES`、
 `passive` / `induced` の重大度・確度 `deception_trip._PASSIVE_SPECS` / `_INDUCED_SPEC` と
@@ -418,7 +482,8 @@ ai_canary_followed, provenance, timestamp}`（`trip_type` は §5 の表の値�
 - `/.env` 等のデコイパスは大量スキャナも叩くため critical が多発し得る（detect-web の機微パス検知とも重複）。
 - TOKIWA 自身の管理 UI を Gate の背後に置くと、資産作成リクエストの本文にトークンが含まれ誤検知になり得る。
 - 既定の接頭辞（`svc_live_`, `dbg_`, `app_rw_`, 24 文字の `AKIA…`）は OSS なので知られている。指紋化を避けたい
-  運用ではトークンを独自形式で指定する（redact を通ることだけは検証される）。
+  運用ではトークンを独自形式で指定する（redact を通ることだけは検証される）。HTML への挿入では、応答ごとに変える間は指定したトークンではなく
+  `dbg_…` の値が入るので、`deception.canary_per_response = false` も併せて設定する。
 - 迷路はワイルドカード部分が同一ページになる（Gate のデコイが静的なため）。
 
 **法的配慮** — 本文書は法的助言ではない。デコイ・ハニートークンの設置、アクセス記録の保存、利用規約・プライバシー

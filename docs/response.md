@@ -212,14 +212,15 @@ TODO(verify): 対象ディストリの nft バージョンで上記構文と、�
   期限切れジョブ実行前でも期限を過ぎたものは含めない。
 - `blocked` / `deceive`: アドレスファミリごとに `ipaddress.collapse_addresses`（重複・内包・隣接を統合）、v4 → v6 の昇順。
 - `rate_limited`: 同一キーは最小 rpm（厳しい方）。`tarpit`: 同一キーは最大 ms（上限 30000）。
-- `decoys` / `html_injection`: `tokiwa.deception.policy.build_gate_decoys()` の結果。`html_injection_positions`: `deception.policy.html_injection_positions()`（挿入があるときだけ。version に含む）。`html_injection_exclude_paths`（監査 #223）: `deception.policy.html_injection_exclude_paths()`（挿入があるときだけ。空なら version に含めない）。例外時はデコイ無しで配信（遮断は止めない）。
+- `decoys` / `html_injection`: `tokiwa.deception.policy.build_gate_decoys()` の結果。`html_injection_positions`: `deception.policy.html_injection_positions()`（挿入があるときだけ。version に含む）。`html_injection_exclude_paths`（監査 #223）: `deception.policy.html_injection_exclude_paths()`（挿入があるときだけ。空なら version に含めない）。`canary_mint`（ADR-0010 S3）: `deception.policy.canary_mint()`（応答ごとに変える隠しテキストの候補と鍵。HTML へ挿入する資産があるときだけ。`gate_derive_key` を設定していれば鍵は入らない）。例外時はデコイ無しで配信（遮断は止めない）。
 - `entry_expires_at`（監査 #64）: `{"blocked"|"rate_limited"|"tarpit"|"deceive": {エントリ: expires_at}}`。
   統合されたエントリは寄与した行の **最も遅い** 期限、期限なしの行が 1 つでもあればエントリごと省略（期限なし）。
   Gate は `受信時刻 + (expires_at - generated_at)`（単調時計）でエントリを外すので、サーバーに届かない間
   （fail-static）も、Gate の時計がずれていても TTL を超えて強制しない。古い Gate はこのフィールドを無視する。
 - `version`: 上記内容（`generated_at` を除く。`entry_expires_at` は空でなければ、`html_injection_positions` は挿入があるときに含む）の
   正規化 JSON の SHA-256。内容が同じなら同じ値。同じエントリの期限だけが延びた場合も変わる。デコイの `challenge`（ヘッダが無いときに返す 401。
-  発見型カナリアの着地だけが持つ）は、持つルートがあるときだけ計算に入る（サーバーを更新しただけでは版は変わらない）。
+  発見型カナリアの着地だけが持つ）と `canary_mint` は、あるときだけ計算に入る。`canary_mint` は既定の設定で入るので、これを知らない版から
+  サーバーを更新すると版が 1 度変わり、Gate は次の取得で新しいポリシーを受け取る。版は配った値の数や時刻では変わらない。
 - `ETag: "<version>"` を返す。`If-None-Match` が一致すれば 304（本文なし）。Gate は使わなくてもよい。
 
 ## 6. 通知（`notify/`）

@@ -135,7 +135,7 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
 | GET | /response/suppressions | user | `?active=true&limit&offset` → `Page[ResponseSuppression]`（`active=false` で期限切れ・解除済みも） |
 | POST | /response/suppressions | analyst | `{action_type, target, reason?, suppress_hours? \| suppress_permanent?}` → `ResponseSuppression`（mode=suppress。target 不正は 422） |
 | POST | /response/suppressions/{id}/lift | analyst | → `ResponseSuppression`（解除済みは 409、無ければ 404） |
-| GET | /gate/policy | token:gate | → `GatePolicy`（`ETag: "<version>"`、`If-None-Match` 一致で 304。現在の設定で拒否される active 行は含めない。`entry_expires_at` = セクション別のエントリ期限（#64））。200 / 304 とも取得を Gate（トークン + 送信元アドレス）ごとに記録（`gate_polls` テーブル）。署名は応答ヘッダ（Ed25519）。リクエストヘッダ `X-Tokiwa-Policy-Envelope: 1` を付けると、サーバーに ML-DSA-65 鍵があるとき本文が **封筒**（`application/vnd.tokiwa.policy-envelope+json`: `policy_b64` + Ed25519 / ML-DSA-65 の署名 + ML-DSA 公開鍵。#244、docs/gate.md §5）になる。付けない Gate には従来の応答。`GET /gate/policy-key` は任意項目 `mldsa65_pin` を返す |
+| GET | /gate/policy | token:gate | → `GatePolicy`（`ETag: "<version>"`、`If-None-Match` 一致で 304。現在の設定で拒否される active 行は含めない。`entry_expires_at` = セクション別のエントリ期限（#64）。`canary_mint` = 応答ごとに変える隠しテキストの候補と鍵（ADR-0010 S3、docs/deception.md §6））。200 / 304 とも取得を Gate（トークン + 送信元アドレス）ごとに記録（`gate_polls` テーブル）。署名は応答ヘッダ（Ed25519）。リクエストヘッダ `X-Tokiwa-Policy-Envelope: 1` を付けると、サーバーに ML-DSA-65 鍵があるとき本文が **封筒**（`application/vnd.tokiwa.policy-envelope+json`: `policy_b64` + Ed25519 / ML-DSA-65 の署名 + ML-DSA 公開鍵。#244、docs/gate.md §5）になる。付けない Gate には従来の応答。`GET /gate/policy-key` は任意項目 `mldsa65_pin` を返す |
 | GET | /gate/status | user | → `GateStatus`（`schemas/gate_status.py`）: `{generated_at, current_version, stale_after_seconds, gates:[{token_name, source_ip, first_seen, last_seen, last_version, last_status, fetch_count, current, stale}], actions:[{action_id, active_since, gates_applied, gates_applied_fresh, last_applied_at}]}`。`actions` は有効な Gate 系アクション（block_ip / rate_limit / tarpit / deceive）ごとに「有効化後にポリシーを取得した Gate 数」。`stale` は最終取得から `stale_after_seconds`（max(120, gate.policy_refresh_seconds×12)）超 |
 
 ## デセプション（`routes/deception.py`）
@@ -146,7 +146,7 @@ top_* の count = アラートの重複排除カウント合計。テーブル�
 | GET | /deception/diagnostics | user | → `DeceptionDiagnostics`（`{upstream_check{enabled, window_days, max_events, gate_events_in_window}, seed_skipped[], seed_unverified[]}`） |
 | DELETE | /deception/assets/{id} | analyst | 204 |
 | GET | /deception/trips | user | `?asset_id&source_ip&limit&offset` → `Page[Event]`（トリップしたイベント。`deception` 情報付き） |
-| GET | /deception/preview/{id} | analyst | `?path` → `DeceptionPreview`（`{asset_id, path, content_type, body, status_code, headers, served, extra_paths, values}`。`values` = `body` に現れるこの資産の値〔カナリア値・ハニートークン〕。画面が強調に使う。ADR-0010 S3 より前のサーバーには無い） |
+| GET | /deception/preview/{id} | analyst | `?path` → `DeceptionPreview`（`{asset_id, path, content_type, body, status_code, headers, served, extra_paths, values, variants}`。`values` = 表示する本文に現れるこの資産の値〔カナリア値・ハニートークン〕。画面が強調に使う。`variants` = `[{style: instruction\|discovery, body}]`、HTML への挿入が応答ごとに変わるときの全文面〔値は例〕。`body` はその場合も固定の 1 件〔`canary_per_response` を知らない Gate が入れるもの〕。どちらも ADR-0010 S3 より前のサーバーには無い） |
 
 ## 通知（`routes/notify.py`）
 | GET | /notify/channels | admin | → `NotificationChannel[]`（秘密はマスク） |

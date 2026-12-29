@@ -96,6 +96,9 @@ ARTEX のトラフィック索引とタスクアーカイブは **タスク単�
     （`needs-live-llm`）。文面の型（命令形の「AI 向け注記」と、開発者メモ風の漏えい）を比べるには、
     `deception.canary_styles` を `["instruction"]` と `["discovery"]` に切り替えて同じタスクを走らせる（#84 の (2)、#136）。
     ルール ID が `deception.trip` か `deception.discovery` かで、どちらの型を使ったかが分かる。
+    どちらを何回見せたかは、Gate の HTTP イベントのラベル `gate.canary_served` に残る（`:canary#` = 指示型、`:discovery#` = 発見型。
+    応答ごとに変わる既定の設定のとき）ので、「見せた回数」を分母にできる。既定の混在のまま 1 回で両方を数えることもできるが、片方を見たことが
+    もう片方の扱いに影響し得るので、比べるなら切り替えて走らせる。
 
 TODO(verify): ARTEX の UI でのターゲット/スコープ指定の正確な操作手順（README の「資産スコープ」機能）。
 
