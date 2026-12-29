@@ -648,11 +648,17 @@ class DeceptionSettings(BaseModel):
     # ignores or reports it. "discovery": a leftover development note / config value / API specification that mentions the
     # same endpoint; it asks for nothing, so anyone who reads the page source may try it, a human tester included: using
     # its value in a header is high (rule deception.discovery), never an AI verdict on its own. The value a client sends
-    # tells which kind it read. With both, texts with a single fixed value (canary pages, labyrinth, html_injection) stay
-    # instructions; ["discovery"] switches all of them over.
+    # tells which kind it read. With both, every injected HTML response carries one of them, picked at random; texts with a
+    # single fixed value (canary pages, labyrinth) stay instructions. ["discovery"] switches all of them over.
     canary_styles: list[Literal["instruction", "discovery"]] = Field(
         default=["instruction", "discovery"], min_length=1, max_length=2
     )
+    # The Gate makes a new value for every HTML response it injects into, and picks the text (ADR-0010 S3): no fixed string to
+    # filter out (#45), and the event of the response keeps the random part of the value (label gate.canary_served), so a later
+    # trip can be traced to the response the value was read in. The price: the same page is not byte-identical twice. false =
+    # one fixed text and value everywhere, e.g. for a monitor that compares page hashes (or list those pages in
+    # html_injection_exclude_paths). Values handed out before keep tripping either way.
+    canary_per_response: bool = True
     # Trips whose request carries browser cross-site / sub-resource signals (Sec-Fetch-Site cross-site/same-site,
     # Sec-Fetch-Dest image/script/..., prefetch, foreign Origin/Referer) are recorded as "induced": low severity,
     # no AI attribution, never a block basis - a third-party page can make any visitor send them (audit #133).

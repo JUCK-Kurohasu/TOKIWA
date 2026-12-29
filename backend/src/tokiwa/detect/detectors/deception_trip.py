@@ -387,6 +387,7 @@ class DeceptionTripDetector(Detector):
                 "trip_type": trip.trip_type.value,
                 "ai_canary_followed": trip.ai_followed,
                 "token": trip.token,
+                "canary_nonce": trip.nonce,
                 "fields": trip.fields,
                 "slots": trip.slots,
                 "path": path,

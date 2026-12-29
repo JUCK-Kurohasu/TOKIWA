@@ -228,11 +228,11 @@ def test_own_templates_choose_the_value(make_asset: MakeAsset) -> None:
 
 def test_preview_shows_what_is_served(make_asset: MakeAsset) -> None:
     a = make_asset(DeceptionKind.AI_CANARY)
-    site = _site([a], canary_styles=["discovery"])
+    site = _site([a], canary_styles=["discovery"], canary_per_response=False)
     p = render.preview(a, site)
     assert p.served and p.body == render.html_injection(site)
     assert p.values == [_values(a)[Slot.DISCOVERY]]  # what the UI marks: not the asset's token here
-    assert render.preview(a, _site([a])).values == [a.token]
+    assert render.preview(a, _site([a], canary_per_response=False)).values == [a.token]
     env = make_asset(DeceptionKind.DECOY_PATH, "/.env")
     shown = render.preview(env, _site([env]))
     assert env.token in shown.values and all(v in shown.body for v in shown.values)

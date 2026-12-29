@@ -11,6 +11,8 @@ setting, never read from the policy) and fills the placeholders in when it insta
 * placeholders without a declaration (or of a version / a slot this Gate does not know) -> not served either.
 
 Whatever the case, a placeholder is never served as text. Content without placeholders is served as before.
+
+``canary_mint`` (ADR-0010 S3) follows the same rules: in this mode it comes without keys, and the Gate derives them.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import logging
 from dataclasses import dataclass
 
 from tokiwa.config import ConfigError, DeceptionSettings, strict_config_enabled
+from tokiwa.deception import minted
 from tokiwa.deception.gate_derive import (
     SUPPORTED_VERSIONS,
     GateDeriveError,
@@ -30,7 +33,7 @@ from tokiwa.deception.gate_derive import (
     substitute,
 )
 from tokiwa.deception.tokens import Slot
-from tokiwa.schemas.honey import HoneyRef
+from tokiwa.schemas.honey import CanaryMint, HoneyRef, MintKind
 from tokiwa.schemas.response import DecoyRoute, GatePolicy
 
 log = logging.getLogger(__name__)
@@ -110,12 +113,42 @@ def _resolve_ref(ref: HoneyRef, key: bytes) -> HoneyRef:
         return ref
 
 
+def _mint_needs_key(mint: CanaryMint | None) -> bool:
+    """Does making values per response take the Gate's own key? (Plain mode: the keys are in the policy.)"""
+    return mint is not None and (
+        any(k.key is None for k in mint.kinds) or any(has_placeholder(text.html) for text in mint.texts)
+    )
+
+
+def _resolve_mint(mint: CanaryMint, key: bytes) -> CanaryMint:
+    """The keys the policy leaves out, and other honey values in an operator's own template; a slot this Gate does not know
+    keeps no key, so nothing is made for it."""
+
+    def with_key(kind: MintKind) -> MintKind:
+        if kind.key is not None:
+            return kind
+        try:
+            derived = minted.derive_key(key, kind.asset_id, Slot(kind.slot))
+        except ValueError:
+            return kind
+        return kind.model_copy(update={"key": derived.hex()})
+
+    texts = [
+        t.model_copy(update={"html": substitute(t.html, key)})
+        for t in mint.texts
+        if not has_unknown_placeholder(t.html)
+    ]
+    return mint.model_copy(update={"kinds": [with_key(k) for k in mint.kinds], "texts": texts})
+
+
 def materialize(policy: GatePolicy, honey: HoneyKey) -> Materialized:
     """Resolve the placeholders of ``policy`` with the Gate's key. Pure; the input is not modified."""
     carrying = [r for r in policy.decoys if _route_has_placeholder(r)]
+    mint = policy.canary_mint
+    mint_needs_key = _mint_needs_key(mint)
     snippet = has_placeholder(policy.html_injection)
     declared = policy.honey_derivation
-    if not carrying and not snippet:
+    if not carrying and not snippet and not mint_needs_key:
         return Materialized(policy, OK if declared is not None and honey.key is not None else OFF)
 
     problem: str | None = None
@@ -156,7 +189,10 @@ def materialize(policy: GatePolicy, honey: HoneyKey) -> Materialized:
         if snippet:
             update["html_injection"] = None
             update["html_injection_positions"] = None
-        return Materialized(policy.model_copy(update=update), state, problem, len(carrying) + int(snippet))
+        if mint_needs_key:
+            update["canary_mint"] = None
+        dropped = len(carrying) + int(snippet or mint_needs_key)
+        return Materialized(policy.model_copy(update=update), state, problem, dropped)
 
     assert honey.key is not None
     key = honey.key
@@ -166,4 +202,6 @@ def materialize(policy: GatePolicy, honey: HoneyKey) -> Materialized:
     }
     if snippet and policy.html_injection:
         update["html_injection"] = substitute(policy.html_injection, key)
+    if mint is not None:
+        update["canary_mint"] = _resolve_mint(mint, key)
     return Materialized(policy.model_copy(update=update), OK)

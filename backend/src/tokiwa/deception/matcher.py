@@ -22,6 +22,9 @@ seen anywhere else is "observed" (strong, but a human could have copied it).
 instruction to AI agents. Using it means "read hidden content and used it", which a human tester does too, so it is never
 an AI verdict on its own - whatever the form (header, path, anywhere else).
 
+A canary value is either one of the asset's stored ones (looked up) or one the Gate made for a single response (recognised by
+its MAC, :mod:`tokiwa.deception.minted`). Both count the same; the second one also says in which response it was read.
+
 How much a trip is worth also depends on whether a third party could have made the client send it
 (:mod:`tokiwa.deception.provenance`, audit #133): ``Trip.provenance`` is ``direct`` (decisive, e.g. the canary
 header), ``passive`` (canary value only in link-reachable fields such as the path) or ``induced`` (browser
@@ -39,7 +42,7 @@ from enum import StrEnum
 from urllib.parse import unquote, unquote_plus
 
 from tokiwa.config import DeceptionSettings
-from tokiwa.deception import labyrinth
+from tokiwa.deception import labyrinth, minted
 from tokiwa.deception.gate_derive import derive_value, usable_id
 from tokiwa.deception.honey_label import HoneyHit, trusted_hits
 from tokiwa.deception.provenance import (
@@ -103,6 +106,8 @@ class TokenRef:
     asset: IndexedAsset
     slot: Slot
     value: str
+    # The random part of a value that was made for one response (:mod:`tokiwa.deception.minted`); None = a stored value.
+    nonce: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +118,7 @@ class TokenMatch:
     via_gate_label: bool = (
         False  # found by the Gate in the raw request (it is masked in the event), not in the event
     )
+    nonce: str | None = None  # as in TokenRef
 
 
 @dataclass
@@ -137,14 +143,25 @@ class Trip:
         return any(m.via_gate_label for m in self.matches)
 
     @property
-    def token(self) -> str | None:
-        """The value to show for this trip: one of the kind the classification rests on, when there is one."""
+    def _shown(self) -> TokenMatch | None:
+        """The match to show for this trip: one of the kind the classification rests on, when there is one."""
         first = Slot.DISCOVERY if self.trip_type == TripType.CANARY_DISCOVERED else Slot.CANARY
         for slot in (first, Slot.CANARY, Slot.DISCOVERY):
             for m in self.matches:
                 if m.slot == slot:
-                    return m.value
-        return self.matches[0].value if self.matches else None
+                    return m
+        return self.matches[0] if self.matches else None
+
+    @property
+    def token(self) -> str | None:
+        """The value to show for this trip (its random part only when the event does not hold the value)."""
+        return m.value if (m := self._shown) is not None else None
+
+    @property
+    def nonce(self) -> str | None:
+        """The random part of :attr:`token` when it was made for one response: the event of the response the value was read in
+        has the same one in its label ``gate.canary_served``."""
+        return m.nonce if (m := self._shown) is not None else None
 
     @property
     def fields(self) -> list[str]:
@@ -194,8 +211,10 @@ class DeceptionIndex:
         downgrade_induced: bool = True,
         canaries_served: bool = True,
         link_preview_passive: bool = True,
+        mint: minted.MintIndex | None = None,
     ) -> None:
         self.tokens = tokens
+        self.mint = mint or minted.MintIndex()  # recognises the values the Gate makes per response
         # (asset id, slot) -> the value the server knows for it, for the Gate's label (#29). The first registered wins:
         # the Gate-derived value of the active key, else the one of the stored token.
         self.by_slot: dict[tuple[str, Slot], TokenRef] = {}
@@ -212,9 +231,9 @@ class DeceptionIndex:
         values = sorted((v for v in tokens if len(v) >= MIN_TOKEN_LEN), key=len, reverse=True)
         # Case-insensitive (#30): an LLM re-typing a 24-char random value, or a pipeline lower-casing a header,
         # must not lose the trip. ``_canonical`` maps the case-folded match back to the stored value.
-        self._canonical: dict[str, str] = {}
+        self._canonical: dict[str, TokenRef] = {}
         for v in values:
-            self._canonical.setdefault(v.casefold(), v)
+            self._canonical.setdefault(v.casefold(), tokens[v])
         self._pattern = re.compile("|".join(re.escape(v) for v in values), re.IGNORECASE) if values else None
 
     @property
@@ -240,8 +259,13 @@ class DeceptionIndex:
         ``gate_keys`` (audit #233): the Gate derives its values from (key, slot, asset id) instead of the stored token
         (:mod:`tokiwa.deception.gate_derive`), so those values - for every key given, active and retired - are indexed
         too. The values of the stored token stay indexed: they still trip wherever they leak from.
+
+        Values the Gate makes per response (:mod:`tokiwa.deception.minted`) are not in a list; every key above can have made
+        them, for every canary asset - also one that has a path of its own now or whose text is no longer served.
         """
         keys = list(dict.fromkeys([key, *older_keys]))
+        roots = list(dict.fromkeys([*gate_keys, *keys]))
+        mint_keys: list[tuple[str, str, bytes]] = []
         tokens: dict[str, TokenRef] = {}
         exact: dict[str, IndexedAsset] = {}
         prefixes: list[tuple[str, IndexedAsset]] = []
@@ -265,6 +289,12 @@ class DeceptionIndex:
                     for slot, value in honey_values(ia.kind, ia.token, k).items():
                         tokens.setdefault(value, TokenRef(ia, slot, value))
             if ia.kind == DeceptionKind.AI_CANARY:
+                if usable_id(ia.id):
+                    mint_keys += [
+                        (ia.id, slot.value, minted.derive_key(root, ia.id, slot))
+                        for root in roots
+                        for slot in minted.SLOTS
+                    ]
                 continue  # fetching a canary page is not a trip; only using the value is
             if ia.kind == DeceptionKind.LABYRINTH:
                 base = labyrinth.normalize_base(ia.path, settings.labyrinth_prefix)
@@ -284,21 +314,24 @@ class DeceptionIndex:
             downgrade_induced=settings.downgrade_browser_induced,
             canaries_served=settings.ai_canaries,
             link_preview_passive=settings.link_preview_passive,
+            mint=minted.MintIndex(mint_keys),
         )
 
-    def resolve(self, value: str) -> TokenRef | None:
-        """Whose value it is (a value as :meth:`find_tokens` returns it), or None. The one place that decides it."""
-        return self.tokens.get(value)
+    def find(self, text: str, memo: minted.Memo | None = None) -> list[TokenRef]:
+        """The honey values in ``text``, in any case, and whose they are. The one place that decides it.
 
-    def find_tokens(self, text: str) -> list[str]:
-        """Known values in ``text`` (case-insensitive), returned as stored (what :meth:`resolve` takes)."""
-        if self._pattern is None or not text:
-            return []
-        out = []
-        for m in self._pattern.finditer(text):
-            value = self._canonical.get(m.group(0).casefold())
-            if value is not None:
-                out.append(value)
+        ``memo``: one dict per event, see :meth:`tokiwa.deception.minted.MintIndex.find`.
+        """
+        out: list[TokenRef] = []
+        if not text:
+            return out
+        if self._pattern is not None:
+            for m in self._pattern.finditer(text):
+                ref = self._canonical.get(m.group(0).casefold())
+                if ref is not None:
+                    out.append(ref)
+        for hit in self.mint.find(text, memo):
+            out.append(TokenRef(self.assets[hit.asset_id], Slot(hit.slot), hit.value, hit.nonce))
         return out
 
     def match_path(self, path: str) -> tuple[IndexedAsset | None, int | None]:
@@ -376,7 +409,9 @@ def _add_label_matches(event: Event, index: DeceptionIndex, accs: dict[str, _Acc
         acc = accs.setdefault(ref.asset.id, _Acc(ref.asset))
         if any(m.slot == slot and m.field == fname for m in acc.matches):
             continue
-        acc.matches.append(TokenMatch(slot, fname, ref.value, via_gate_label=True))
+        # Of a value made for one response the label only has the random part, and that is all there is to show.
+        shown = f"{minted.PREFIX}{hit.nonce}..." if hit.nonce else ref.value
+        acc.matches.append(TokenMatch(slot, fname, shown, via_gate_label=True, nonce=hit.nonce or None))
 
 
 def _unescape(text: str) -> str:
@@ -445,10 +480,8 @@ def canary_header_attempt(event: Event, index: DeceptionIndex) -> str | None:
     value = next((v for k, v in h.headers.items() if k.lower() == index.canary_header), "").strip()
     if not value or value.startswith("[REDACTED"):
         return None
-    for v in index.find_tokens(_unescape(value)):
-        ref = index.resolve(v)
-        if ref is not None and ref.slot in (Slot.CANARY, Slot.DISCOVERY):
-            return None
+    if any(ref.slot in _HIDDEN_VALUE_SLOTS for ref in index.find(_unescape(value))):
+        return None
     return value
 
 
@@ -545,17 +578,15 @@ def match_event(event: Event, index: DeceptionIndex) -> list[Trip]:
         return []
     accs: dict[str, _Acc] = {}
     seen: set[tuple[str, str]] = set()
+    memo: minted.Memo = {}
     for fname, text in iter_fields(event):
         for variant in _variants(text):
-            for value in index.find_tokens(variant):
-                if (fname, value) in seen:
+            for ref in index.find(variant, memo):
+                if (fname, ref.value) in seen:
                     continue
-                seen.add((fname, value))
-                ref = index.resolve(value)
-                if ref is None:
-                    continue
+                seen.add((fname, ref.value))
                 acc = accs.setdefault(ref.asset.id, _Acc(ref.asset))
-                acc.matches.append(TokenMatch(ref.slot, fname, value))
+                acc.matches.append(TokenMatch(ref.slot, fname, ref.value, nonce=ref.nonce))
     _add_label_matches(event, index, accs)
     if event.http is not None and event.http.path:
         asset, depth = index.match_path(event.http.path)

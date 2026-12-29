@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -68,6 +69,13 @@ class DeceptionDiagnostics(BaseModel):
     seed_unverified: list[str] = Field(default_factory=list)
 
 
+class DeceptionPreviewVariant(BaseModel):
+    """One of the hidden texts a response may carry (``deception.canary_per_response``)."""
+
+    style: Literal["instruction", "discovery"]
+    body: str
+
+
 class DeceptionPreview(BaseModel):
     """GET /deception/preview/{id}: exactly what the Gate serves for the asset (or injects, path=None)."""
 
@@ -85,3 +93,6 @@ class DeceptionPreview(BaseModel):
     # The asset's values (canary, honeytoken) that occur in ``body``: what the UI marks. Not only ``token`` - with
     # ``gate_derive_key`` or a development note (ADR-0010 S3) the text holds another value.
     values: list[str] = Field(default_factory=list)
+    # Hidden text of upstream pages: the Gate picks one of these per response and makes a new value for it (``body`` is the
+    # first). The value shown is a valid example: a request that uses it trips. Empty = the text is always ``body``.
+    variants: list[DeceptionPreviewVariant] = Field(default_factory=list)

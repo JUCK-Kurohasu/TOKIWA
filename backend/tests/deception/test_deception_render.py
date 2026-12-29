@@ -246,7 +246,8 @@ def test_preview_matches_served_body(make_asset: MakeAsset) -> None:
     p = render.preview(decoy, site)
     assert p.served and p.path == "/.env" and p.body == routes[0].body
     assert p.extra_paths and p.extra_paths[0].startswith("/api/internal/dbg_")
-    pc = render.preview(canary, site)
+    # without a text per response (test_canary_mint has the preview of those)
+    pc = render.preview(canary, _site([decoy, canary], canary_per_response=False))
     assert pc.path is None and pc.content_type.startswith("text/html") and html == pc.body
     disabled = make_asset(DeceptionKind.DECOY_PATH, "/x.sql", enabled=False)
     pd = render.preview(disabled, site)

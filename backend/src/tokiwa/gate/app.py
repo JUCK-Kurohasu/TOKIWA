@@ -44,6 +44,7 @@ from starlette.routing import Mount, Route
 
 from tokiwa.config import ConfigError, GateSettings, RedactionSettings, get_settings, strict_config_enabled
 from tokiwa.credential_ref import CredentialRefError, CredentialRefs
+from tokiwa.deception.honey_label import SERVED_LABEL
 from tokiwa.gate.capture import EventBuilder, Exchange, mime_type
 from tokiwa.gate.honey import honey_key_from
 from tokiwa.gate.honeyscan import HoneyScanner
@@ -64,11 +65,11 @@ from tokiwa.gate.policy import (
 from tokiwa.gate.proxy import (
     HOP_BY_HOP,
     HTTPX_FRAMING,
-    LEGACY_POSITIONS,
     ROUTE_OVERRIDE_HEADERS,
     Headers,
     UpstreamTarget,
     decode_content,
+    document_charset,
     encode_snippet,
     forwarded_request_headers,
     inject_html,
@@ -799,15 +800,12 @@ class Gate:
         self, scope: Scope, receive: Receive, send: Send, ex: Exchange, policy: CompiledPolicy
     ) -> None:
         url, target = self.target.resolve(raw_path_of(scope), scope.get("query_string", b""))
-        # Injection for this request: the policy carries a snippet AND the Gate-normalised path is not under one of
+        # Injection for this request: the policy carries hidden HTML AND the Gate-normalised path is not under one of
         # deception.html_injection_exclude_paths (#223). Decided before the request headers are built: an excluded
         # page also keeps the client's own Accept-Encoding, so the upstream's bytes pass through exactly as they are.
-        snippet = policy.html_injection
-        if (
-            snippet is not None
-            and policy.html_injection_exclude.match(ex.path, _raw_target(scope)) is not None
-        ):
-            snippet = None
+        inject = policy.injects
+        if inject and policy.html_injection_exclude.match(ex.path, _raw_target(scope)) is not None:
+            inject = False
             ex.tag("gate:inject_excluded")
         pass_through = self._pass_through
         if pass_through and self._proxy_peers is not None and parse_ip(ex.peer_ip) not in self._proxy_peers:
@@ -820,7 +818,7 @@ class Gate:
             trust_forwarded_for=ex.forwarded_trusted,
             preserve_host=self.options.preserve_host,
             upstream_host=self.target.host_header,
-            restrict_encoding=snippet is not None,
+            restrict_encoding=inject,
             client_ip=ex.client_ip,
             pass_through=pass_through,
         )
@@ -880,11 +878,9 @@ class Gate:
                 resp_headers.append((b"content-length", str(len(response.content)).encode()))
             content_type = response.headers.get("content-type")
             ex.response_content_type = content_type
-            verdict = self._injection_verdict(ex, response, content_type) if snippet else "no"
-            if verdict == "yes" and snippet:
-                await self._send_injected(
-                    send, ex, response, resp_headers, snippet, policy.html_injection_positions
-                )
+            verdict = self._injection_verdict(ex, response, content_type) if inject else "no"
+            if verdict == "yes":
+                await self._send_injected(send, ex, response, resp_headers, policy)
             else:
                 if verdict == "too_large":
                     ex.tag("gate:inject_skipped")
@@ -979,8 +975,7 @@ class Gate:
         ex: Exchange,
         response: httpx.Response,
         headers: Headers,
-        snippet: str,
-        positions: tuple[str, ...] = LEGACY_POSITIONS,
+        policy: CompiledPolicy,
     ) -> None:
         limit = self.options.max_inject_bytes
         raw = bytearray()
@@ -1007,15 +1002,20 @@ class Gate:
         content_type = response.headers.get("content-type")
         encoding = b", ".join(v for k, v in headers if k == b"content-encoding").decode("latin-1")
         decoded = decode_content(body, encoding, limit)
-        injected = (
-            inject_html(decoded, encode_snippet(snippet, content_type, decoded), positions)
-            if decoded is not None
-            else None
-        )
+        injected: bytes | None = None
+        served = ""
+        if decoded is not None:
+            snippet, served = policy.hidden_html(document_charset(content_type, decoded))
+            injected = inject_html(
+                decoded, encode_snippet(snippet, content_type, decoded), policy.html_injection_positions
+            )
         if injected is None:
             ex.tag("gate:inject_skipped")
         else:
             ex.tag("gate:html_injected")
+            # Which values this response carries: a later trip with the same random part was read here (ADR-0010 S3).
+            if served:
+                ex.labels[SERVED_LABEL] = served
             # Body changed: recompute length, drop encoding (we serve it decoded) and validators of the old body.
             stale = {b"content-length", b"content-encoding", b"etag", b"content-md5", b"digest"}
             headers = [(k, v) for k, v in headers if k not in stale]

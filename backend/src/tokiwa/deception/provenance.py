@@ -237,6 +237,4 @@ def decisive_canary_hit(event: Event) -> bool:
         # No index yet, so nothing says which kind of text the value comes from. The header name alone is decisive only
         # while nothing but the instruction names it.
         return "discovery" not in cfg.canary_styles
-    return any(
-        (ref := index.resolve(v)) is not None and ref.slot == Slot.CANARY for v in index.find_tokens(value)
-    )
+    return any(ref.slot == Slot.CANARY for ref in index.find(value))

@@ -184,7 +184,8 @@ async def test_api_crud_preview_and_permissions(
     assert pv["path"] == "/.pgpass" and asset["token"] in pv["body"] and pv["served"] is True
     html_canary = next(a for a in seeded if a["kind"] == "ai_canary" and a["path"] is None)
     pv = (await client.get(f"{API}/preview/{html_canary['id']}", headers=admin_headers)).json()
-    assert pv["path"] is None and html_canary["token"] in pv["body"] and "aria-hidden" in pv["body"]
+    assert pv["path"] is None and pv["values"][0] in pv["body"] and "aria-hidden" in pv["body"]
+    assert html_canary["token"] not in pv["body"]  # the Gate makes a new value for every response
 
     r = await client.patch(f"{API}/assets/{asset['id']}", json={"enabled": False}, headers=admin_headers)
     assert r.status_code == 200 and r.json()["enabled"] is False
