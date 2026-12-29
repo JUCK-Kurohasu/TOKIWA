@@ -139,13 +139,22 @@ export interface DeceptionAssetIn {
   enabled?: boolean;
 }
 
+/** One of the hidden texts the Gate picks from for each response (ADR-0010 S3). */
+export interface DeceptionPreviewVariant {
+  /** instruction = addressed to AI agents; discovery = looks like a leftover development note */
+  style: "instruction" | "discovery";
+  body: string;
+}
+
 /** GET /deception/preview/{id} */
 export interface DeceptionPreview {
   path: string | null;
   content_type: string;
   body: string;
-  /** The asset's values that occur in `body` (absent from a server older than ADR-0010 S3). */
+  /** The asset's values that occur in `body` or `variants` (absent from a server older than ADR-0010 S3). */
   values?: string[];
+  /** Every text a response may carry, with an example value (`body` is the first). Empty or absent: always `body`. */
+  variants?: DeceptionPreviewVariant[];
 }
 
 export const ALERT_STATUSES: AlertStatus[] = [

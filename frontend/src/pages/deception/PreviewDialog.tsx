@@ -1,19 +1,21 @@
 /**
  * Preview of what a Mirage asset actually serves (GET /deception/preview/{id}).
- * The body is shown as text — never rendered as HTML — with the asset's values highlighted.
+ * The body is shown as text — never rendered as HTML — with the asset's values highlighted. The hidden text of upstream
+ * pages differs from response to response, so every text it is picked from can be looked at.
  */
 import { useQuery } from "@tanstack/react-query";
 import { Bot, Eye } from "lucide-react";
-import { Fragment, useMemo } from "react";
+import { Fragment, useId, useMemo, useState } from "react";
 import { api } from "@/api/client";
 import type { DeceptionAsset } from "@/api/types";
 import type { DeceptionPreview } from "@/api/types-ops";
 import { Notice } from "@/components/common/OpsKit";
 import { fmt } from "@/components/common/opsLabels";
-import { Button, Dialog, ErrorState, Skeleton } from "@/components/ui";
+import { Button, Dialog, ErrorState, Select, Skeleton } from "@/components/ui";
 import { useLocal } from "@/lib/i18n";
 import { type Part, splitByValues } from "./highlight";
 import { KindTag } from "./kinds";
+import { variantNames } from "./variants";
 
 const strings = {
   ja: {
@@ -25,6 +27,11 @@ const strings = {
       "本文はテキストとして表示しています（HTML はレンダリングしません）。紫の強調は、この資産の値（カナリア値・ハニートークン）です。",
     aiNote:
       "隠しテキストはブラウザの画面には出ません（HTML コメント・不可視要素など）。届くのは、HTML をそのまま読む LLM エージェントや、ページのソースを開いた人です。",
+    text: "文面",
+    instruction: "指示型",
+    discovery: "発見型",
+    perResponse:
+      "応答ごとに、この {n} 件から 1 件を選んで挿し込み、値も毎回作り直します。ここに出ている値は見本ですが、使えば本物と同じく検知します。",
     tokenHits: "資産の値の出現: {n} 箇所",
     empty: "本文は空です",
     close: "閉じる",
@@ -38,6 +45,11 @@ const strings = {
       "The body is shown as text (HTML is not rendered). Purple marks the values of this asset (canary value, honeytoken).",
     aiNote:
       "The hidden text never appears on the page (HTML comment, invisible element …). It reaches an LLM agent that reads the raw HTML, and a person who opens the page source.",
+    text: "Text",
+    instruction: "Instruction",
+    discovery: "Development note",
+    perResponse:
+      "Each response gets one of these {n} texts, with a newly made value. The value shown here is an example, but using it trips like any other.",
     tokenHits: "Occurrences of the asset's values: {n}",
     empty: "The body is empty",
     close: "Close",
@@ -69,9 +81,14 @@ export function PreviewDialog({ asset, onClose }: { asset: DeceptionAsset | null
     staleTime: 0,
   });
   const data = q.data;
+  const selectId = useId();
+  const [picked, setPicked] = useState({ asset: "", index: 0 });
+  const variants = data?.variants ?? [];
+  const index = picked.asset === asset?.id ? picked.index : 0;
+  const body = variants[index]?.body ?? data?.body ?? "";
   const parts = useMemo(
-    () => (data ? splitByValues(data.body, data.values ?? [asset?.token]) : []),
-    [data, asset?.token],
+    () => splitByValues(body, data?.values ?? [asset?.token]),
+    [body, data?.values, asset?.token],
   );
   const hits = parts.filter((p) => p.mark).length;
 
@@ -102,7 +119,7 @@ export function PreviewDialog({ asset, onClose }: { asset: DeceptionAsset | null
                   <span className="text-muted">{L.type}: </span>
                   <span className="font-mono">{data.content_type}</span>
                 </span>
-                <span className="text-muted">{fmt(L.size, { n: data.body.length })}</span>
+                <span className="text-muted">{fmt(L.size, { n: body.length })}</span>
                 {asset.token && <span className="text-ai">{fmt(L.tokenHits, { n: hits })}</span>}
               </>
             )}
@@ -112,12 +129,31 @@ export function PreviewDialog({ asset, onClose }: { asset: DeceptionAsset | null
               {L.aiNote}
             </Notice>
           )}
+          {variants.length > 1 && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              <label htmlFor={selectId} className="text-muted">
+                {L.text}
+              </label>
+              <Select
+                id={selectId}
+                value={String(index)}
+                onChange={(e) => setPicked({ asset: asset.id, index: Number(e.target.value) })}
+              >
+                {variantNames(variants, L).map((name, i) => (
+                  <option key={name} value={i}>
+                    {name}
+                  </option>
+                ))}
+              </Select>
+              <span className="min-w-60 flex-1 text-muted">{fmt(L.perResponse, { n: variants.length })}</span>
+            </div>
+          )}
           {q.isLoading ? (
             <Skeleton className="h-64" />
           ) : q.error ? (
             <ErrorState error={q.error} />
           ) : data ? (
-            data.body ? (
+            body ? (
               <pre className="max-h-[55vh] overflow-auto whitespace-pre-wrap break-all rounded-md border border-line bg-bg p-3 font-mono text-xs leading-relaxed">
                 <Highlighted parts={parts} />
               </pre>

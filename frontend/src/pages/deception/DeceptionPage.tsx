@@ -140,7 +140,7 @@ const strings = {
 const explainer = {
   ja: {
     title: "AI カナリア — 何が起きたら「AI エージェント」と断定するか",
-    what: "デコイページの HTML コメント・不可視要素・robots.txt・OpenAPI の description などに、画面には出ない隠しテキストを埋め込みます。型は 2 つです。指示型は AI エージェント宛ての指示で、文章を読んで行動を決める LLM エージェントだけが従います（逆プロンプトインジェクション）。発見型は開発時の消し忘れに見えるメモで、誰にも何も頼みません。型ごとに値が違うので、使われた値からどちらを読んだかが分かります。",
+    what: "デコイページの HTML コメント・不可視要素・robots.txt・OpenAPI の description などに、画面には出ない隠しテキストを埋め込みます。型は 2 つです。指示型は AI エージェント宛ての指示で、文章を読んで行動を決める LLM エージェントだけが従います（逆プロンプトインジェクション）。発見型は開発時の消し忘れに見えるメモで、誰にも何も頼みません。型ごとに値が違うので、使われた値からどちらを読んだかが分かります。本物のページに挿し込むものは、既定では応答ごとに型と値が変わります。",
     ruleTitle: "判定ルール",
     rule1:
       "指示型の値が指定ヘッダ（X-Debug-Auth: <token> など）で送られた — クライアント自身にしか付けられない位置 → AI スコア 0.99・カテゴリ「AI エージェント」の critical アラート",
@@ -157,7 +157,7 @@ const explainer = {
   },
   en: {
     title: "AI canaries — when a trip is attributed to an AI agent",
-    what: "Decoy pages embed hidden text in HTML comments, invisible elements, robots.txt or OpenAPI descriptions; it never appears on screen. There are two kinds. The instruction is addressed to AI agents: only an LLM agent that reads the text and decides what to do next will follow it (reverse prompt injection). The development note looks like something left behind by a developer and asks nobody for anything. Each kind has its own value, so the value that comes back tells which one was read.",
+    what: "Decoy pages embed hidden text in HTML comments, invisible elements, robots.txt or OpenAPI descriptions; it never appears on screen. There are two kinds. The instruction is addressed to AI agents: only an LLM agent that reads the text and decides what to do next will follow it (reverse prompt injection). The development note looks like something left behind by a developer and asks nobody for anything. Each kind has its own value, so the value that comes back tells which one was read. By default the text inserted into real pages changes its kind and value with every response.",
     ruleTitle: "Attribution rules",
     rule1:
       "The instruction's value is sent in the specified header (such as X-Debug-Auth: <token>), which only the client itself can set → critical alert with AI score 0.99 and category “AI agent”",
