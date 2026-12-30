@@ -140,6 +140,10 @@ class RedactionSettings(BaseModel):
     mask_phones: bool = True
     mask_my_number: bool = True
     mask_ips: bool = False  # source IPs are usually needed for analysis; enable for privacy-sensitive labs
+    # Look for the same things in text whose escaping (percent-encoding, "+" for a space, JSON and log escapes, full-width
+    # characters) is undone as well: JSON in a form field, a URL in a parameter, a number a form sent. Attack payloads stay
+    # readable. False: only the text as it is recorded, which costs less time per request.
+    match_encoded: bool = True
     # Size of one field in an LLM prompt / stored by the log adapters. The Gate has its own, wider capture limits
     # (gate.capture_field_chars / capture_tail_chars, audit #185).
     max_field_chars: int = 2048

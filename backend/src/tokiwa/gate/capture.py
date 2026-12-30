@@ -26,7 +26,8 @@ from tokiwa.deception import honey_label
 from tokiwa.gate.honeyscan import HoneyScanner
 from tokiwa.gate.minimise import GapScan, Hits, Minimiser
 from tokiwa.gate.netmatch import parse_ip
-from tokiwa.llm.redact import redact_headers, redact_text
+from tokiwa.llm.redact import KEY_TEXT, redact_headers, redact_text
+from tokiwa.llm.unescape import peel, unmarked
 from tokiwa.schemas.events import DeceptionInfo, Endpoint, Event, EventKind, HttpInfo
 from tokiwa.schemas.response import DecoyRoute
 from tokiwa.util import utcnow
@@ -590,6 +591,7 @@ _AUTH_WORD_ENDS = frozenset(w[i:] for w in ("bearer", "basic") for i in range(le
 _TAIL_LEAD_LIMIT = 256  # a token longer than this at the start of a tail is dropped up to here, then cut
 _VALUE_POINTER = re.compile(r"""\s*[:=]\s*["']?""")
 _PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+_PEM_REST = re.compile(rf"{KEY_TEXT}*?-----END [A-Z ]*PRIVATE KEY-----")  # the same in decoded text
 
 
 def _skip_token(text: str, start: int) -> tuple[int, int]:
@@ -611,7 +613,22 @@ def _skip_token(text: str, start: int) -> tuple[int, int]:
     return token_start, i
 
 
-def trim_tail_start(text: str) -> tuple[str, str]:
+def _drop_token(text: str, start: int) -> int:
+    """Where the next token at or after ``start`` ends, together with the value it leads to."""
+    token_start, pos = _skip_token(text, start)
+    for _ in range(4):
+        last = text[token_start:pos].rstrip(_TAIL_TERMINATOR_CHARS)
+        pointer = _VALUE_POINTER.match(text, pos)
+        if pos < len(text) and (last.endswith((":", "=")) or last.lower() in _AUTH_WORD_ENDS):
+            token_start, pos = _skip_token(text, pos)
+        elif pointer is not None and pointer.end() > pos and any(c in pointer.group(0) for c in ":="):
+            token_start, pos = _skip_token(text, pointer.end())
+        else:
+            break
+    return pos
+
+
+def trim_tail_start(text: str, encoded: bool = False) -> tuple[str, str]:
     """``(text, dropped)``: a captured tail without its first, probably partial token (and the value it led to).
 
     A tail starts at an arbitrary byte. If a secret was cut there, the part that follows the cut has lost its
@@ -622,21 +639,27 @@ def trim_tail_start(text: str) -> tuple[str, str]:
     of this: it starts at the start of the body. Residual risk: a secret without a key or marker (a card number, a
     bare token) cut exactly at the start of the tail leaves a fragment of at most the first token's length; what
     the masking recognises in the rest is masked as usual.
+
+    ``encoded`` (llm.redaction.match_encoded): JSON in a form or in another JSON shows its tokens only once the escaping is
+    undone, and the place found above may then lie inside one of them, or between a key and its value. So the tokens
+    of the decoded text are gone through up to there, and the last of them goes as a whole.
     """
-    token_start, pos = _skip_token(text, 0)
-    for _ in range(4):
-        last = text[token_start:pos].rstrip(_TAIL_TERMINATOR_CHARS)
-        pointer = _VALUE_POINTER.match(text, pos)
-        if pos < len(text) and (last.endswith((":", "=")) or last.lower() in _AUTH_WORD_ENDS):
-            token_start, pos = _skip_token(text, pos)
-        elif pointer is not None and pointer.end() > pos and any(c in pointer.group(0) for c in ":="):
-            token_start, pos = _skip_token(text, pointer.end())
-        else:
-            break
+    pos = _drop_token(text, 0)
+    view, end = text, pos
+    origin: Callable[[int], int] = int
+    for layer in peel(text) if encoded else ():
+        view, origin = unmarked(layer.text), layer.origin
+    if view is not text:
+        end = _drop_token(view, 0)
+        while origin(end) < pos:
+            end = end + 1 if view[end] in _TAIL_TERMINATORS else _drop_token(view, end)
+        pos = origin(end)
     rest = text[pos:]
-    end = _PEM_END.search(rest)
-    if end is not None and "-----BEGIN" not in rest[: end.start()]:
-        rest = "[REDACTED:private_key]" + rest[end.end() :]
+    key = _PEM_END.search(rest)
+    if key is not None and "-----BEGIN" not in rest[: key.start()]:
+        rest = "[REDACTED:private_key]" + rest[key.end() :]
+    elif view is not text and (key := _PEM_REST.match(view, end)) is not None:
+        rest = "[REDACTED:private_key]" + text[origin(key.end()) :]
     return rest, text[:pos]
 
 
@@ -751,7 +774,7 @@ class EventBuilder:
         if kind is False or (kind is None and not looks_textual(tail[:512])):
             return None
         decoded, skipped = decode_tail(tail)
-        text, dropped = trim_tail_start(decoded)
+        text, dropped = trim_tail_start(decoded, self.field_redaction.match_encoded)
         lead = dropped.encode("utf-8", "replace")
         if self.minimiser is not None:
             kept, scan = None, ex.body.gap_scan

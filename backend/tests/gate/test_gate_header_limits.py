@@ -45,6 +45,7 @@ SECRETS: dict[str, tuple[str, str]] = {
     "email": ("{}", "taro.yamada.planted@corp.example.jp"),
     "card": ("{}", "4539 1488 0343 6467"),
     "card_dot": ("{}", "4539.1488.0343.6467"),
+    "card_groups": ("10:30 {} 2", "4539 1488 0343 6467"),
     "phone_jp": ("{}", "090-2847-5613"),
     "phone_81": ("tel={}", "%2B81+90-2847-5613"),
     "my_number": ("{}", "2847 5613 9076"),

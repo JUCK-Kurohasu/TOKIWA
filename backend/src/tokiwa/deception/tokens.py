@@ -182,7 +182,10 @@ def derive_keys() -> list[bytes]:
 
 def _strict_redaction(cfg: RedactionSettings | None) -> RedactionSettings:
     base = cfg or get_settings().llm.redaction
-    return base.model_copy(update={"enabled": True, "mask_emails": True, "mask_ips": True})
+    # The Gate may have other settings than the server, so a value has to survive the strictest ones.
+    return base.model_copy(
+        update={"enabled": True, "mask_emails": True, "mask_ips": True, "match_encoded": True}
+    )
 
 
 def survives_redaction(
