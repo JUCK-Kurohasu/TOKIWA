@@ -3,14 +3,31 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-30（Gate のヘッダの大きさの上限を実装した。下の最初の節。PR JUCK-Kurohasu/TOKIWA#264 の上に積んだブランチ。その前: 2026-12-29、方針 ADR の次の段 4 つを実装した。ADR-0011 S2（保存の最小化）・ADR-0009 S3（資格情報の参照とセッションの分離）・ADR-0012 S4 のうち #203（技術的な文章での誤検知）・ADR-0010 S3（発見型カナリアと応答ごとの値）。下の 2 番目の節。PR JUCK-Kurohasu/TOKIWA#264 のレビューとマージ待ち（マージ前に決める 2 点は済み）。その前の PR はすべて main にマージ済み（最新 `f207834` = PR JUCK-Kurohasu/TOKIWA#262））
-状態: **第 1 波はすべて main にマージ済み**。GitHub Actions の CI 全ジョブ緑（#242 の head で確認）。
+最終更新: 2026-12-30（フロントエンドの `es-toolkit` と `vite` を更新した。PR JUCK-Kurohasu/TOKIWA#266。下の最初の節。関連 Issue 6 件の整理も済み（3 番目の節の最後）。その前の 2 つは 2026-12-30 に main へマージ済み: Gate のヘッダの大きさの上限（PR JUCK-Kurohasu/TOKIWA#265、`415714c`。下の 2 番目の節）と、方針 ADR の次の段 4 つ（PR JUCK-Kurohasu/TOKIWA#264、`91d87d3`。下の 3 番目の節）。4 つの中身は、ADR-0011 S2（保存の最小化）・ADR-0009 S3（資格情報の参照とセッションの分離）・ADR-0012 S4 のうち #203（技術的な文章での誤検知）・ADR-0010 S3（発見型カナリアと応答ごとの値））
+状態: **第 1 波はすべて main にマージ済み**。GitHub Actions の CI 全ジョブ緑（2026-12-30 に main の `415714c` で確認）。
 **第 2 波の仕様**（`docs/tasks/wave2-*.md`）は一部が古い（Alembic は #162 で導入済み、retention は #80、web_spray は #75、scoring-tuning は
 下の P7、live-llm-eval は実 LLM 群と重なる）。第 2 波を別の山として扱わず、**監査の残りを下の作業パッケージで進める**。§0 は経緯として残す。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
 
-## Gate のヘッダの大きさの上限（2026-12-30、ブランチ `claude/adoring-cori-llcium`。PR JUCK-Kurohasu/TOKIWA#264 の上）
+## フロントエンドの依存関係の更新（2026-12-30、ブランチ `claude/great-franklin-ob3d41`。PR JUCK-Kurohasu/TOKIWA#266）
+
+- **ユーザーの指示**: 「es-toolkit と vite を更新」。週次の監査（`.github/workflows/dependency-audit.yml`）が、`es-toolkit` のせいで 2026-12-28 から失敗していた。
+- **やったこと**: `frontend/package-lock.json` の 2 つと、`package.json` の `vite` の下限だけを変えた。
+
+  | パッケージ | 版 | 直った脆弱性 | この製品への影響（更新前） |
+  |---|---|---|---|
+  | `es-toolkit`（recharts の依存。画面に入る） | 1.52.0 → 1.53.1 | GHSA-mc5p-3gj7-h877（high） | 無い。1.53.1 で直った関数（`template`・`defaultsDeep`・`omit`・`unset`・`pullAt`）は、どれもビルド結果に入っていない（ソースマップで確認） |
+  | `vite`（開発用） | 7.3.7 → 7.3.8 | GHSA-p4f5-76q4-ffq7（critical） | 無い。開発サーバーをネットワークに公開したときだけ起きる。`npm run dev`・`make dev` は localhost だけで待ち受ける（`--host` を付けて使っていた人は対象になる） |
+
+- **`es-toolkit` を最新の 1.54.0 にしなかった理由**: 1.53.1 が、修正の入った最初の版。1.54.0 にしても脆弱性の修正は増えず、recharts が読み込む関数（`throttle` など）の動作が変わる。
+  今の画面は `throttle` を呼ばない（`ResponsiveContainer` に `debounce` を渡していない）ので、上げても困らない見込みだが、上げるときはグラフの画面を見直す。
+- **確認したこと**: typecheck・lint・vitest（167 件）・build、CI と同じ `npm audit` 2 種類（本番用は 0 件）。グラフの描画は vitest では確かめられないので、更新前後のビルドを同じ API 応答と
+  固定した時計でブラウザに描かせ、グラフのある画面（ダッシュボード・イベント・セッション詳細・LLM の利用状況）の SVG とツールチップが、画面の幅を変えたあとも含めて一致することを確かめた。
+- **残っていること**: `npm audit` には `semver` 6.3.1（moderate、GHSA-rfgr-cjwv-66j6。`@babel/core` 経由の開発用）が 1 件残る。監査は high 以上で失敗するので通る。指示の範囲外なので触っていない。
+- **次の一手**: PR JUCK-Kurohasu/TOKIWA#266 がまだ開いていれば、レビューとマージ。そのあとの候補は「方針 ADR の次の段」の節の最後。
+
+## Gate のヘッダの大きさの上限（2026-12-30、ブランチ `claude/adoring-cori-llcium`。PR JUCK-Kurohasu/TOKIWA#265 で 2026-12-30 02:41Z に main へマージ済み（`415714c`））
 
 - **ユーザーの指示**: Gate にヘッダの合計サイズの上限を付ける。記録する側の上限は必須、431 で断るかは確認してから。**公開リポジトリなので、直って main に入るまで、
   再現の手順と測定値を Issue・PR・文書・コミットに書かない。**
@@ -22,14 +39,13 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
     （断るかどうかがパスによらないように）。
   - **読み込む側**（`gate/httpserver.py`）: uvicorn の受信クラスを継承し、上限を超えた行は溜めずに数える。uvicorn の文書に無いメソッドに依存するので、本物の
     uvicorn を起動するテスト（`tests/gate/test_gate_httpserver.py`）で、更新で効かなくなったら気付けるようにした。
-  - `llm/redact.py` と `payload_shapes.py` の処理も 1 か所ずつ軽くした（判定の結果は同じ）。**PR JUCK-Kurohasu/TOKIWA#264 を main に入れたら、このブランチも続けて入れる**。
+  - `llm/redact.py` と `payload_shapes.py` の処理も 1 か所ずつ軽くした（判定の結果は同じ）。
 - **ユーザーの決定（2026-12-30）**: 既定 64 KiB / 置き場所は遮断・制限の直後 / 読み込む側の上限も付ける。
 - **引き換え**: 大きすぎるヘッダでデコイを開いた要求は、デコイのアラートでなく 431 として残る。Cookie が合計 64 KiB を超えるサイトでは設定を上げる必要がある。
 - **他モジュールへの依頼**: なし（`llm/redact.py`・`payload_shapes.py`・`credential_ref.py` は最小の修正だけ）。
 - **残っていること**: ヘッダを読む時間の上限は今も Gate に無い（既存の課題 #191。前段の nginx / LB で防ぐ）。1,024 文字以下の `Content-Type` は今までどおり伏字にせず残る。
-- **次の一手**: PR のレビューとマージ（#264 の後）。
 
-## 方針 ADR の次の段（2026-12-23〜、ブランチ `claude/great-franklin-ob3d41`）
+## 方針 ADR の次の段（2026-12-23〜、ブランチ `claude/great-franklin-ob3d41`。PR JUCK-Kurohasu/TOKIWA#264 で 2026-12-30 02:39Z に main へマージ済み（`91d87d3`））
 
 - **ユーザーの指示（2026-12-23）**: 「HANDOFF.mdを確認し、実装を進めてほしい」。下の節の「次の一手」に挙げた 4 段を、
   ADR-0011 S2 → ADR-0009 S3 → ADR-0012 の #203 → ADR-0010 S3 の順に実装する。作業ログ: `docs/handoff/2026-12-23-adr-next-stages.md`。
@@ -84,9 +100,12 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   - **決まったのはこの 2 点だけ。** 指示型の文言の強さ・言語と、デセプションの法務確認（§5）は未決のまま。
 - **要判断（ユーザー）**: 下の節の 1〜4 は未回答のまま（5 は ADR-0009 S3 を先に実装している）。1（経路数の基準）は、#203 を直しても `text_user` の
   `block_ip` 提案が残ることを確かめた（ほかの検知器のアラートが 11 経路にある）。
-- **候補（未着手）**: Issue JUCK-Kurohasu/TOKIWA#263（2026-12-14 起票、Tracebit の実験にもとづく検知案 4 つ）。#156 の残りの「正常応答の本文を保存しないモード」。
-  main の `frontend/package-lock.json` に Dependabot の警告が 2 件（`vite` critical → 7.3.8、`es-toolkit` high → 1.53.1。2026-12-29 時点で未対応）。自動更新は
-  所有者が意図的に止めている（設定は `deploy/ci/dependabot.yml.disabled` に残してある）ので、手で上げる。
+- **関連 Issue の整理（2026-12-30、ユーザーの指示「関連 Issue を整理」）は済み。** #203 を閉じた（技術的な投稿でも block / rate_limit の提案が出る件は、#154 が追う）。
+  #45・#136・#137・#156・#192 は開いたまま、推奨ごとの状態と残りをコメントに書いた。**何が残っているかは、各 Issue の最後のコメントを見る。**
+- **見つけた漏れ（未修正）**: フォームやクエリでは `+` が URL エンコードされるので、`+81` 形式の電話番号（`%2B819012345678`）が伏字にならず、平文で残る（保存する値も、LLM に渡す値も）。
+  `llm/redact.py` の `_PHONE_INTL` が生の `+` しか見ないため。`docs/wiki/Data-Handling.md` の「`+81` 形式」は、JSON のように `+` がそのまま届く場合だけ正しい。
+- **候補（未着手）**: 上の電話番号の漏れ。Issue JUCK-Kurohasu/TOKIWA#263（2026-12-14 起票、Tracebit の実験にもとづく検知案 4 つ）。#156 の残りの「正常応答の本文を保存しないモード」。
+- **依存関係の自動更新（Dependabot）は、所有者が意図的に止めている**（設定は `deploy/ci/dependabot.yml.disabled` に残してある）。警告が出たら手で上げる。
 - **次の一手（候補。どれもまだ頼まれていない）**: Issue #263 の検知案、ADR-0009 S4（アクターグループ。`canary_nonce` と `gate.canary_served` の突き合わせを
   画面と相関に入れるのもここ）、ADR-0010 S4（robots.txt・OpenAPI などへの面の拡張）。
 - **環境の注意**: `tokiwa eval run` は、遅い環境では `--drain-timeout 3600` を付ける。既定では処理待ちが打ち切られて結果が欠け、しかも一見成功に見える。
