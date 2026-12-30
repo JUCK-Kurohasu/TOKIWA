@@ -757,6 +757,10 @@ class EventBuilder:
         masked = redact_text(text, self.field_redaction)
         return None if masked is None else self._clip_field(masked, where, cuts)
 
+    def path_for_log(self, ex: Exchange) -> str:
+        """The path as the event shows it, quoted: whatever the visitor put into it, it stays on the line."""
+        return repr(self._field(ex.path, "path", {}) or "")
+
     def _body_tail(
         self, ex: Exchange, content_type: str | None, body: DecodedBody, hits: Hits, cuts: dict[str, int]
     ) -> str | None:

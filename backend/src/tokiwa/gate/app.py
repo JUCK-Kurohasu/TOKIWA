@@ -588,7 +588,9 @@ class Gate:
 
         if _is_websocket_upgrade(ex):
             log.info(
-                "gate: rejecting WebSocket upgrade from %s for %s (unsupported in v1)", ex.client_ip, ex.path
+                "gate: rejecting WebSocket upgrade from %s for %s (unsupported in v1)",
+                ex.client_ip,
+                self.builder.path_for_log(ex),
             )
             ex.tag("gate:websocket_unsupported")
             ex.labels["gate.action"] = "websocket"
@@ -919,7 +921,9 @@ class Gate:
                 await self._upstream_failed(send, ex, 502, BAD_GATEWAY_BODY, exc)
             else:  # headers already sent: the only honest signal left is an aborted response
                 ex.tag("gate:upstream_error")
-                log.warning("gate: upstream body error for %s %s: %s", ex.method, ex.path, exc)
+                log.warning(
+                    "gate: upstream body error for %s %s: %s", ex.method, self.builder.path_for_log(ex), exc
+                )
         finally:
             await response.aclose()
 
@@ -972,7 +976,11 @@ class Gate:
         ex.labels["gate.action"] = "upstream_error"
         ex.labels["gate.error"] = type(exc).__name__
         log.warning(
-            "gate: upstream %s for %s %s: %s", status, ex.method, ex.path, str(exc) or type(exc).__name__
+            "gate: upstream %s for %s %s: %s",
+            status,
+            ex.method,
+            self.builder.path_for_log(ex),
+            str(exc) or type(exc).__name__,
         )
         await self._respond(send, ex, status, body, b"text/plain; charset=utf-8", mimic_server=False)
 
@@ -1095,7 +1103,11 @@ class Gate:
         ex.tag("gate:websocket_unsupported")
         ex.labels["gate.action"] = "websocket"
         ex.body.complete = True
-        log.info("gate: rejecting WebSocket from %s for %s (unsupported in v1)", ex.client_ip, ex.path)
+        log.info(
+            "gate: rejecting WebSocket from %s for %s (unsupported in v1)",
+            ex.client_ip,
+            self.builder.path_for_log(ex),
+        )
         try:
             message = await receive()
             if message.get("type") != "websocket.connect":

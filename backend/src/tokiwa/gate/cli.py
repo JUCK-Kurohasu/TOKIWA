@@ -15,6 +15,7 @@ from pydantic import SecretStr
 
 from tokiwa.config import ConfigError, GateSettings, get_settings
 from tokiwa.gate.spoolcheck import DirInfo, find_leftovers, free_bytes, purge, resolve_spool_dir, scan_dir
+from tokiwa.util import keep_addresses_out_of_the_log
 
 app = typer.Typer(help="TOKIWA Gate: reverse-proxy sensor / enforcer", no_args_is_help=True)
 
@@ -505,6 +506,7 @@ def run(
     s = get_settings()
     level = (log_level or s.log_level).upper()
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    keep_addresses_out_of_the_log()
     if token:
         # The gate is a long-running listener: its command line is visible to every local user (ps, /proc) and
         # to Docker admins, and TOKIWA's own host sensor reports listening processes' command lines (#143).
