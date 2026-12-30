@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import BaseModel, Field, field_validator
 
 from tokiwa.schemas.common import ORMModel, Severity
-from tokiwa.schemas.honey import HoneyDerivation, HoneyRef
+from tokiwa.schemas.honey import CanaryMint, DecoyChallenge, HoneyDerivation, HoneyRef
 from tokiwa.schemas.triage import ActionType
 
 
@@ -82,6 +82,9 @@ class DecoyRoute(BaseModel):
     content_type: str = "text/plain; charset=utf-8"
     body: str = ""
     headers: dict[str, str] = Field(default_factory=dict)
+    # ADR-0010 S3: served instead of ``body`` until the request carries a value of the asset in the named header.
+    # None = always ``body`` (also what a Gate from before this field does).
+    challenge: DecoyChallenge | None = None
 
 
 class GatePolicy(BaseModel):
@@ -120,6 +123,9 @@ class GatePolicy(BaseModel):
     # already in the decoy bodies / snippet: only values that occur there are listed), derive mode carries none (the Gate
     # derives it from its own key). Empty = nothing to look for, and what a Gate from before this field does with it.
     honey_refs: list[HoneyRef] = Field(default_factory=list)
+    # ADR-0010 S3: hidden texts and keys, so the Gate can insert another text with another value into every response instead of
+    # ``html_injection`` (which stays: a Gate from before this field ignores it). None = ``html_injection`` for everybody.
+    canary_mint: CanaryMint | None = None
 
 
 class DeceptionKind(StrEnum):

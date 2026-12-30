@@ -21,7 +21,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tokiwa.correlate.scoring import AlertFacts, extract_cves, infer_actor_type
+from tokiwa.config import get_settings
+from tokiwa.correlate.scoring import AlertFacts, extract_cves, incident_ai_score, infer_actor_type
 from tokiwa.db.models.detection import AlertRow, IncidentRow
 from tokiwa.db.models.intel import VulnRow
 from tokiwa.db.models.telemetry import ActorSessionRow
@@ -160,7 +161,15 @@ def _subject_alert(row: AlertRow) -> SubjectAlert:
     )
 
 
-def alert_subject(row: AlertRow) -> TriageSubject:
+def alert_subject(row: AlertRow, *, ai_threshold: float | None = None) -> TriageSubject:
+    """A lone alert as the subject of triage.
+
+    Its AI score goes through the same cap as an incident's (:func:`tokiwa.correlate.scoring.incident_ai_score`): a signal
+    that people produce too - a hidden development note's value, an explained payload - does not make an alert an AI agent
+    just because the alert is triaged before (or without) its incident. The actor decides the proposal (deceive instead of
+    rate limit) and counts as corroboration for a block, so the two paths have to agree.
+    """
+    threshold = get_settings().detection.ai_agent_threshold if ai_threshold is None else ai_threshold
     return TriageSubject(
         kind="alert",
         id=row.id,
@@ -169,7 +178,7 @@ def alert_subject(row: AlertRow) -> TriageSubject:
         severity=Severity(row.severity),
         category=row.category,
         confidence=row.confidence,
-        ai_score=row.ai_score,
+        ai_score=incident_ai_score([(row.rule_id, row.ai_score)], threshold),
         mitre=list(row.mitre or []),
         rule_ids=[row.rule_id],
         source_ips=[row.source_ip] if row.source_ip else [],

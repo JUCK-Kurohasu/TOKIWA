@@ -228,12 +228,19 @@ def raw_path_of(scope: Mapping[str, Any]) -> bytes:
 
 
 def _codec(label: str) -> str | None:
+    """Python's codec for the encoding a page names; None when markup cannot be written with it.
+
+    Python also registers names that are no page encoding (``hex``, ``idna``, ``undefined`` ...). Encoding with one of them
+    raises, so a page with ``<meta charset="hex">`` used to be answered with an error instead of the page.
+    """
     try:
         name = codecs.lookup(label).name
-    except LookupError:
+        if name.startswith(("utf-16", "utf-32")):
+            # A BOM-less "utf-16"/"utf-32" codec would write a BOM in the middle of the page.
+            return {"utf-16": "utf-16-le", "utf-32": "utf-32-le"}.get(name, name)
+        return name if "<p>".encode(name, errors="xmlcharrefreplace") == b"<p>" else None
+    except (LookupError, UnicodeError):
         return None
-    # A BOM-less "utf-16"/"utf-32" codec would write a BOM in the middle of the page.
-    return {"utf-16": "utf-16-le", "utf-32": "utf-32-le"}.get(name, name)
 
 
 def charset_of(content_type: str | None) -> str:

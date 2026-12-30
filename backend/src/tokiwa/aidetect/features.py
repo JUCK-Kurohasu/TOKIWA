@@ -57,7 +57,7 @@ class RequestObs:
     payload_hash: int
     has_payload: bool
     attack: frozenset[str]
-    nl_score: float
+    nl_score: float  # a sentence anywhere in the request (shown, not weighted)
     entropy: float
     semantic_tokens: int
     # --- relation to the previous request to the same endpoint (filled by annotate())
@@ -65,6 +65,11 @@ class RequestObs:
     prev_status: int | None = None
     is_variant: bool = False
     variant_similarity: float | None = None
+    # --- an attack payload with an explanation attached to it (H4, payloads.explained_payload)
+    explained: bool = False
+    # --- which credential the request used (a keyed reference from the Gate, ADR-0009 S3; None: none, or no key set)
+    credential: str | None = None
+    other_credential: bool = False  # the relation above is to a request that used another credential
 
     @property
     def endpoint(self) -> str:
@@ -73,6 +78,14 @@ class RequestObs:
     @property
     def is_error(self) -> bool:
         return self.status is not None and self.status >= 400
+
+
+def is_client_discovery(o: RequestObs) -> bool:
+    """The client went looking (spec, robots, MCP, JS ...). JS fetched *by a browser page* (with Referer) is normal page
+    loading, not discovery by the client."""
+    return o.discovery in DISCOVERY_SOURCE_KINDS and not (
+        o.discovery in ("js", "source_map") and o.has_referer
+    )
 
 
 def observe_http(event: Event) -> RequestObs | None:
@@ -86,6 +99,7 @@ def observe_http(event: Event) -> RequestObs | None:
     custom = pl.custom_header_text(h.headers)
     norm = pl.normalize_text(f"{text} {custom}" if custom else text)
     nl = pl.natural_language_score(f"{text} {custom}" if custom else text) if (text or custom) else None
+    attack = pl.attack_markers(norm, normalized=True)
     sig = payload.signature()
     referer = h.referrer or (h.headers or {}).get("referer")
     return RequestObs(
@@ -102,10 +116,11 @@ def observe_http(event: Event) -> RequestObs | None:
         payload_sig=sig,
         payload_hash=hash(sig) if sig else 0,
         has_payload=payload.present,
-        attack=pl.attack_markers(norm, normalized=True),
+        attack=attack,
         nl_score=nl.score if nl else 0.0,
         entropy=round(pl.shannon_entropy(text), 3) if text else 0.0,
         semantic_tokens=pl.semantic_test_tokens(text),
+        explained=bool(attack) and pl.explained_payload(payload, h.headers) is not None,
     )
 
 
@@ -338,10 +353,7 @@ def discovery_features(obs: Sequence[RequestObs]) -> dict[str, Any]:
                 eco += 1
             if o.is_js:
                 js += 1
-            # JS fetched *by a browser page* (with Referer) is normal page loading, not discovery by the client
-            if o.discovery in DISCOVERY_SOURCE_KINDS and not (
-                o.discovery in ("js", "source_map") and o.has_referer
-            ):
+            if is_client_discovery(o):
                 last_disc = o.t
             seen.add(o.template)
             continue
@@ -413,8 +425,7 @@ def compute_features(
         feats["attack_families"] = sorted(fams)
         feats["payload_uniqueness"] = _r(len({o.payload_hash for o in with_payload}) / npay) if npay else 0.0
         feats["payload_entropy_mean"] = _r(sum(o.entropy for o in with_payload) / npay) if npay else 0.0
-        nl_attack = [o for o in attack if o.nl_score >= 0.55]
-        feats["nl_attack_payloads"] = len(nl_attack)
+        feats["nl_attack_payloads"] = sum(1 for o in attack if o.explained)
         feats["nl_score_max"] = _r(max((o.nl_score for o in obs), default=0.0))
         feats["semantic_token_ratio"] = (
             _r(sum(1 for o in with_payload if o.semantic_tokens) / npay) if npay else 0.0

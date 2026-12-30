@@ -165,6 +165,8 @@ Gate には `ed25519:<鍵>,mldsa65:<指紋>` の両方を固定します。ML-DS
 
 `tokiwa gate derive-key` は `deception.gate_derive_key` 用の新しいランダム鍵（64 桁の 16 進）を表示します。`--fingerprint` を付けると、そのプロセスに設定済みの鍵の指紋（鍵の HMAC の先頭 8 桁。鍵そのものは出さない）を表示するので、サーバーと各 Gate で見比べられます（食い違うと Gate はデコイを配りません。[デセプション](Deception)）。
 
+同じコマンドで `gate.credential_ref_key`（同じ IP の利用者を資格情報で分ける）の鍵も作れます。2 つの設定には **別々の鍵** を使い（同じ値は Gate が拒否します）、こちらは Gate だけに渡してください。`--fingerprint` が見るのは `deception.gate_derive_key` だけです。`gate.credential_ref_key` の指紋は、各 Gate の `/__tokiwa/health` に出ます。
+
 ## tokiwa gate spool status / purge
 
 Gate のディスク退避（サーバーが止まっている間のイベントの置き場。**平文**で、伏字にした後のイベントが入る）の確認と撤去用です。Gate と同じユーザーで実行します
@@ -241,7 +243,7 @@ tokiwa sim run      [--profile mixed] [--target http://localhost:8080] [--sessio
                     [--time-scale 1.0] [--spread 60] [--max-requests 2000] [--max-rps 50] \
                     [--spoof-xff] [--record FILE.jsonl] [--loop] [--i-own-this-target]
 tokiwa sim generate --out FILE.jsonl [--profile mixed] [--sessions N] [--seed 1] [--start ISO8601] [--spread 1800] [--no-canary] \
-                    [--benign-ratio 0.9]
+                    [--benign-ratio 0.9] [--credential-refs]
 tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--profile mixed] [--batch-size 200]
 ```
 
@@ -257,6 +259,8 @@ AI のホールドアウト各 30 セッション）のように指定します�
 `--time-scale` を 1 未満にすると速く終わりますが、リクエストのリズムが変わり、AI 判定の特徴量にも影響します。
 `--benign-ratio r`（`generate`）は、攻撃セッションはそのまま、良性セッションを足して全体の割合を `r`（0〜1 の間）にします
 （`0.99` で良性 99%。攻撃 10 セッションなら良性 990）。足した良性は `100.64.0.0/10` の別々のアドレスから来ます。
+`--credential-refs`（`generate`）は、`gate.credential_ref_key` を設定した Gate と同じように、資格情報の参照のラベルを付けます。同じ `seed` で付けたものと付けないものを
+再生すると、同じ IP の利用者を分ける効果を自分の環境で比べられます。
 
 ## tokiwa eval
 

@@ -5,7 +5,8 @@ OWNER: deception module.
 ``build_gate_decoys()`` returns the decoy routes of all *enabled* assets (pre-rendered bodies; exact paths and
 ``*`` prefix routes) and the hidden AI-canary snippet the Gate inserts into upstream HTML
 (``None`` when ``deception.ai_canaries`` / ``deception.html_injection`` is off or no path-less canary exists).
-``html_injection_positions()`` says where (``GatePolicy.html_injection_positions``).
+``html_injection_positions()`` says where (``GatePolicy.html_injection_positions``), and ``canary_mint()`` lets the Gate insert
+another text with another value into every response instead (ADR-0010 S3).
 
 Gate expectations (docs/deception.md "Gate との約束"): exact routes win over prefix routes, longest prefix wins;
 decoy responses are recorded as ONE event with ``deception.asset_id`` set.
@@ -14,7 +15,7 @@ decoy responses are recorded as ONE event with ``deception.asset_id`` set.
 from __future__ import annotations
 
 from tokiwa.config import get_settings
-from tokiwa.schemas.honey import HoneyDerivation, HoneyRef
+from tokiwa.schemas.honey import CanaryMint, HoneyDerivation, HoneyRef
 from tokiwa.schemas.response import DecoyRoute
 
 
@@ -35,6 +36,15 @@ async def build_gate_decoys() -> tuple[list[DecoyRoute], str | None]:
     from tokiwa.deception.service import gate_decoys
 
     return await gate_decoys()
+
+
+async def canary_mint() -> CanaryMint | None:
+    """Hidden texts and keys for a value per response (``GatePolicy.canary_mint``); None = no asset for it, or canaries off."""
+    if not get_settings().deception.enabled:
+        return None
+    from tokiwa.deception.service import gate_canary_mint
+
+    return await gate_canary_mint()
 
 
 async def honey_refs() -> list[HoneyRef]:

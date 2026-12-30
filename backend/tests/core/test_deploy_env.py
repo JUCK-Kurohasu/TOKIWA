@@ -32,6 +32,8 @@ def test_every_setting_reaches_the_server_except_other_components_secrets() -> N
     leaves = {name for name, _ in _leaf_names(Settings, "")}
     assert leaves - allowed == set(EXCLUDED)
     assert not allowed & {"POSTGRES_PASSWORD", "TOKIWA_GATE__INGEST_TOKEN", "TOKIWA_AGENT__INGEST_TOKEN"}
+    # Nor the *_FILE form of a secret that has one (ADR-0009 S3).
+    assert not allowed & {"TOKIWA_GATE__CREDENTIAL_REF_KEY", "TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE"}
     assert {
         "ANTHROPIC_API_KEY",
         "TOKIWA_SERVER__SECRET_KEY_FILE",
@@ -60,6 +62,7 @@ def test_check_env_reports_typos_and_names_the_server_never_gets() -> None:
                 "TOKIWA_SERVR__BASE_URL": "x",  # typo
                 "TOKIWA_SERVER__BASE_URL": "x",
                 "TOKIWA_GATE__INGEST_TOKEN": "tkw_x",  # belongs to the gate
+                "TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE": "/run/secrets/x",  # so does this one
                 "TOKIWA_NOTIFY_SMTP_OPS": "pw",  # allowed password name, but not passed
                 "POSTGRES_PASSWORD": "pw",  # compose interpolation only: fine
                 "TOKIWA_DB_APP_PASSWORD": "pw",
@@ -68,8 +71,14 @@ def test_check_env_reports_typos_and_names_the_server_never_gets() -> None:
             }
         )
     }
-    assert set(findings) == {"TOKIWA_SERVR__BASE_URL", "TOKIWA_GATE__INGEST_TOKEN", "TOKIWA_NOTIFY_SMTP_OPS"}
+    assert set(findings) == {
+        "TOKIWA_SERVR__BASE_URL",
+        "TOKIWA_GATE__INGEST_TOKEN",
+        "TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE",
+        "TOKIWA_NOTIFY_SMTP_OPS",
+    }
     assert "Gate" in findings["TOKIWA_GATE__INGEST_TOKEN"]
+    assert "Gate" in findings["TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE"]
 
 
 def test_every_image_env_default_survives_the_allowlist() -> None:

@@ -215,6 +215,29 @@ async def test_timeline(client: httpx.AsyncClient, viewer_headers: dict[str, str
     assert all(s.timestamp() % 3600 == 0 for s in starts)
 
 
+async def test_a_score_that_a_human_earns_too_is_not_ai_activity(
+    client: httpx.AsyncClient, viewer_headers: dict[str, str]
+) -> None:
+    """The value of a hidden development note alone is no AI verdict on the alert and incident pages, nor here."""
+    note = {"rule_id": "deception.discovery", "category": "deception", "ai_score": 0.85}
+    async with session_scope() as s:
+        s.add_all(
+            [
+                _alert(source_ip="203.0.113.5", count=3, **note),
+                _alert(source_ip="203.0.113.6", count=2, **note),
+                _alert(source_ip="203.0.113.6", count=1, rule_id="other.rule", ai_score=0.75),
+            ]
+        )
+    summary = (await client.get("/api/v1/dashboard/summary", headers=viewer_headers)).json()
+    assert summary["top_sources"] == [
+        {"ip": "203.0.113.5", "count": 3, "ai_score": 0.69},  # just below detection.ai_agent_threshold
+        {"ip": "203.0.113.6", "count": 3, "ai_score": 0.85},  # next to another AI signal it counts in full
+    ]
+    timeline = (await client.get("/api/v1/dashboard/timeline", headers=viewer_headers)).json()
+    assert sum(b["alerts"] for b in timeline["buckets"]) == 3
+    assert sum(b["ai_alerts"] for b in timeline["buckets"]) == 1  # other.rule
+
+
 @pytest.mark.parametrize(
     ("hours", "minutes", "count"), [(1, 5, 12), (6, 10, 36), (24, 60, 24), (72, 120, 36), (168, 360, 28)]
 )

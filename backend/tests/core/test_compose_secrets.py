@@ -40,6 +40,16 @@ def test_gate_forwards_every_gate_setting_from_env() -> None:
     assert missing == []
 
 
+def test_the_credential_reference_key_is_for_the_gates_only() -> None:
+    """ADR-0009 S3: with the key, whoever reads the server's database could test guesses against the references in it."""
+    services = _compose("deploy/compose.yaml")["services"]
+    names = {"TOKIWA_GATE__CREDENTIAL_REF_KEY", "TOKIWA_GATE__CREDENTIAL_REF_KEY_FILE"}
+    assert names <= set(services["gate"]["environment"])
+    for name, service in services.items():
+        if name != "gate":
+            assert not names & set(service.get("environment") or {}), name
+
+
 def test_lab_sensors_mount_only_their_own_token() -> None:
     services = _compose("lab/compose.yaml")["services"]
     for name, token_dir in (("gate", "gate"), ("agent", "agent"), ("sim-ingest", "sim")):

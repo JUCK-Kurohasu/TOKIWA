@@ -37,9 +37,11 @@ import httpx
 from pydantic import ValidationError
 
 from tokiwa.config import ConfigError, GateSettings
+from tokiwa.deception import minted
 from tokiwa.gate import honey as honey_mod
 from tokiwa.gate.honeyscan import HoneyScanner
 from tokiwa.gate.htmlcheck import check_html, decoy_problem, safe_decoy_headers
+from tokiwa.gate.mint import CanaryMinter, sanitize_mint
 from tokiwa.gate.netmatch import IpTable
 from tokiwa.gate.proxy import LEGACY_POSITIONS
 from tokiwa.gate.tokens import TokenSource
@@ -318,20 +320,42 @@ class DecoyMatcher:
     # The prefix routes under /api/internal/ (landing routes). Matched a second time with ``\`` dropped (#224), the
     # spelling of a markdownify-escaped value (``dbg\_x``) that the server's canary check accepts (#30).
     landing: tuple[tuple[str, DecoyRoute], ...] = ()
+    # The landing routes of values made for one response: no list of them exists, their MAC says whether they are ours.
+    minter: CanaryMinter = field(default_factory=CanaryMinter)
 
     @classmethod
-    def build(cls, routes: list[DecoyRoute]) -> tuple[DecoyMatcher, list[str]]:
+    def build(
+        cls, routes: list[DecoyRoute], minter: CanaryMinter | None = None
+    ) -> tuple[DecoyMatcher, list[str]]:
         exact, prefixes, rejected = _compile_paths((route.path, route) for route in routes)
         landing = tuple(p for p in prefixes if p[0].startswith(LANDING_PREFIX))
-        return cls(exact=exact, prefixes=prefixes, landing=landing), rejected
+        return cls(exact=exact, prefixes=prefixes, landing=landing, minter=minter or CanaryMinter()), rejected
 
     def match(self, path: str, raw_path: bytes | None = None) -> DecoyRoute | None:
         """The decoy ``path`` (``scope['path']``) falls under. ``raw_path`` (the target as sent) is only read when
         the path holds U+FFFD, to catch overlong UTF-8 spellings the ASGI server already turned into U+FFFD (#213)."""
-        hit = _lookup_path(self.exact, self.prefixes, path, raw_path)
+        hit = self._made_here(path, raw_path) or _lookup_path(self.exact, self.prefixes, path, raw_path)
         if hit is None and self.landing and ("\\" in path or "%" in path):
             hit = _lookup_key({}, self.landing, match_key(path, drop_backslash=True))
         return hit
+
+    def _made_here(self, path: str, raw_path: bytes | None) -> DecoyRoute | None:
+        """The landing route of a value the Gate made for one response, in every spelling the stored values are found in.
+
+        Asked before the routes of the policy: a value with a valid MAC is more specific than any prefix.
+        """
+        if not self.minter:
+            return None
+        variant = overlong_target(raw_path) if raw_path is not None and "\ufffd" in path else None
+        for text in (path, variant):
+            if text is None:
+                continue
+            made = self.minter.landing(match_key(text))
+            if made is None and ("\\" in text or "%" in text):
+                made = self.minter.landing(match_key(text, drop_backslash=True))
+            if made is not None:
+                return made
+        return None
 
     def __len__(self) -> int:
         return len(self.exact) + len(self.prefixes)
@@ -401,6 +425,22 @@ class CompiledPolicy:
     html_injection_exclude: ProtectedPaths = field(default_factory=ProtectedPaths)
     # The honey values this policy serves, searched for in the raw request (#29). Empty = nothing is looked for.
     honey: HoneyScanner = field(default_factory=HoneyScanner)
+    # Another text with another value in every response (ADR-0010 S3). Without texts, ``html_injection`` is what is inserted.
+    minter: CanaryMinter = field(default_factory=CanaryMinter)
+
+    @property
+    def injects(self) -> bool:
+        """Is there hidden HTML to insert into upstream pages?"""
+        return bool(self.html_injection) or self.minter.injects
+
+    def hidden_html(self, charset: str | None) -> tuple[str, str]:
+        """What to insert into one response, and the label that names the values in it ("": the same text as everywhere).
+
+        ``charset``: of the page it goes into (:func:`tokiwa.gate.proxy.document_charset`).
+        """
+        if self.minter.injects:
+            return self.minter.compose(charset)
+        return self.html_injection or "", ""
 
     @classmethod
     def empty(cls) -> CompiledPolicy:
@@ -424,7 +464,8 @@ class CompiledPolicy:
             ((k, max(0, min(int(v), TARPIT_MAX_MS))) for k, v in policy.tarpit.items()), merge=max
         )
         deceive, bad4 = IpTable[bool].build((x, True) for x in policy.deceive)
-        decoys, bad5 = DecoyMatcher.build(policy.decoys)
+        minter = CanaryMinter(policy.canary_mint)
+        decoys, bad5 = DecoyMatcher.build(policy.decoys, minter)
         exclude, bad6 = build_exclude_prefixes(policy.html_injection_exclude_paths)
         invalid = tuple(
             bad1
@@ -453,7 +494,8 @@ class CompiledPolicy:
             invalid_entries=invalid,
             html_injection_positions=tuple(policy.html_injection_positions or LEGACY_POSITIONS),
             html_injection_exclude=exclude,
-            honey=HoneyScanner(policy.honey_refs),
+            honey=HoneyScanner(policy.honey_refs, minter.index),
+            minter=minter,
         )
 
     def summary(self) -> dict[str, object]:
@@ -465,7 +507,8 @@ class CompiledPolicy:
             "tarpit": len(self.tarpit),
             "deceive": len(self.deceive),
             "decoys": len(self.decoys),
-            "html_injection": self.html_injection is not None,
+            "html_injection": self.injects,
+            "html_injection_texts": len(self.minter),  # to choose from per response; 0 = one fixed text
             "html_injection_excluded_prefixes": len(self.html_injection_exclude),
             "honey_values": len(self.honey),
             "invalid_entries": len(self.invalid_entries),
@@ -475,9 +518,11 @@ class CompiledPolicy:
 def sanitize_policy(policy: GatePolicy) -> tuple[GatePolicy, list[str]]:
     """``policy`` without the content the Gate refuses to serve, and why (audit #139, :mod:`tokiwa.gate.htmlcheck`).
 
-    ``html_injection`` outside the HTML allowlist is dropped; a decoy whose content type / body / status is not allowed
-    is dropped; denied decoy headers are removed (the decoy is still served). Done once when a policy is installed
-    (``_source`` holds the sanitised copy, so every recompile after an entry expired reuses it), never per request.
+    ``html_injection`` and every text of ``canary_mint`` outside the HTML allowlist is dropped; a decoy whose content type / body /
+    status is not allowed is dropped; denied decoy headers and a challenge outside the allowlist are removed (the decoy is still
+    served). A ``canary_mint`` of a version this Gate does not know is ignored (``html_injection`` is what it inserts then). Done
+    once when a policy is installed (``_source`` holds the sanitised copy, so every recompile after an entry expired reuses
+    it), never per request.
     """
     reasons: list[str] = []
     update: dict[str, object] = {}
@@ -486,7 +531,21 @@ def sanitize_policy(policy: GatePolicy) -> tuple[GatePolicy, list[str]]:
         if problem is not None:
             reasons.append(f"html_injection:{problem}")
             update["html_injection"] = None
-            update["html_injection_positions"] = None
+            if policy.canary_mint is None:  # its texts are checked one by one and go to the same places
+                update["html_injection_positions"] = None
+    if policy.canary_mint is not None:
+        if policy.canary_mint.version == minted.VERSION:
+            update["canary_mint"], problems = sanitize_mint(policy.canary_mint)
+            reasons += problems
+        else:
+            log.warning(
+                "gate policy %s: canary values per response use version %d, this Gate knows %d; inserting the fixed text "
+                "instead (update the Gate)",
+                policy.version,
+                policy.canary_mint.version,
+                minted.VERSION,
+            )
+            update["canary_mint"] = None
     decoys: list[DecoyRoute] = []
     changed = False
     for route in policy.decoys:
@@ -500,6 +559,13 @@ def sanitize_policy(policy: GatePolicy) -> tuple[GatePolicy, list[str]]:
             reasons.append(f"decoy:{route.path}:header:{','.join(dropped)}(dropped, decoy still served)")
             route = route.model_copy(update={"headers": headers})
             changed = True
+        challenge = route.challenge
+        if challenge is not None:
+            problem = decoy_problem(challenge.content_type, challenge.body, challenge.status_code, {})
+            if problem is not None:
+                reasons.append(f"decoy:{route.path}:challenge:{problem}(dropped, decoy still served)")
+                route = route.model_copy(update={"challenge": None})
+                changed = True
         decoys.append(route)
     if changed:
         update["decoys"] = decoys

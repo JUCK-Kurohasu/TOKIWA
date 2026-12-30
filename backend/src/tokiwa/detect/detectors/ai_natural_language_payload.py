@@ -1,10 +1,13 @@
-"""``ai.natural_language_payload`` — explanatory natural language inside an attack payload.
+"""``ai.natural_language_payload`` — an attack payload with an explanation attached to it.
 
-Hypothesis H4: LLM-generated requests often carry prose that explains the payload (SQL/HTML comments such as
-``-- check whether id is injectable``, descriptive custom headers, readable test values) in English or Japanese.
-Requires *both* an attack marker and a sentence-like NL score, so ordinary search queries / contact forms (prose
-without attack syntax) and raw payloads (syntax without prose) do not fire. LLM-app paths are excluded (prompts are
-prose by nature; ``llm_app.prompt_injection`` covers them).
+Hypothesis H4: LLM-generated requests often explain their payload in plain English or Japanese: in a comment of the
+payload's own language (``1' OR 1=1 -- check whether id is injectable``) or in a custom header. The explanation is where
+the target ignores it, because the payload is meant to work.
+
+Attack words and prose in one request are not enough (#155, #203): that is what a person writes who asks about SQL, a
+command or a template. :func:`tokiwa.aidetect.payloads.explained_payload` has the rule, shared with the session feature
+``nl_attack_payloads``; ``tokiwa eval nl-payload`` measures it. LLM-app paths are excluded (prompts are prose by nature;
+``llm_app.prompt_injection`` covers them).
 """
 
 from __future__ import annotations
@@ -18,16 +21,14 @@ from tokiwa.schemas.alerts import AlertCategory, AlertDraft
 from tokiwa.schemas.common import Severity
 from tokiwa.schemas.events import Event, EventKind
 
-NL_THRESHOLD = 0.55
-
 
 @register_detector
 class NaturalLanguagePayloadDetector(Detector):
     id = "ai.natural_language_payload"
     name = "Natural-language explanation inside attack payload"
     description = (
-        "Attack payload (SQLi/XSS/traversal/...) that also contains explanatory English/Japanese prose, e.g. in "
-        "SQL/HTML comments or custom headers — a habit of LLM-generated requests."
+        "Attack payload (SQLi/XSS/traversal/...) that comes with an explanation in English or Japanese, in a comment "
+        "inside the payload or in a custom header — a habit of LLM-generated requests."
     )
     category = AlertCategory.AI_AGENT
     kinds = frozenset({EventKind.HTTP})
@@ -39,42 +40,37 @@ class NaturalLanguagePayloadDetector(Detector):
         if h is None or path_matches(h.path, ctx.settings.detection.llm_app_paths):
             return []
         payload = pl.extract_payload(h.path, h.query, h.request_body, h.content_type)
-        text = payload.values_text()
-        custom = pl.custom_header_text(h.headers)
-        combined = f"{text} {custom}".strip()
-        if not combined:
+        nl = pl.explained_payload(payload, h.headers)
+        if nl is None:
             return []
-        attack = pl.attack_markers(combined)
-        if not attack:
-            return []
-        nl = pl.natural_language_score(combined)
-        if nl.score < NL_THRESHOLD:
-            return []
+        attack = sorted(nl.attack)
+        in_comment = nl.where == "comment"
         template = pl.path_template(h.path)
         entities = base_entities(event)
         return [
             self.draft(
                 event,
-                title=f"Natural-language prose in {'/'.join(sorted(attack))} payload ({nl.lang or '?'})",
+                title=f"Explanation attached to {'/'.join(attack)} payload ({nl.lang or '?'})",
                 description=(
-                    "The attack payload contains an explanatory sentence"
-                    f"{' inside a code comment' if nl.in_comment else ''}. / 攻撃ペイロード内に説明文"
-                    f"{'（コメント内）' if nl.in_comment else ''}が含まれています。"
+                    "The attack payload comes with a sentence that explains it, in a comment inside the payload. / "
+                    "攻撃ペイロードの中のコメントに、その説明文が書かれています。"
+                    if in_comment
+                    else "A custom header of the request explains the attack payload in it. / "
+                    "攻撃ペイロードを含む要求の独自ヘッダに、その説明文が書かれています。"
                 ),
                 severity=Severity.MEDIUM,
                 confidence=round(min(0.85, 0.5 + 0.4 * nl.score), 3),
                 ai_score=round(min(0.85, 0.55 + 0.3 * nl.score), 3),
                 entities=entities,
-                tags=["ai-agent", "nl-payload", *(f"attack:{a}" for a in sorted(attack))],
+                tags=["ai-agent", "nl-payload", *(f"attack:{a}" for a in attack)],
                 fingerprint=f"{self.id}|{event.source_ip or '-'}|{template}",
                 details={
                     "nl_score": nl.score,
                     "language": nl.lang,
-                    "in_comment": nl.in_comment,
-                    "sample": nl.sample[:160],
-                    "attack_families": sorted(attack),
-                    "from_custom_header": bool(custom)
-                    and pl.natural_language_score(custom).score >= NL_THRESHOLD,
+                    "in_comment": in_comment,
+                    "sample": nl.sample,
+                    "attack_families": attack,
+                    "from_custom_header": not in_comment,
                 },
             )
         ]

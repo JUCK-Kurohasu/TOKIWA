@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from tokiwa.credential_ref import CREDENTIAL_LABEL, CredentialRefs
 from tokiwa.eval.exchange import ClientIdentity, Exchange, SimRequest, SimResponse
 from tokiwa.eval.safety import check_target
 from tokiwa.eval.virtual import VirtualLab
@@ -741,8 +742,12 @@ def exchange_to_event(
     sensor_id: str = "sim",
     dataset: str = "gate.http",
     dest_ip: str = LAB_DEST_IP,
+    credential_refs: CredentialRefs | None = None,
 ) -> Event:
-    """Gate-equivalent capture of one exchange (headers/query/body redacted like the Gate does)."""
+    """Gate-equivalent capture of one exchange (headers/query/body redacted like the Gate does).
+
+    ``credential_refs``: label the event like a Gate with ``gate.credential_ref_key`` (the headers themselves are masked).
+    """
     req, resp = ex.request, ex.response
     header_dict: dict[str, str] = {}
     for k, v in ex.headers:
@@ -753,6 +758,11 @@ def exchange_to_event(
     event_kwargs: dict[str, Any] = {}
     if rng is not None:
         event_kwargs["id"] = deterministic_id(ex.timestamp, rng)
+    labels = dict(ex.labels)
+    if credential_refs is not None:
+        ref = credential_refs.of((k.encode("latin-1"), v.encode("latin-1", "replace")) for k, v in ex.headers)
+        if ref is not None:
+            labels[CREDENTIAL_LABEL] = ref
     return Event(
         timestamp=ex.timestamp,
         kind=EventKind.HTTP,
@@ -779,7 +789,7 @@ def exchange_to_event(
             duration_ms=ex.duration_ms,
             http_version="1.1",
         ),
-        labels=dict(ex.labels),
+        labels=labels,
         **event_kwargs,
     )
 

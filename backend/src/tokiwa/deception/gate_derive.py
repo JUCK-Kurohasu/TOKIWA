@@ -21,6 +21,9 @@ Properties worth knowing:
 * Rotating the key changes every value; ``gate_derive_old_keys`` keeps the retired ones matching on the server.
 * Same formats as :mod:`tokiwa.deception.tokens` (alphabet, prefix, length), so the redaction guarantees still hold.
 * The label is versioned: a different derivation needs a new label and a new ``HoneyDerivation.version``.
+* A new *slot* needs a new version too: a Gate that does not know the slot leaves its placeholder standing and would serve
+  it as text. The server says version 2 only when a policy really holds such a placeholder (:func:`version_for`), so an
+  older Gate keeps everything it can resolve in the default configuration, and refuses (and reports) the rest.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ import hashlib
 import hmac
 import logging
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from tokiwa.config import DeceptionSettings
@@ -39,6 +43,8 @@ log = logging.getLogger(__name__)
 LABEL = b"tokiwa.deception.gate-derive.v1"
 FINGERPRINT_LABEL = b"tokiwa.deception.gate-derive.fingerprint.v1"
 DERIVATION_VERSION = 1
+DERIVATION_VERSION_DISCOVERY = 2  # the same derivation, plus the slot ``discovery`` (ADR-0010 S3)
+SUPPORTED_VERSIONS = frozenset({DERIVATION_VERSION, DERIVATION_VERSION_DISCOVERY})
 MIN_KEY_BYTES = 16
 FINGERPRINT_CHARS = 8
 
@@ -50,6 +56,10 @@ _SLOT_NAMES = "|".join(s.value for s in Slot)
 PLACEHOLDER = re.compile(r"\{\{HONEY:(" + _SLOT_NAMES + r"):([0-9A-Za-z_]{1,64})\}\}")
 # Anything that looks like one, known slot or not: a policy with an unknown one must not be served as text.
 ANY_PLACEHOLDER = re.compile(r"\{\{HONEY:")
+# One this code cannot resolve: a slot it does not know, or a shape it does not expect.
+UNKNOWN_PLACEHOLDER = re.compile(r"\{\{HONEY:(?!(?:" + _SLOT_NAMES + r"):[0-9A-Za-z_]{1,64}\}\})")
+# Slots a Gate of derivation version 1 cannot resolve.
+_SLOTS_SINCE_V2 = (Slot.DISCOVERY,)
 
 
 class GateDeriveError(ValueError):
@@ -66,6 +76,18 @@ def placeholder(slot: Slot, asset_id: str) -> str:
 
 def has_placeholder(text: str | None) -> bool:
     return bool(text) and ANY_PLACEHOLDER.search(text or "") is not None
+
+
+def has_unknown_placeholder(text: str | None) -> bool:
+    """A placeholder :func:`substitute` would leave standing."""
+    return bool(text) and UNKNOWN_PLACEHOLDER.search(text or "") is not None
+
+
+def version_for(texts: Iterable[str | None]) -> int:
+    """The derivation version a Gate must understand to resolve every placeholder in ``texts`` (all the policy holds)."""
+    marks = tuple("{{HONEY:" + s.value + ":" for s in _SLOTS_SINCE_V2)
+    newer = any(t and any(mark in t for mark in marks) for t in texts)
+    return DERIVATION_VERSION_DISCOVERY if newer else DERIVATION_VERSION
 
 
 def derive_value(key: bytes, asset_id: str, slot: Slot) -> str:

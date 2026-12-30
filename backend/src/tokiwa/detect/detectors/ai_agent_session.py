@@ -3,12 +3,15 @@
 Reads the live session snapshot maintained by the sessionizer enricher (``tokiwa.aidetect.sessions``). Fires once
 when the session's (peak) AI score reaches ``detection.ai_agent_threshold`` and again whenever the score rises by
 ``RISE_DELTA`` (same fingerprint -> the engine bumps the existing alert within the dedup window).
+
+A request in the session of a single credential (ADR-0009 S3) can also be what completes the verdict on the shared session
+behind it, so that one is looked at too while it is judged on all requests.
 """
 
 from __future__ import annotations
 
 from tokiwa.aidetect.detectkit import base_entities, clip
-from tokiwa.aidetect.sessions import current_tracker
+from tokiwa.aidetect.sessions import LiveSession, current_tracker
 from tokiwa.detect.base import Detector, register_detector
 from tokiwa.detect.context import DetectionContext
 from tokiwa.schemas.alerts import AlertCategory, AlertDraft
@@ -52,18 +55,20 @@ class AIAgentSessionDetector(Detector):
     default_severity = Severity.MEDIUM
 
     async def process(self, event: Event, ctx: DetectionContext) -> list[AlertDraft]:
-        if not event.session_id:
-            return []
         tracker = current_tracker()
-        s = tracker.get(event.session_id) if tracker is not None else None
-        if s is None:
+        if tracker is None:
             return []
+        return [
+            d for s in tracker.judged_with(event.session_id) if (d := self._check(s, event, ctx)) is not None
+        ]
+
+    def _check(self, s: LiveSession, event: Event, ctx: DetectionContext) -> AlertDraft | None:
         threshold = ctx.settings.detection.ai_agent_threshold
         if s.ai_score < threshold and s.classification != ActorType.AI_AGENT:
-            return []
+            return None
         last = ctx.state.get(self.id, s.id)
         if last is not None and s.ai_score < float(last) + RISE_DELTA:
-            return []
+            return None
         ttl = max(3600.0, 2.0 * ctx.settings.detection.session_idle_timeout_seconds)
         ctx.state.set(self.id, s.id, s.ai_score, ttl=ttl)
 
@@ -82,7 +87,9 @@ class AIAgentSessionDetector(Detector):
         top = s.indicators[:6]
         reasons = ", ".join(i["en"] for i in top if i.get("direction") == "for")[:300]
         reasons_ja = "、".join(i["ja"] for i in top if i.get("direction") == "for")[:300]
-        evidence = list(dict.fromkeys([*list(s.recent_event_ids)[-MAX_EVIDENCE:], event.id]))[-MAX_EVIDENCE:]
+        # Only events of this session: the request that completed the verdict may belong to somebody else.
+        trigger = [event.id] if event.session_id == s.id else []
+        evidence = list(dict.fromkeys([*list(s.recent_event_ids)[-MAX_EVIDENCE:], *trigger]))[-MAX_EVIDENCE:]
         mitre = ["T1595"]
         if int(f.get("attack_requests", 0) or 0) > 0:
             mitre.append("T1190")
@@ -91,32 +98,30 @@ class AIAgentSessionDetector(Detector):
         entities.update({"session_id": s.id, "client_fingerprint": s.fp.fingerprint})
         if s.user_agent:
             entities["user_agent"] = clip(s.user_agent)
-        return [
-            self.draft(
-                event,
-                title=f"AI agent session from {s.source_ip} (score {s.ai_score:.2f})",
-                description=(
-                    f"Session {s.id} is attributed to an autonomous LLM agent. Indicators: {reasons or 'n/a'}. / "
-                    f"AI エージェントと推定されるセッション。根拠: {reasons_ja or 'なし'}"
-                ),
-                severity=severity,
-                confidence=round(confidence, 3),
-                ai_score=round(s.ai_score, 4),
-                evidence=evidence,
-                entities=entities,
-                tags=["ai-agent", "session", *(["ai-canary"] if canary else [])],
-                fingerprint=f"{self.id}|{s.id}",
-                source_ip=s.source_ip,
-                mitre=mitre,
-                details={
-                    "session_id": s.id,
-                    "classification": str(s.classification),
-                    "ai_score": s.ai_score,
-                    "ai_score_current": s.ai_score_current,
-                    "threshold": threshold,
-                    "scores": f.get("scores", {}),
-                    "indicators": top,
-                    "features": {k: f.get(k) for k in _FEATURE_SUMMARY_KEYS if k in f},
-                },
-            )
-        ]
+        return self.draft(
+            event,
+            title=f"AI agent session from {s.source_ip} (score {s.ai_score:.2f})",
+            description=(
+                f"Session {s.id} is attributed to an autonomous LLM agent. Indicators: {reasons or 'n/a'}. / "
+                f"AI エージェントと推定されるセッション。根拠: {reasons_ja or 'なし'}"
+            ),
+            severity=severity,
+            confidence=round(confidence, 3),
+            ai_score=round(s.ai_score, 4),
+            evidence=evidence,
+            entities=entities,
+            tags=["ai-agent", "session", *(["ai-canary"] if canary else [])],
+            fingerprint=f"{self.id}|{s.id}",
+            source_ip=s.source_ip,
+            mitre=mitre,
+            details={
+                "session_id": s.id,
+                "classification": str(s.classification),
+                "ai_score": s.ai_score,
+                "ai_score_current": s.ai_score_current,
+                "threshold": threshold,
+                "scores": f.get("scores", {}),
+                "indicators": top,
+                "features": {k: f.get(k) for k in _FEATURE_SUMMARY_KEYS if k in f},
+            },
+        )

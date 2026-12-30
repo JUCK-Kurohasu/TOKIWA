@@ -115,7 +115,7 @@ def test_placeholders_without_a_declaration_are_never_served() -> None:
     assert all(not has_placeholder(r.path) and not has_placeholder(r.body) for r in out.policy.decoys)
     assert out.policy.html_injection is None
     newer = materialize(
-        _policy(honey_derivation=HoneyDerivation(version=2, key_fingerprint="x")), _honey(KEY)
+        _policy(honey_derivation=HoneyDerivation(version=3, key_fingerprint="x")), _honey(KEY)
     )
     assert newer.state == "unsupported"
 

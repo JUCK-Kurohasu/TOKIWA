@@ -30,6 +30,7 @@ import { useApiQuery } from "@/hooks/useApi";
 import { formatNumber, pct } from "@/lib/format";
 import { useLang, useLocal } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { credentialInfo } from "./credentials";
 import { GapHistogram, RhythmScatter } from "./RhythmCharts";
 import {
   BURST_MAX_MS,
@@ -82,6 +83,12 @@ const strings = {
     events: "イベントで開く",
     ua: "User-Agent",
     fingerprint: "クライアント指紋",
+    credentials: "資格情報",
+    credentialsHint: "Gate が付けた参照で数えた種類。値そのものは保存していません",
+    credentialsSeen: "種類",
+    credentialsOwn: "別セッションに分けたもの",
+    credentialOwn: "1 つの資格情報だけのセッション",
+    credentialShared: "同じアドレスの共有セッション",
     noEvents: "リクエストはありません",
     cls_ai_agent: "LLM 駆動の自律エージェントの可能性が高い",
     cls_automated_scanner: "従来型スキャナ（一定で高速、応答に依存しない）",
@@ -128,6 +135,12 @@ const strings = {
     events: "Open in Events",
     ua: "User-Agent",
     fingerprint: "Client fingerprint",
+    credentials: "Credentials",
+    credentialsHint: "Counted by the references a Gate adds; the values are not stored",
+    credentialsSeen: "seen",
+    credentialsOwn: "in sessions of their own",
+    credentialOwn: "Session of a single credential",
+    credentialShared: "shared session of this address",
     noEvents: "No requests",
     cls_ai_agent: "Likely an autonomous LLM-driven agent",
     cls_automated_scanner: "Classic scanner (fast, steady, response-independent)",
@@ -190,6 +203,7 @@ export function SessionDetailPage() {
       ),
     [q.data],
   );
+  const credentials = useMemo(() => credentialInfo(session?.features), [session]);
   const maxWeight = Math.max(0.0001, ...indicators.map((i) => Math.abs(i.weight ?? 0)));
 
   if (q.isLoading) {
@@ -332,6 +346,31 @@ export function SessionDetailPage() {
                 <dt className="text-[11px] text-muted">{L.fingerprint}</dt>
                 <dd className="break-all font-mono">{session.client_fingerprint}</dd>
               </div>
+              {credentials && (
+                <div className="min-w-0 sm:col-span-2">
+                  <dt className="text-[11px] text-muted" title={L.credentialsHint}>
+                    {L.credentials}
+                  </dt>
+                  <dd>
+                    {credentials.sharedSession ? (
+                      <>
+                        {L.credentialOwn} ·{" "}
+                        <Link
+                          to={`/sessions/${encodeURIComponent(credentials.sharedSession)}`}
+                          className="text-accent hover:underline"
+                        >
+                          {L.credentialShared}
+                        </Link>
+                      </>
+                    ) : (
+                      <>
+                        {formatNumber(credentials.seen)} {L.credentialsSeen} · {L.credentialsOwn}{" "}
+                        {formatNumber(credentials.ownSessions)}
+                      </>
+                    )}
+                  </dd>
+                </div>
+              )}
               <div>
                 <dt className="text-[11px] text-muted">{L.first}</dt>
                 <dd>

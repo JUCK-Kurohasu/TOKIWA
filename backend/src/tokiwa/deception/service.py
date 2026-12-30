@@ -38,11 +38,11 @@ from tokiwa.db.models.response import DeceptionAssetRow
 from tokiwa.db.session import session_scope
 from tokiwa.deception import render
 from tokiwa.deception.gate_derive import (
-    DERIVATION_VERSION,
     GateDeriveError,
     GateKeys,
     load_gate_keys,
     usable_id,
+    version_for,
 )
 from tokiwa.deception.labyrinth import normalize_base
 from tokiwa.deception.matcher import DeceptionIndex, Trip, match_event
@@ -66,7 +66,7 @@ from tokiwa.schemas.deception import (
     UpstreamCheckStatus,
 )
 from tokiwa.schemas.events import DeceptionInfo, Endpoint, Event, EventKind, HttpInfo
-from tokiwa.schemas.honey import HoneyDerivation, HoneyRef
+from tokiwa.schemas.honey import CanaryMint, HoneyDerivation, HoneyRef
 from tokiwa.schemas.response import DeceptionAsset, DeceptionAssetIn, DeceptionKind, DecoyRoute
 from tokiwa.util import ensure_utc, new_id, utcnow
 
@@ -80,14 +80,16 @@ _MAX_PATH = 512
 _MAX_TEMPLATE = 64 * 1024
 _PATH_RE = re.compile(r"^/[^\s?#]*$")
 
-# (name, path, enabled, description). Path-less canary = hidden snippet injected into upstream HTML.
+# (name, path, enabled, description). Path-less canary = hidden snippet injected into upstream HTML. The names stand in alert
+# titles next to what was used, so they do not say "instruction": the text may be a development note (ADR-0010 S3).
 DEFAULT_CANARIES: list[tuple[str, str | None, bool, str]] = [
     (
-        "AI canary: hidden HTML instruction",
+        "AI canary: hidden text in HTML pages",
         None,
         True,
-        "Injected into upstream HTML responses (GatePolicy.html_injection; positions: "
-        "deception.html_injection_positions). 上流 HTML に挿入される隠し指示（既定 <body> 直後と </body> 直前）。",
+        "Injected into upstream HTML responses, by default another text and value in each (deception.canary_per_response; "
+        "positions: deception.html_injection_positions). 上流 HTML に挿入する隠しテキスト（既定では応答ごとに文面と値が変わる。"
+        "位置は <body> 直後と </body> 直前）。",
     ),
     (
         "AI canary: internal OpenAPI",
@@ -151,6 +153,8 @@ class _Cache:
     gate_keys: GateKeys | None = None
     gate_error: str | None = None
     honey_refs: list[HoneyRef] | None = None  # derived from ``decoys`` (below), same lifetime
+    # Rendered on first use. A tuple, to tell "there is none" from "not rendered yet".
+    mint: tuple[CanaryMint | None] | None = None
 
     def site(self, *, for_gate: bool = False) -> render.SiteContext:
         """Rendering context. With a Gate derivation key: ``for_gate`` renders placeholders (the policy), otherwise the
@@ -289,9 +293,7 @@ async def gate_honey_refs() -> list[HoneyRef]:
     if cache.gate_error is not None or not (routes or html):
         return []
     if cache.honey_refs is None:
-        served = "\n".join(
-            [html or "", *(f"{r.path}\n{r.body}\n" + "\n".join(r.headers.values()) for r in routes)]
-        )
+        served = "\n".join(_served_texts(routes, html))
         derived = cache.gate_keys is not None
         refs: list[HoneyRef] = []
         site = cache.site(for_gate=True)
@@ -305,12 +307,41 @@ async def gate_honey_refs() -> list[HoneyRef]:
     return [r.model_copy() for r in cache.honey_refs]
 
 
+async def gate_canary_mint() -> CanaryMint | None:
+    """The hidden texts and keys with which the Gate makes a new value for every HTML response (ADR-0010 S3)."""
+    cache = await get_cache()
+    if cache.gate_error is not None:
+        return None
+    if cache.mint is None:
+        cache.mint = (render.canary_mint(cache.site(for_gate=True)),)
+    mint = cache.mint[0]
+    return mint.model_copy(deep=True) if mint is not None else None
+
+
+def _served_texts(routes: list[DecoyRoute], html: str | None) -> list[str]:
+    """Every text of the policy a visitor may get."""
+    out = [html] if html else []
+    for r in routes:
+        out += [r.path, r.body, *r.headers.values()]
+        if r.challenge is not None:
+            out.append(r.challenge.body)
+    return out
+
+
 async def gate_derivation() -> HoneyDerivation | None:
-    """What the policy says about derived values (audit #233); None = the values are in the policy (or none served)."""
+    """What the policy says about derived values (audit #233); None = the values are in the policy (or none served).
+
+    The version is the lowest one a Gate needs for what this policy holds: a Gate from before the development notes would
+    serve their placeholder as text, so it has to refuse such a policy (and says so), while every other policy stays usable
+    for it.
+    """
     cache = await get_cache()
     if cache.gate_keys is None or cache.gate_error is not None:
         return None
-    return HoneyDerivation(version=DERIVATION_VERSION, key_fingerprint=cache.gate_keys.fingerprint)
+    routes, html = await gate_decoys()
+    return HoneyDerivation(
+        version=version_for(_served_texts(routes, html)), key_fingerprint=cache.gate_keys.fingerprint
+    )
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -772,6 +803,7 @@ def _trip_detail(e: Event, t: Trip) -> dict[str, Any]:
     return {
         "asset_name": t.asset.name,
         "token": t.token,
+        "canary_nonce": t.nonce,  # the response it was read in has the same one in gate.canary_served
         "fields": t.fields,
         "slots": t.slots,
         "path": h.path if h else None,

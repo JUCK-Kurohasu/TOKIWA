@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router";
 import type { ActorType, Severity } from "@/api/types";
 import { AiScore, SeverityDot } from "@/components/common";
+import { hasAiScore } from "@/components/common/aiVerdict";
 import { LiveDot } from "@/components/common/LiveDot";
 import { formatClock } from "@/components/common/numfmt";
 import { SafeText } from "@/components/common/SafeText";
@@ -57,7 +58,7 @@ function toItem(m: LiveMessage, L: Labels): { id: string; item: FeedItem } | nul
         title: str(d.title) ?? L.unknown,
         sub: [str(d.source_ip), category].filter(Boolean).join(" · "),
         severity: sev(d.severity),
-        ai: AI_CATEGORIES.has(category) || (aiScore ?? 0) >= 0.7,
+        ai: AI_CATEGORIES.has(category) || hasAiScore({ ai_score: aiScore, rule_id: str(d.rule_id) ?? "" }),
         aiScore,
         to: str(d.id) ? `/alerts/${d.id}` : "/alerts",
         count: num(d.count),

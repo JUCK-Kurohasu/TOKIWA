@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from tokiwa.aidetect.detectkit import actor_session_id
 from tokiwa.detect.context import DetectionContext
 from tokiwa.detect.web_common import (
     BODY,
@@ -102,8 +103,8 @@ def actor_key(event: Event) -> str:
     """
     if event.campaign_id:
         return f"campaign:{event.campaign_id}"
-    if event.session_id:
-        return f"session:{event.session_id}"
+    if session_id := actor_session_id(event):
+        return f"session:{session_id}"
     return f"ip:{event.source_ip or '-'}"
 
 

@@ -8,9 +8,11 @@ setting, never read from the policy) and fills the placeholders in when it insta
 * the Gate has no (usable) key      -> the items with placeholders are not served and the server is told;
 * the fingerprints differ           -> the same: values derived with another key would never trip a detector, and
                                        serving them would only look like a working trap;
-* placeholders without a declaration (or of a version this Gate does not know) -> not served either.
+* placeholders without a declaration (or of a version / a slot this Gate does not know) -> not served either.
 
 Whatever the case, a placeholder is never served as text. Content without placeholders is served as before.
+
+``canary_mint`` (ADR-0010 S3) follows the same rules: in this mode it comes without keys, and the Gate derives them.
 """
 
 from __future__ import annotations
@@ -19,17 +21,19 @@ import logging
 from dataclasses import dataclass
 
 from tokiwa.config import ConfigError, DeceptionSettings, strict_config_enabled
+from tokiwa.deception import minted
 from tokiwa.deception.gate_derive import (
-    DERIVATION_VERSION,
+    SUPPORTED_VERSIONS,
     GateDeriveError,
     derive_value,
     fingerprint,
     has_placeholder,
+    has_unknown_placeholder,
     load_gate_keys,
     substitute,
 )
 from tokiwa.deception.tokens import Slot
-from tokiwa.schemas.honey import HoneyRef
+from tokiwa.schemas.honey import CanaryMint, HoneyRef, MintKind
 from tokiwa.schemas.response import DecoyRoute, GatePolicy
 
 log = logging.getLogger(__name__)
@@ -79,8 +83,24 @@ class Materialized:
     dropped: int = 0  # decoy routes (plus the HTML snippet) not served because they could not be resolved
 
 
+def _texts(route: DecoyRoute) -> list[str]:
+    """The texts of a route that may hold placeholders."""
+    return [route.path, route.body, *([route.challenge.body] if route.challenge is not None else [])]
+
+
 def _route_has_placeholder(route: DecoyRoute) -> bool:
-    return has_placeholder(route.path) or has_placeholder(route.body)
+    return any(has_placeholder(text) for text in _texts(route))
+
+
+def _resolve_route(route: DecoyRoute, key: bytes) -> DecoyRoute:
+    if not _route_has_placeholder(route):
+        return route
+    update: dict[str, object] = {"path": substitute(route.path, key), "body": substitute(route.body, key)}
+    if route.challenge is not None:
+        update["challenge"] = route.challenge.model_copy(
+            update={"body": substitute(route.challenge.body, key)}
+        )
+    return route.model_copy(update=update)
 
 
 def _resolve_ref(ref: HoneyRef, key: bytes) -> HoneyRef:
@@ -93,21 +113,58 @@ def _resolve_ref(ref: HoneyRef, key: bytes) -> HoneyRef:
         return ref
 
 
+def _mint_needs_key(mint: CanaryMint | None) -> bool:
+    """Does making values per response take the Gate's own key? (Plain mode: the keys are in the policy.)"""
+    return mint is not None and (
+        any(k.key is None for k in mint.kinds) or any(has_placeholder(text.html) for text in mint.texts)
+    )
+
+
+def _resolve_mint(mint: CanaryMint, key: bytes) -> CanaryMint:
+    """The keys the policy leaves out, and other honey values in an operator's own template; a slot this Gate does not know
+    keeps no key, so nothing is made for it."""
+
+    def with_key(kind: MintKind) -> MintKind:
+        if kind.key is not None:
+            return kind
+        try:
+            derived = minted.derive_key(key, kind.asset_id, Slot(kind.slot))
+        except ValueError:
+            return kind
+        return kind.model_copy(update={"key": derived.hex()})
+
+    texts = [
+        t.model_copy(update={"html": substitute(t.html, key)})
+        for t in mint.texts
+        if not has_unknown_placeholder(t.html)
+    ]
+    return mint.model_copy(update={"kinds": [with_key(k) for k in mint.kinds], "texts": texts})
+
+
 def materialize(policy: GatePolicy, honey: HoneyKey) -> Materialized:
     """Resolve the placeholders of ``policy`` with the Gate's key. Pure; the input is not modified."""
     carrying = [r for r in policy.decoys if _route_has_placeholder(r)]
+    mint = policy.canary_mint
+    mint_needs_key = _mint_needs_key(mint)
     snippet = has_placeholder(policy.html_injection)
     declared = policy.honey_derivation
-    if not carrying and not snippet:
+    if not carrying and not snippet and not mint_needs_key:
         return Materialized(policy, OK if declared is not None and honey.key is not None else OFF)
 
     problem: str | None = None
     state = OK
-    if declared is None or declared.version != DERIVATION_VERSION:
+    if declared is None or declared.version not in SUPPORTED_VERSIONS:
         state = UNSUPPORTED
         problem = (
             "the policy holds honeytoken placeholders but no derivation this Gate understands "
             f"(honey_derivation: {'missing' if declared is None else f'version {declared.version}'})"
+        )
+    elif has_unknown_placeholder(policy.html_injection) or any(
+        has_unknown_placeholder(text) for r in carrying for text in _texts(r)
+    ):
+        state = UNSUPPORTED  # a newer server: substituting would leave the mark standing as text
+        problem = (
+            "the policy holds a honeytoken placeholder of a kind this Gate does not know (update the Gate)"
         )
     elif honey.key is None:
         state = KEY_INVALID if honey.error else KEY_MISSING
@@ -132,17 +189,19 @@ def materialize(policy: GatePolicy, honey: HoneyKey) -> Materialized:
         if snippet:
             update["html_injection"] = None
             update["html_injection_positions"] = None
-        return Materialized(policy.model_copy(update=update), state, problem, len(carrying) + int(snippet))
+        if mint_needs_key:
+            update["canary_mint"] = None
+        dropped = len(carrying) + int(snippet or mint_needs_key)
+        return Materialized(policy.model_copy(update=update), state, problem, dropped)
 
     assert honey.key is not None
     key = honey.key
-    routes = [
-        r.model_copy(update={"path": substitute(r.path, key), "body": substitute(r.body, key)})
-        if _route_has_placeholder(r)
-        else r
-        for r in policy.decoys
-    ]
-    update = {"decoys": routes, "honey_refs": [_resolve_ref(r, key) for r in policy.honey_refs]}
+    update = {
+        "decoys": [_resolve_route(r, key) for r in policy.decoys],
+        "honey_refs": [_resolve_ref(r, key) for r in policy.honey_refs],
+    }
     if snippet and policy.html_injection:
         update["html_injection"] = substitute(policy.html_injection, key)
+    if mint is not None:
+        update["canary_mint"] = _resolve_mint(mint, key)
     return Materialized(policy.model_copy(update=update), OK)

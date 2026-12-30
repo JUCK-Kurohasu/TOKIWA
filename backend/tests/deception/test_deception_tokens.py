@@ -109,7 +109,9 @@ def test_honey_values_place_token_in_primary_slot() -> None:
     assert honey_values(DeceptionKind.AI_CANARY, canary, key)[Slot.CANARY] == canary
     seed = generate_token(Flavor.SEED)
     assert seed not in honey_values(DeceptionKind.LABYRINTH, seed, key).values()  # seeds are never rendered
-    assert len(set(honey_values(DeceptionKind.DECOY_PATH, generate_token(Flavor.API_KEY), key).values())) == 6
+    assert len(
+        set(honey_values(DeceptionKind.DECOY_PATH, generate_token(Flavor.API_KEY), key).values())
+    ) == len(Slot)
 
 
 @pytest.mark.parametrize(

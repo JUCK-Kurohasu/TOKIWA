@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
+from tokiwa.deception import notes
+from tokiwa.eval import canary_reach
 from tokiwa.eval.canary_reach import DEFAULT_LIMIT_CHARS, TOKEN, ReachCase, check, default_cases, render
 
 
@@ -42,6 +46,20 @@ def test_a_huge_head_is_a_known_limit_of_the_default_and_head_fixes_it() -> None
 def test_a_fragment_without_body_is_not_injected_and_not_a_failure() -> None:
     row = _row(check(), "synthetic:fragment_no_body")
     assert not row.injected and row.first_token_at is None and row.ok
+
+
+def test_every_hidden_text_is_tried_and_the_worst_one_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ADR-0010 S3: a development note must reach as far as the instruction does, at every position."""
+    texts = canary_reach.default_snippets()
+    assert len(texts) == 1 + len(notes.NOTES) and all(TOKEN in s for s in texts.values())
+    for positions in (None, ["head"], ["body_start"], ["head", "body_start", "body_end"]):
+        rows = [r for r in check(positions=positions).rows if r.injected]
+        assert rows and all(r.first_token_at is not None for r in rows), positions
+    # one text without the leading comment: nothing of it reaches the head position
+    broken = {**texts, "broken": f"<p hidden>{TOKEN}</p>"}
+    monkeypatch.setattr(canary_reach, "default_snippets", lambda _token=TOKEN: broken)
+    report = check(positions=["head"])
+    assert not report.ok and {r.text for r in report.rows if r.expected} == {"broken"}
 
 
 def test_a_smaller_budget_fails_where_the_token_is_past_it() -> None:

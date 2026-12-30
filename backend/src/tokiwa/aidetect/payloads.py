@@ -256,14 +256,21 @@ _ROUTINE_HEADERS = frozenset(
 )
 
 
+def custom_header_values(headers: Mapping[str, str] | None, limit: int = 1024) -> list[str]:
+    """Values of non-standard (``x-*``) headers, at most ``limit`` characters together."""
+    out: list[str] = []
+    for k, v in (headers or {}).items():
+        if limit <= 0:
+            break
+        if k.lower().startswith("x-") and k.lower() not in _ROUTINE_HEADERS and v:
+            out.append(v[:limit])
+            limit -= len(out[-1]) + 1
+    return out
+
+
 def custom_header_text(headers: Mapping[str, str] | None, limit: int = 1024) -> str:
     """Values of non-standard (``x-*``) headers; agents sometimes annotate requests there."""
-    parts = [
-        v
-        for k, v in (headers or {}).items()
-        if k.lower().startswith("x-") and k.lower() not in _ROUTINE_HEADERS and v
-    ]
-    return " ".join(parts)[:limit]
+    return " ".join(custom_header_values(headers, limit))
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -424,6 +431,100 @@ def natural_language_score(text: str | None) -> NLResult:
     s, lang = _nl_text_score(decoded)
     if s > best.score:
         best = NLResult(s, lang, False, decoded[:160])
+    return best
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# An explanation attached to a payload (H4, #203)
+
+EXPLANATION_THRESHOLD = 0.55
+# Comments of the languages payloads are written in. Only the text behind the opener counts as comment: the quote and the
+# dashes of ``1' OR 1=1 -- `` are part of the payload.
+_EXPLANATION_RE = re.compile(
+    r"/\*+([^*]{1,400})\*+/|<!--(.{1,400}?)-->|\{#([^#]{1,400})#\}|--\s?(.{1,300})|(?:^|[\s'\")])(?:#|//)\s?(.{1,300})",
+    re.S,
+)
+# A value that is a statement of its own (a query console, a snippet), not something put into somebody else's statement.
+_STATEMENT_RE = re.compile(
+    r"\s*(?:select|insert\s+into|update|delete\s+from|create|alter|with|explain|run|from|import|def|function|const|let|var)\s",
+    re.I,
+)
+# Words with nothing but spaces (or the end of a sentence) between them. A list of columns has commas, a path has dots.
+_WORD_RUN_RE = re.compile(r"[a-z][a-z']{0,30}(?:[.!?]?[ \t]{1,3}[a-z][a-z']{0,30}){2,}")
+
+
+@dataclass(frozen=True, slots=True)
+class Explanation:
+    """A sentence that explains the payload it was sent with."""
+
+    score: float
+    lang: str | None  # "en" / "ja"
+    where: str  # "comment" (inside the payload) / "header" (a custom header of the same request)
+    sample: str
+    attack: frozenset[str]  # markers of the payload
+
+
+def _readable(text: str) -> str:
+    """The value as a person reads it: decoded, and ``/**/`` (a space that gets past filters) as a space."""
+    raw = text[:MAX_TEXT]
+    decoded = unquote_plus(raw) if "%" in raw else raw
+    return unicodedata.normalize("NFKC", html.unescape(decoded) if "&" in decoded else decoded).replace(
+        "/**/", " "
+    )
+
+
+def _is_prose(text: str) -> bool:
+    """Is this a sentence with a payload in it? A few words suffice: ``fix: searching for a word with ' --``."""
+    if _HIRAGANA_RE.search(text) or _nl_text_score(text)[0] >= 0.4:
+        return True
+    return any(
+        len({w for w in _EN_WORD_RE.findall(m.group()) if len(w) >= 3} - _CODE_KEYWORDS) >= 3
+        for m in _WORD_RUN_RE.finditer(text.lower())
+    )
+
+
+def explained_payload(payload: Payload, headers: Mapping[str, str] | None = None) -> Explanation | None:
+    """The best explanation attached to an attack payload of this request, or None.
+
+    Attack words and prose in one request are what a person writes who asks about SQL, a command or a template (#155). What
+    a person does not write is a payload that works, with the explanation where the target ignores it. So this asks for
+
+    * one value (a parameter, a field, a custom header) that is a payload: attack markers *outside* its comments, on one
+      line, neither a sentence nor a statement of its own, and
+    * a sentence in a comment inside that value, or in a custom header of the same request.
+
+    Not counted, although an agent may do it: prose next to a payload without a comment, and prose in another field. Both
+    look exactly like a forum post and like a settings form with a note (numbers in docs/detection/ai-attacks.md).
+    """
+    custom = [_readable(v) for v in custom_header_values(headers)]
+    values = [_readable(v) for v in payload.params.values()]
+    if payload.raw_body:
+        values.append(_readable(payload.raw_body))
+    notes: list[tuple[float, str | None, str]] | None = None
+    best: Explanation | None = None
+    for value in (*values, *custom):
+        text = value.strip()
+        if not text or "\n" in text:
+            continue
+        comments: list[str] = []
+
+        def cut(m: re.Match[str], comments: list[str] = comments) -> str:
+            comments.append(next(g for g in m.groups() if g).strip())
+            return m.group()[:2] + " "
+
+        code = _EXPLANATION_RE.sub(cut, text)
+        attack = attack_markers(code)
+        if not attack or _STATEMENT_RE.match(code) or _is_prose(code):
+            continue
+        found = [(*_nl_text_score(c), c) for c in comments[:8]]
+        # Explaining inside the payload what it does is the habit H4 is about: a small bonus, as in natural_language_score.
+        found = [(min(1.0, s + 0.1) if s >= 0.4 else s, lang, c) for s, lang, c in found]
+        if notes is None:
+            notes = [(*_nl_text_score(c), c) for c in custom]
+        for where, candidates in (("comment", found), ("header", notes)):
+            for score, lang, sample in candidates:
+                if score >= EXPLANATION_THRESHOLD and (best is None or score > best.score):
+                    best = Explanation(round(score, 3), lang, where, sample[:160], attack)
     return best
 
 

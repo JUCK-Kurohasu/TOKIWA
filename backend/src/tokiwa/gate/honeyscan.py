@@ -6,8 +6,12 @@ values, so it can look: every raw header line (also those past the captured 64),
 captured body head and tail. A hit becomes a label naming the asset, the slot and where it was found - never the value
 (:mod:`tokiwa.deception.honey_label`).
 
+Values the Gate made for one response (:mod:`tokiwa.gate.mint`) are recognised by their MAC instead; the label then also names
+their random part.
+
 Bounded work: one case-insensitive regular expression built once per policy (a trie, so a position costs a character
-compare, not one test per value), and every text is cut to a fixed size before it is searched.
+compare, not one test per value), a limited number of MAC checks per request, and every text is cut to a fixed size before it is
+searched.
 """
 
 from __future__ import annotations
@@ -21,12 +25,13 @@ from typing import Any
 from urllib.parse import unquote_plus
 
 from tokiwa.deception.honey_label import HoneyHit, safe_name
+from tokiwa.deception.minted import Memo, MintIndex
 from tokiwa.deception.tokens import MIN_TOKEN_LEN
 from tokiwa.schemas.honey import HoneyRef
 
 log = logging.getLogger(__name__)
 
-MAX_REFS = 2000  # values per policy (a handful of assets x 6 slots in practice)
+MAX_REFS = 2000  # values per policy (a handful of assets x 7 slots in practice)
 MAX_HEADER_LINES = 512
 MAX_HEADER_CHARS = 8192  # one header line
 MAX_HEADERS_TOTAL = 64 * 1024
@@ -62,10 +67,15 @@ def _trie_regex(words: list[str]) -> str:
     return build(trie)
 
 
-class HoneyScanner:
-    """The values of one installed policy, compiled. An empty scanner (no refs) is falsy and does nothing."""
+# A value that was found: (asset id, slot, random part; "" for a value that is the same for everybody).
+type Found = tuple[str, str, str]
 
-    def __init__(self, refs: Iterable[HoneyRef] = ()) -> None:
+
+class HoneyScanner:
+    """The values of one installed policy, compiled. An empty scanner (nothing to look for) is falsy and does nothing."""
+
+    def __init__(self, refs: Iterable[HoneyRef] = (), mint: MintIndex | None = None) -> None:
+        self._mint = mint or MintIndex()
         self._by_value: dict[str, list[tuple[str, str]]] = {}
         for r in list(refs)[:MAX_REFS]:
             if (
@@ -78,15 +88,15 @@ class HoneyScanner:
         )
 
     def __bool__(self) -> bool:
-        return self._pattern is not None
+        return self._pattern is not None or bool(self._mint)
 
     def __len__(self) -> int:
         return len(self._by_value)
 
-    def find(self, text: str) -> set[tuple[str, str]]:
-        """``(asset id, slot)`` of every value in ``text``, also in its URL-decoded and backslash-free forms (#30)."""
-        out: set[tuple[str, str]] = set()
-        if self._pattern is None or not text:
+    def find(self, text: str, memo: Memo | None = None) -> set[Found]:
+        """Whose values are in ``text``, also in its URL-decoded and backslash-free forms (#30). ``memo``: one per request."""
+        out: set[Found] = set()
+        if not self or not text:
             return out
         variants = [text]
         if "%" in text or "+" in text:
@@ -94,13 +104,35 @@ class HoneyScanner:
         if "\\" in text:
             variants.append(text.replace("\\", ""))  # markdownify escapes "_" as "\_" (#30)
         for v in variants:
-            for m in self._pattern.finditer(v):
-                out.update(self._by_value.get(m.group(0).casefold(), ()))
+            if self._pattern is not None:
+                for m in self._pattern.finditer(v):
+                    out.update((a, s, "") for a, s in self._by_value.get(m.group(0).casefold(), ()))
+            out.update((hit.asset_id, hit.slot, hit.nonce) for hit in self._mint.find(v, memo))
         return out
 
-    def _name(self, raw: str) -> str:
+    def holds(self, headers: list[tuple[bytes, bytes]], name: str, asset_id: str, slot: str) -> bool:
+        """Does a request header ``name`` carry a value of the asset's ``slot``? (:class:`tokiwa.schemas.honey.DecoyChallenge`)
+
+        Any such value will do, also one from another response than the path: a client may have read several pages.
+        The header may be repeated: all of its lines share one memo and one budget, as in :meth:`scan`.
+        """
+        key = name.lower().encode("latin-1", errors="replace")
+        memo: Memo = {}
+        budget = MAX_HEADERS_TOTAL
+        for raw_name, raw_value in headers[:MAX_HEADER_LINES]:
+            if raw_name.lower() != key:
+                continue
+            if budget <= 0:
+                break
+            value = raw_value[:MAX_HEADER_CHARS].decode("latin-1")
+            budget -= len(value)
+            if any((a, s) == (asset_id, slot) for a, s, _ in self.find(value, memo)):
+                return True
+        return False
+
+    def _name(self, raw: str, memo: Memo) -> str:
         """A header / parameter name for the label; a name that itself holds a honey value is not echoed."""
-        return "_" if self.find(raw) else safe_name(raw)
+        return "_" if self.find(raw, memo) else safe_name(raw)
 
     def scan(
         self,
@@ -110,44 +142,47 @@ class HoneyScanner:
         tail: str | None = None,
     ) -> list[HoneyHit]:
         hits: list[HoneyHit] = []
-        if self._pattern is None:
+        if not self:
             return hits
+        memo: Memo = {}
         budget = MAX_HEADERS_TOTAL
         for raw_name, raw_value in headers[:MAX_HEADER_LINES]:
             if budget <= 0:
                 break
             value = raw_value[:MAX_HEADER_CHARS].decode("latin-1")
             budget -= len(value)
-            found = self.find(value)
+            found = self.find(value, memo)
             stripped = value.lstrip()
             if stripped[:6].lower() == "basic ":  # base64 of "user:password" (RFC 7617)
-                found |= self.find(_basic_credentials(stripped[6:]))
+                found |= self.find(_basic_credentials(stripped[6:]), memo)
             if found:
-                where = f"header:{self._name(raw_name.decode('latin-1').lower())}"
-                hits += [HoneyHit(a, s, where) for a, s in sorted(found)]
+                where = f"header:{self._name(raw_name.decode('latin-1').lower(), memo)}"
+                hits += _hits(found, where)
         if query:
-            hits += self._scan_query(query[:MAX_QUERY_CHARS])
+            hits += self._scan_query(query[:MAX_QUERY_CHARS], memo)
         for text in (body, tail):
             if text:
-                hits += [HoneyHit(a, s, "body") for a, s in sorted(self.find(text[:MAX_BODY_CHARS]))]
+                hits += _hits(self.find(text[:MAX_BODY_CHARS], memo), "body")
         return list(dict.fromkeys(hits))
 
-    def _scan_query(self, query: str) -> list[HoneyHit]:
-        found = self.find(query)
+    def _scan_query(self, query: str, memo: Memo) -> list[HoneyHit]:
+        found = self.find(query, memo)
         if not found:
             return []
         hits: list[HoneyHit] = []
-        placed: set[tuple[str, str]] = set()
+        placed: set[Found] = set()
         for pair in query.split("&")[:MAX_QUERY_PAIRS]:
-            in_pair = self.find(pair)
+            in_pair = self.find(pair, memo)
             if not in_pair:
                 continue
             name = unquote_plus(pair.split("=", 1)[0])[:200]
-            where = f"query:{self._name(name)}"
-            hits += [HoneyHit(a, s, where) for a, s in sorted(in_pair)]
+            hits += _hits(in_pair, f"query:{self._name(name, memo)}")
             placed |= in_pair
-        hits += [HoneyHit(a, s, "query") for a, s in sorted(found - placed)]
-        return hits
+        return hits + _hits(found - placed, "query")
+
+
+def _hits(found: set[Found], where: str) -> list[HoneyHit]:
+    return [HoneyHit(asset_id, slot, where, nonce) for asset_id, slot, nonce in sorted(found)]
 
 
 def _basic_credentials(token: str) -> str:

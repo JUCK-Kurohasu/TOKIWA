@@ -163,6 +163,8 @@ Fije las dos en un Gate: `ed25519:<clave>,mldsa65:<huella>`. Donde ML-DSA no est
 
 `tokiwa gate derive-key` muestra una clave aleatoria nueva (64 dígitos hexadecimales) para `deception.gate_derive_key`. Con `--fingerprint` muestra la huella de la clave configurada en ese proceso (los primeros 8 dígitos de un HMAC de la clave; la clave en sí no se muestra), de modo que se pueden comparar el servidor y cada Gate (si difieren, el Gate no sirve señuelos; [Engaño](Deception-es)).
 
+El mismo comando sirve para crear la clave de `gate.credential_ref_key` (distinguir por su credencial a los usuarios que comparten una IP). Use **claves distintas** para las dos opciones (el Gate rechaza el mismo valor) y dé esta última solo a los Gate. `--fingerprint` solo consulta `deception.gate_derive_key`; la huella de `gate.credential_ref_key` aparece en `/__tokiwa/health` de cada Gate.
+
 ## tokiwa gate spool status / purge
 
 Sirve para comprobar y borrar el volcado a disco de Gate (donde esperan los eventos mientras el servidor no responde; **texto plano**, eventos ya enmascarados). Ejecútelo con el mismo usuario que Gate
@@ -239,7 +241,7 @@ tokiwa sim run      [--profile mixed] [--target http://localhost:8080] [--sessio
                     [--time-scale 1.0] [--spread 60] [--max-requests 2000] [--max-rps 50] \
                     [--spoof-xff] [--record FILE.jsonl] [--loop] [--i-own-this-target]
 tokiwa sim generate --out FILE.jsonl [--profile mixed] [--sessions N] [--seed 1] [--start ISO8601] [--spread 1800] [--no-canary] \
-                    [--benign-ratio 0.9]
+                    [--benign-ratio 0.9] [--credential-refs]
 tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--profile mixed] [--batch-size 200]
 ```
 
@@ -253,6 +255,7 @@ tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--prof
 `--profile` se indica como `ai_agent`, `ai_agent,scanner`, `ai_agent=2,benign_browser=5`, `mixed` o `ci` (el conjunto de evaluación de la CI: 30 sesiones por perfil de IA reservado (holdout)).
 Con `--time-scale` inferior a 1 termina antes, pero cambia el ritmo de las solicitudes, lo que también afecta a las características usadas en la clasificación de IA.
 `--benign-ratio r` (`generate`) deja las sesiones de ataque tal cual y añade sesiones benignas hasta que las benignas sean la proporción `r` del total (un valor entre 0 y 1; `0.99` significa 99 % benignas, de modo que 10 sesiones de ataque van con 990 benignas). Las sesiones benignas añadidas provienen de direcciones distintas de `100.64.0.0/10`.
+`--credential-refs` (`generate`) añade el label con la referencia a la credencial, como un Gate con `gate.credential_ref_key`. Reproduzca dos conjuntos con el mismo `seed`, con y sin la opción, para comparar el efecto de distinguir a los usuarios que comparten una IP.
 
 ## tokiwa eval
 

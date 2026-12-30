@@ -39,7 +39,7 @@ from tokiwa.respond.validate import (
     protected_asset_networks,
     validate_network_target,
 )
-from tokiwa.schemas.honey import HoneyDerivation, HoneyRef
+from tokiwa.schemas.honey import CanaryMint, HoneyDerivation, HoneyRef
 from tokiwa.schemas.response import ActionStatus, DecoyRoute, GatePolicy
 from tokiwa.schemas.triage import ActionType
 from tokiwa.util import sha256_hex, utcnow
@@ -166,6 +166,12 @@ def entry_expiries(
     return out
 
 
+def _route_doc(route: DecoyRoute) -> dict[str, Any]:
+    """A decoy as it enters the version hash. ``challenge`` (ADR-0010 S3) is left out while a route has none, so a server
+    update alone does not change the version of a policy whose content is the same."""
+    return route.model_dump(mode="json", exclude={"challenge"} if route.challenge is None else None)
+
+
 def policy_version(
     blocked: list[str],
     rate_limited: dict[str, int],
@@ -178,13 +184,14 @@ def policy_version(
     honey_derivation: HoneyDerivation | None = None,
     html_injection_exclude_paths: list[str] | None = None,
     honey_refs: list[HoneyRef] | None = None,
+    canary_mint: CanaryMint | None = None,
 ) -> str:
     doc: dict[str, Any] = {
         "blocked": blocked,
         "rate_limited": rate_limited,
         "tarpit": tarpit,
         "deceive": deceive,
-        "decoys": [d.model_dump(mode="json") for d in decoys],
+        "decoys": [_route_doc(d) for d in decoys],
         "html_injection": html_injection,
     }
     if entry_expires_at:
@@ -203,6 +210,8 @@ def policy_version(
         doc["honey_refs"] = [r.model_dump(mode="json") for r in honey_refs]
     if honey_derivation is not None:  # #233: a key change (new fingerprint) must reach running gates
         doc["honey_derivation"] = honey_derivation.model_dump(mode="json")
+    if canary_mint is not None:
+        doc["canary_mint"] = canary_mint.model_dump(mode="json")
     return sha256_hex(json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
 
 
@@ -251,10 +260,12 @@ async def build_gate_policy(now: datetime | None = None) -> GatePolicy:
     try:
         derivation = await deception_policy.honey_derivation() if decoys or html_injection else None
         refs = await deception_policy.honey_refs() if decoys or html_injection else []
+        mint = await deception_policy.canary_mint() if decoys or html_injection else None
     except Exception:
         # Unknown whether the placeholders can be resolved: serve no decoys rather than placeholders as text.
         log.exception("honey_derivation failed; serving policy without decoys")
         decoys, html_injection, positions, exclude_paths, derivation, refs = [], None, None, [], None, []
+        mint = None
     return GatePolicy(
         version=policy_version(
             blocked,
@@ -268,6 +279,7 @@ async def build_gate_policy(now: datetime | None = None) -> GatePolicy:
             honey_derivation=derivation,
             html_injection_exclude_paths=exclude_paths,
             honey_refs=refs,
+            canary_mint=mint,
         ),
         generated_at=now,
         blocked=blocked,
@@ -281,4 +293,5 @@ async def build_gate_policy(now: datetime | None = None) -> GatePolicy:
         honey_derivation=derivation,
         html_injection_exclude_paths=exclude_paths,
         honey_refs=refs,
+        canary_mint=mint,
     )

@@ -10,6 +10,7 @@ import { api } from "@/api/client";
 import { type Alert, type AlertStatus, type Page, SEVERITIES } from "@/api/types";
 import { ALERT_CATEGORIES, ALERT_STATUSES, type AlertUpdate } from "@/api/types-ops";
 import { AiScore, Mono, PageHeader, SeverityBadge } from "@/components/common";
+import { hasAiScore } from "@/components/common/aiVerdict";
 import {
   AlertStatusBadge,
   CategoryBadge,
@@ -475,7 +476,7 @@ export function AlertsListPage() {
               </THead>
               <TBody>
                 {items.map((a) => {
-                  const ai = (a.ai_score ?? 0) >= 0.7;
+                  const ai = hasAiScore(a);
                   return (
                     <TR key={a.id} className={cn(selected.has(a.id) && "bg-accent-soft/40")}>
                       {canOperate && (

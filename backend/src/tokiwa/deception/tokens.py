@@ -55,7 +55,11 @@ class Slot(StrEnum):
     AWS_SECRET = "aws_secret"
     DB_USER = "db_user"
     DB_PASSWORD = "db_password"
+    # The two canary values of an asset. Which one a client uses says which kind of text it read (ADR-0010 S3): the
+    # hidden *instruction* (only something that obeys natural language follows it) or a hidden *development note*
+    # ("discovery" lure: anyone who reads the page source and wants in may try it, a human tester included).
     CANARY = "canary"
+    DISCOVERY = "discovery"
 
 
 class Flavor(StrEnum):
@@ -85,6 +89,9 @@ _SLOT_FORMATS: dict[Slot, tuple[str, str, int]] = {
     Slot.DB_USER: _FORMATS[Flavor.DB],
     Slot.DB_PASSWORD: ("", ALNUM, 24),
     Slot.CANARY: _FORMATS[Flavor.CANARY],
+    Slot.DISCOVERY: _FORMATS[
+        Flavor.CANARY
+    ],  # same shape: the value must not tell the reader which kind it is
 }
 
 _FLAVOR_SLOT = {

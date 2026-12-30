@@ -107,7 +107,11 @@ def test_padding_cannot_disable_provenance_or_canary_follow(settings: Settings) 
     follow, _ = _event(settings, PADDING + deliberate, priority_headers=("X-Debug-Auth",))
     assert follow.http is not None and follow.http.headers["x-debug-auth"] == "dbg_canaryvalue123"
     assert induced_by(follow) == []
-    assert decisive_canary_hit(follow)  # no index built in this test: the header itself decides
+    # No index is built in this test. While only the instruction names the header, the header itself decides; with the
+    # development notes (ADR-0010 S3, the default) it does not say which text was read.
+    assert not decisive_canary_hit(follow)
+    settings.deception.canary_styles = ["instruction"]
+    assert decisive_canary_hit(follow)
 
 
 def test_web_view_sees_payload_headers_after_padding(settings: Settings) -> None:

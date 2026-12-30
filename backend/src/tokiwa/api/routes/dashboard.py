@@ -16,12 +16,13 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tokiwa.api.deps import CurrentUser, DbSession
 from tokiwa.api.routes.events import MAX_TIMELINE_HOURS, BucketRange, scan_rows, validate_buckets
 from tokiwa.config import get_settings
+from tokiwa.correlate.scoring import UNCORROBORATED_AI_RULES, incident_ai_score
 from tokiwa.db.models.detection import AlertRow, IncidentRow
 from tokiwa.db.models.intel import VulnMatchRow, VulnRow
 from tokiwa.db.models.response import ResponseActionRow
@@ -77,7 +78,16 @@ async def _count(session: AsyncSession, stmt: Any) -> int:
 
 
 def _ai_alert_filter(threshold: float) -> Any:
-    return or_(AlertRow.category == AlertCategory.AI_AGENT, AlertRow.ai_score >= threshold)
+    """Alerts that say "AI agent" by themselves: a score that a human earns too does not (``UNCORROBORATED_AI_RULES``)."""
+    return or_(
+        AlertRow.category == AlertCategory.AI_AGENT,
+        and_(AlertRow.ai_score >= threshold, AlertRow.rule_id.notin_(UNCORROBORATED_AI_RULES)),
+    )
+
+
+def _source_ai_score(strong: float | None, weak: float | None, threshold: float) -> float | None:
+    """AI score of one source from its best scores, by the same rule as an incident's: a weak one alone stays below."""
+    return incident_ai_score([("", strong), (next(iter(UNCORROBORATED_AI_RULES)), weak)], threshold)
 
 
 async def _build_summary(session: AsyncSession) -> DashboardSummary:
@@ -126,11 +136,17 @@ async def _build_summary(session: AsyncSession) -> DashboardSummary:
     )
 
     hits = func.sum(AlertRow.count)
+    weak = AlertRow.rule_id.in_(UNCORROBORATED_AI_RULES)
     top_sources = [
-        TopSource(ip=ip, count=int(n or 0), ai_score=ai)
-        for ip, n, ai in (
+        TopSource(ip=ip, count=int(n or 0), ai_score=_source_ai_score(strong_ai, weak_ai, threshold))
+        for ip, n, strong_ai, weak_ai in (
             await session.execute(
-                select(AlertRow.source_ip, hits, func.max(AlertRow.ai_score))
+                select(
+                    AlertRow.source_ip,
+                    hits,
+                    func.max(case((~weak, AlertRow.ai_score))),
+                    func.max(case((weak, AlertRow.ai_score))),
+                )
                 .where(AlertRow.last_seen >= since, AlertRow.source_ip.is_not(None))
                 .group_by(AlertRow.source_ip)
                 .order_by(hits.desc(), AlertRow.source_ip)

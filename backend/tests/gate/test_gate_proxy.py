@@ -204,6 +204,10 @@ def test_encode_snippet_follows_charset() -> None:
         (b"<html><body>" + b" " * 1100 + b"<meta charset=shift_jis>", None),  # beyond the 1024-byte prescan
         (b"<html><body>no declaration</body></html>", None),
         (b"<meta charset=x-made-up>", None),
+        (b"<meta charset=hex>", None),  # known to Python, but not an encoding of text
+        (b"<meta charset=idna>", None),
+        (b"<meta charset=undefined>", None),
+        (b"<meta charset=punycode>", None),  # would add a "-" to the page
     ],
 )
 def test_document_charset_sniffs_meta(html: bytes, expected: str | None) -> None:

@@ -75,6 +75,9 @@ Units of behavior (sessions) grouped by **source + client fingerprint**. From be
 - List: AI score, classification, request count, error rate, path count, duration
 - Detail: a timeline of requests. The interval since the previous request (ms) is color-coded into bands, "burst / intermediate / thinking pause / long",
   so you can see the **burst → pause → burst** rhythm typical of AI agents. The score breakdown (which features contributed) is also shown.
+- Sites with several people behind one IP: with `gate.credential_ref_key` set on the Gate ([Configuration reference](Configuration-en)), each credential the site accepts is judged separately.
+  A credential without suspicious requests gets a session of its own, and **Credentials** on its detail page links to the shared session of the address. A shared session with signs of an
+  attack is judged on everybody's requests, as before.
 
 ### Hosts
 

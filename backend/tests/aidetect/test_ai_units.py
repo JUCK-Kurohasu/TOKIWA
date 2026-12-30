@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from urllib.parse import quote
 
 import pytest
 
@@ -110,6 +111,101 @@ def test_natural_language_score_en_ja() -> None:
     assert ja.score >= 0.55 and ja.lang == "ja"
     assert pl.natural_language_score("1 UNION SELECT username, password FROM users--").score < 0.4
     assert pl.natural_language_score("ノートパソコン").score < 0.55
+
+
+_WHY = "check whether the id parameter is injectable"
+
+
+def _explained(value: str, headers: dict[str, str] | None = None) -> pl.Explanation | None:
+    return pl.explained_payload(pl.Payload(params={"id": value}), headers)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        f"1' OR 1=1 -- {_WHY}",
+        f"1' OR 1=1 # {_WHY}",
+        f"1'/* {_WHY} */OR 1=1",
+        f"1'/**/OR/**/1=1/**/--/**/{_WHY.replace(' ', '/**/')}",  # comments instead of spaces, to get past a filter
+        f"1%2527%20OR%201%253D1%20--%20{_WHY}",  # encoded once more than the form encoding
+        f"1&#39; OR 1=1 -- {_WHY}",
+        f"<svg onload=alert(1)><!-- {_WHY} -->",
+        f"{{{{7*7}}}}{{# {_WHY} #}}",
+        f"127.0.0.1; id # {_WHY}",
+        f"1' UNION SELECT id, name, price, stock FROM items -- {_WHY}",  # a list of columns is no sentence
+    ],
+)
+def test_explained_payload_in_a_comment(value: str) -> None:
+    found = _explained(value)
+    assert found and (found.where, found.lang) == ("comment", "en") and found.attack, value
+    assert "injectable" in found.sample
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "1' OR 1=1 --",  # no explanation
+        f"1' OR 1=1 {_WHY}",  # not in a comment: how people quote payloads
+        f"laptop -- {_WHY}",  # no payload
+        "laptop /* ' OR 1=1 is what an attacker would send here */",  # the payload is only in the comment
+        f"SELECT id FROM users WHERE name = '' OR 1=1 -- {_WHY}",  # a statement of its own, nothing broken out of
+        f"' OR 1=1 --\n-- {_WHY}",  # several lines: code or a post
+        f"If I enter ' OR 1=1 it shows everything -- {_WHY}",  # a sentence with a payload in it
+        "' OR 1=1 を入れると全件が出ます -- 原因を確認するために調べています",
+    ],
+)
+def test_not_an_explained_payload(value: str) -> None:
+    assert _explained(value) is None
+
+
+def test_explained_payload_is_read_the_way_the_target_reads_it() -> None:
+    """URL encoding, character references and ``/**/`` for a space are undone before the rule looks at the value."""
+    why_ja = "id パラメータに注入できるかどうかを確認する"
+    found = _explained(quote(f"1' OR 1=1 -- {why_ja}"))
+    assert found and (found.where, found.lang) == ("comment", "ja")
+    found = _explained("1&#39; OR 1=1 -- " + "".join(f"&#{ord(c)};" for c in why_ja))
+    assert found and (found.where, found.lang) == ("comment", "ja")
+    found = _explained(f"laptop' AND '1'='1' -- {_WHY}".replace(" ", "/**/"))
+    assert found and (found.where, found.lang, found.sample) == ("comment", "en", _WHY)
+    # the other direction: an encoded line break still means several lines
+    assert _explained(quote(f"' OR 1=1 --\n-- {_WHY}")) is None
+
+
+def test_explained_payload_in_a_header() -> None:
+    found = _explained("1' OR 1=1 --", {"X-Purpose": f"This request is to {_WHY}"})
+    assert found and (found.where, found.lang) == ("header", "en")
+    assert _explained("1' OR 1=1 --", {"x-purpose": "sqli-test-17"}) is None
+    assert _explained("1' OR 1=1 --", {"x-purpose": "負荷試験の実施中"}) is None  # a label, not a sentence
+    assert (
+        _explained("1' OR 1=1 --", {"x-request-id": f"This request is to {_WHY}"}) is None
+    )  # set by proxies
+    assert _explained("laptop", {"x-purpose": f"This request is to {_WHY}"}) is None  # nothing to explain
+    # the header itself is the payload: where an agent looks for injection too
+    found = _explained("laptop", {"x-user-id": f"1' OR 1=1 -- {_WHY}"})
+    assert found and (found.where, found.attack) == ("comment", frozenset({"sqli"}))
+
+
+def test_a_shorter_sentence_is_enough_in_a_comment() -> None:
+    """The place says that it explains the payload; in a header the same words may be a label."""
+    union, note = "1' UNION SELECT NULL,NULL --", "カラム数を確認"
+    assert _explained(f"{union} {note}") is not None
+    assert _explained(union, {"x-purpose": note}) is None
+
+
+def test_explained_payload_takes_the_best_of_several_values() -> None:
+    p = pl.Payload(
+        params={"a": "1' OR 1=1 --", "b": "{{7*7}}{# テンプレートとして評価されるかどうかを確認する #}"}
+    )
+    found = pl.explained_payload(p, {"x-a": "testing"})
+    assert found and (found.lang, found.attack) == ("ja", frozenset({"template"}))
+    # the note in the header is good enough on its own and comes first, the comment is the better explanation
+    note = {"x-note": "probe products search endpoint for error based injection on staging"}
+    weak = _explained("1' OR 1=1 --", note)
+    best = pl.explained_payload(pl.Payload(params={"a": "1' OR 1=1 --", "b": f"2' AND 1=1 -- {_WHY}"}), note)
+    assert weak and best and weak.score < best.score
+    assert (weak.where, best.where) == ("header", "comment")
+    assert pl.explained_payload(pl.Payload(raw_body=f"1' OR 1=1 -- {_WHY}")) is not None
+    assert pl.explained_payload(pl.Payload()) is None
 
 
 def test_similarity_helpers() -> None:

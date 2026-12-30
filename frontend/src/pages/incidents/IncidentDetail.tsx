@@ -19,6 +19,7 @@ import { ApiError, api } from "@/api/client";
 import type { Incident, IncidentDetail, IncidentStatus, ResponseAction } from "@/api/types";
 import { INCIDENT_STATUSES, type IncidentUpdate } from "@/api/types-ops";
 import { ActorBadge, AiScore, Mono, SeverityBadge } from "@/components/common";
+import { hasAiScore } from "@/components/common/aiVerdict";
 import { KillChain } from "@/components/common/KillChain";
 import {
   AlertStatusBadge,
@@ -536,7 +537,7 @@ export function IncidentDetailPage() {
                       <TD>
                         <AiScore
                           score={a.ai_score}
-                          className={cn((a.ai_score ?? 0) >= 0.7 && "font-semibold text-ai")}
+                          className={cn(hasAiScore(a) && "font-semibold text-ai")}
                         />
                       </TD>
                       <TD className="text-right tabular-nums">{a.count}</TD>

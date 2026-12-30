@@ -138,18 +138,34 @@ def extract_cves(
     return found
 
 
-# Audit #155: AI signals that a human produces too. "Attack words + natural-language prose" is exactly what a person
-# asking about SQL or templates writes, so one such alert must not make the whole incident an AI agent (actor
-# AI_AGENT -> deceive proposal, AI severity boost, inflated AI KPI). Alone it is capped just below the threshold;
-# with another AI signal of its own weight (another ai.* detector, a behavioural score) it counts in full.
-UNCORROBORATED_AI_RULES = frozenset({"ai.natural_language_payload"})
+# Audit #155: AI signals that a human produces too, so one such alert must not make the whole incident an AI agent (actor
+# AI_AGENT -> deceive proposal, AI severity boost, inflated AI KPI). Alone they are capped just below the threshold;
+# with another AI signal of its own weight (another ai.* detector, a behavioural score) they count in full. Two of these
+# do not back each other up: a technical post with a code block has both.
+UNCORROBORATED_AI_RULES = frozenset(
+    {
+        # A payload with a note in a comment: also what a snippet or an article about SQL looks like (#203).
+        "ai.natural_language_payload",
+        # rules/sigma/ai/ai_llm_artifact_in_payload.yml: a Markdown code fence or a pasted chatbot answer in a request
+        # body. Its score is the default threshold itself, so a blog post with a code block was an AI agent (#203).
+        "sigma:d2d481f5-8c00-48b7-b5ee-7fdc9656fe94",
+        # The value of a hidden development note was used (ADR-0010 S3): hidden content was read and tried, which a human
+        # tester reading the page source does too.
+        "deception.discovery",
+    }
+)
+# What counts as "another AI signal of its own weight". A canary hit that a link can cause scores below it on purpose
+# (``detect.detectors.deception_trip.PASSIVE_CANARY_AI_SCORE``; a test pins the order).
 CORROBORATION_MIN_SCORE = 0.5
 
 
 def incident_ai_score(scored: Iterable[tuple[str, float | None]], threshold: float) -> float | None:
     """Incident AI score from ``(rule_id, ai_score)`` of its alerts: the max, except uncorroborated weak signals."""
-    strong = [sc for rule, sc in scored if sc is not None and rule not in UNCORROBORATED_AI_RULES]
-    weak = [sc for rule, sc in scored if sc is not None and rule in UNCORROBORATED_AI_RULES]
+    strong: list[float] = []
+    weak: list[float] = []
+    for rule, sc in scored:  # one pass: the caller passes a generator, a second loop over it finds nothing
+        if sc is not None:
+            (weak if rule in UNCORROBORATED_AI_RULES else strong).append(sc)
     best_strong = max(strong, default=None)
     if not weak:
         return best_strong

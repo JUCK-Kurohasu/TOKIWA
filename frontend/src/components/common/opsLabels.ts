@@ -144,6 +144,13 @@ export const deceptionKindLabel: Record<DeceptionKind, Localized> = {
   labyrinth: { ja: "迷路（ラビリンス）", en: "Labyrinth" },
 };
 
+/** What a trip on a hidden value means (`deception.detail` of the event). Kinds without an entry need no explanation. */
+export const hiddenValueTripLabel: Record<string, Localized> = {
+  ai_canary_followed: { ja: "指示型の値", en: "Instruction's value" },
+  canary_discovered: { ja: "発見型の値（開発メモ）", en: "Development note's value" },
+  ai_canary_token: { ja: "指示型の値（指定外の場所）", en: "Instruction's value (elsewhere)" },
+};
+
 export const deceptionKindDescription: Record<DeceptionKind, Localized> = {
   honeytoken: {
     ja: "偽の API キー / AWS キー / DB 接続文字列。使われた瞬間に侵害の証拠になります（実在サービスでは無効な形式）。",
@@ -154,8 +161,8 @@ export const deceptionKindDescription: Record<DeceptionKind, Localized> = {
     en: "Paths like /.env or /backup.sql that no legitimate user requests. Content embeds honeytokens.",
   },
   ai_canary: {
-    ja: "人間には見えず、LLM エージェントだけが従う隠し指示を埋め込みます（逆プロンプトインジェクション）。",
-    en: "Embeds a hidden instruction only an LLM agent would follow (reverse prompt injection).",
+    ja: "画面には出ない隠しテキストを埋め込みます。LLM エージェントだけが従う指示（逆プロンプトインジェクション）と、何も頼まない開発メモ風の 2 つの型があります。",
+    en: "Embeds hidden text: an instruction only an LLM agent would follow (reverse prompt injection), or a development note that asks for nothing.",
   },
   labyrinth: {
     ja: "決定的に生成されるもっともらしいリンク網（深さ上限あり）。自律エージェントのトークンと時間を浪費させます。",

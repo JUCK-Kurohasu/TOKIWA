@@ -395,6 +395,22 @@ async def test_html_injection_follows_meta_charset(make_gate: GateFactory, fake_
     assert page.count("自律エージェントへ") == 1 and "こんにちは" in page
 
 
+@pytest.mark.parametrize("name", ["hex", "idna", "undefined"])
+async def test_a_charset_that_is_none_does_not_break_the_page(
+    make_gate: GateFactory, fake_server: FakeServer, name: str
+) -> None:
+    """Names Python has a codec for that no page can be written in: the visitor used to get an error instead of the page."""
+    fake_server.set_policy("v1", html_injection="<!-- 注意 -->")
+    page = f'<html><head><meta charset="{name}"></head><body>x</body></html>'
+    upstream = httpx.MockTransport(
+        lambda _: httpx.Response(200, html=page, headers={"content-type": "text/html"})
+    )
+    app, _ = await make_gate(upstream_transport=upstream)
+    async with client_for(app) as c:
+        r = await c.get("/")
+    assert r.status_code == 200 and r.text == page.replace("</body>", "<!-- &#27880;&#24847; --></body>")
+
+
 async def test_html_injection_skips_what_it_cannot_or_should_not_touch(
     make_gate: GateFactory, fake_server: FakeServer
 ) -> None:

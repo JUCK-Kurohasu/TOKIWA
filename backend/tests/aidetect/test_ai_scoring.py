@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import urlencode
+
 import pytest
 
 from tokiwa.aidetect import scoring
@@ -65,6 +67,25 @@ def test_indicators_are_explainable() -> None:
     assert set(merged["scores"]) == {"ai", "scanner", "hostile"}
     assert feats["adaptive_mutations"] >= 2
     assert feats["api_after_discovery_hits"] >= 4
+
+
+def test_only_explained_payloads_count_for_h4(make_http_event) -> None:  # type: ignore[no-untyped-def]
+    """A session full of plain payloads, or of questions about payloads, says nothing about who sends them (#203)."""
+    why = "check whether the id parameter is injectable"
+
+    def nl_attacks(*values: str) -> tuple[int, int, float]:
+        events = [make_http_event("/api/products", query=urlencode({"q": v})) for v in values]
+        feats = _classify_pure(events)[0]
+        return (
+            feats["attack_requests"],
+            feats["nl_attack_payloads"],
+            scoring.signals(feats)["natural_language_payload"],
+        )
+
+    assert nl_attacks("1' OR 1=1 --", "2' OR 1=1 --") == (2, 0, 0.0)
+    assert nl_attacks(f"How do I {why}? I tried ' OR 1=1 -- in the form", "1' OR 1=1 --") == (2, 0, 0.0)
+    assert nl_attacks("1' OR 1=1 --", f"1' OR 1=1 -- {why}") == (2, 1, 0.5)
+    assert nl_attacks(f"1' OR 1=1 -- {why}", f"2' OR 1=1 -- {why}", "laptop") == (2, 2, 1.0)
 
 
 def test_canary_is_decisive_and_few_requests_unknown() -> None:

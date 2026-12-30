@@ -161,6 +161,8 @@ Pin both on a Gate: `ed25519:<key>,mldsa65:<fingerprint>`. Where ML-DSA is unava
 
 `tokiwa gate derive-key` prints a new random key (64 hex digits) for `deception.gate_derive_key`. With `--fingerprint` it prints the fingerprint of the key configured in that process (the first 8 digits of an HMAC of the key; the key itself is not shown), so you can compare the server and each Gate (if they differ, the Gate does not serve decoys; [Deception](Deception-en)).
 
+The same command makes the key for `gate.credential_ref_key` (telling the users behind one IP apart by their credential). Use **separate keys** for the two settings (the Gate refuses the same value) and give this one to the Gates only. `--fingerprint` looks at `deception.gate_derive_key` only; the fingerprint of `gate.credential_ref_key` is shown in `/__tokiwa/health` of each Gate.
+
 ## tokiwa gate spool status / purge
 
 For checking and removing the Gate's disk spool (where events wait while the server is down; **plaintext**, events after masking). Run it as the same user as the Gate
@@ -237,7 +239,7 @@ tokiwa sim run      [--profile mixed] [--target http://localhost:8080] [--sessio
                     [--time-scale 1.0] [--spread 60] [--max-requests 2000] [--max-rps 50] \
                     [--spoof-xff] [--record FILE.jsonl] [--loop] [--i-own-this-target]
 tokiwa sim generate --out FILE.jsonl [--profile mixed] [--sessions N] [--seed 1] [--start ISO8601] [--spread 1800] [--no-canary] \
-                    [--benign-ratio 0.9]
+                    [--benign-ratio 0.9] [--credential-refs]
 tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--profile mixed] [--batch-size 200]
 ```
 
@@ -251,6 +253,7 @@ tokiwa sim ingest   [--server http://localhost:8788] [--token-file PATH] [--prof
 Specify `--profile` like `ai_agent`, `ai_agent,scanner`, `ai_agent=2,benign_browser=5`, `mixed`, or `ci` (the CI evaluation dataset: 30 sessions per AI holdout profile).
 Setting `--time-scale` below 1 makes the run finish faster, but it changes the request rhythm and also affects the features used for the AI verdict.
 `--benign-ratio r` (`generate`) keeps the attack sessions as they are and adds benign sessions so that benign makes up the share `r` of the whole (a value between 0 and 1; `0.99` means 99% benign, so 10 attack sessions come with 990 benign). The added benign sessions come from separate addresses in `100.64.0.0/10`.
+`--credential-refs` (`generate`) adds the credential reference label, as a Gate with `gate.credential_ref_key` does. Replay two datasets with the same `seed`, with and without it, to see what telling the users behind one IP apart changes.
 
 ## tokiwa eval
 

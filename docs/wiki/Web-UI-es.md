@@ -78,6 +78,9 @@ se estima si se trata de "agente de IA / escáner automatizado / humano / legít
 - Lista: puntuación de IA, clasificación, número de solicitudes, tasa de errores, número de rutas, duración
 - Detalle: cronología de las solicitudes. El intervalo desde la solicitud anterior (ms) se colorea en bandas "ráfaga / intermedio / espera de razonamiento / largo",
   lo que permite ver el ritmo **ráfaga → pausa → ráfaga** característico de los agentes de IA. También se muestra el desglose de la puntuación (qué características influyeron).
+- Sitios con varias personas detrás de una IP: con `gate.credential_ref_key` en el Gate ([Referencia de configuración](Configuration-es)), cada credencial que el sitio acepta se evalúa por separado.
+  Una credencial sin solicitudes sospechosas tiene su propia sesión, y **Credentials** (Credenciales) en el detalle enlaza con la sesión compartida de esa dirección. Una sesión compartida con
+  indicios de ataque se evalúa, como hasta ahora, con las solicitudes de todos.
 
 ### Hosts (Equipos)
 

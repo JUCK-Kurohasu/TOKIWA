@@ -9,7 +9,8 @@ the mock LLM, response proposals) in an isolated database, like ``tokiwa eval ru
    ``--strict`` ignores it and demands zero;
 2. the **total number of proposals does not exceed the recorded baseline** (:data:`BASELINE_MAX_PROPOSALS`, measured
    below). A new detector or a looser threshold that makes ordinary traffic raise proposals fails here;
-3. the allowlist the operator declares for the authorised vulnerability scan took effect (otherwise the check would
+3. **no incident is attributed to an AI agent** (#203): a person who posts technical text must not be taken for one;
+4. the allowlist the operator declares for the authorised vulnerability scan took effect (otherwise the check would
    be measuring an undeclared scan, not an operator who did their part).
 
 What it does **not** prove: the corpus is small and was collected by an audit. It is a guard against regressions on
@@ -36,6 +37,7 @@ from tokiwa.detect import suppress
 from tokiwa.eval import benign_corpus
 from tokiwa.eval.harness import ReplayOptions, RunResults, replay
 from tokiwa.schemas.alert_suppressions import AlertSuppressionIn, AlertSuppressionKind, AlertSuppressionMode
+from tokiwa.schemas.common import ActorType
 
 log = logging.getLogger(__name__)
 
@@ -45,19 +47,14 @@ ALLOWLIST_HOURS = 24.0
 BLOCK_ACTIONS = frozenset({"block_ip"})
 
 # Scenarios whose block_ip proposal is known and tolerated, with why. A block_ip anywhere else fails the check; so does
-# a known scenario that gets *more* block proposals than listed. ``--strict`` ignores this table. Measured 2026-12-12
-# (HANDOFF / docs/handoff/2026-12-12-p12-lane.md): the ADR-0012 S2 hypothesis does not hold for this scenario - the one
-# IP posts technical text to ~11 routes (so "attack alerts on two routes" is true) and the rule attribution calls the
-# incident ``ai_agent`` because of ``ai.natural_language_payload`` (the known false positive L16-04 / #203, S4 of the
-# ADR, not in this lane). Fixing #203 alone does NOT clear the entry (measured at integration, 2026-12-22): 11 of the
-# 12 routes carry alerts of other rules (web.path_traversal, web.ssrf, web.xss, sigma, ...), so the route criterion
-# itself does not separate this visitor. Remove the entry only when the criterion is revisited (HANDOFF 要判断); do not
-# add entries to make a run pass.
+# a known scenario that gets *more* block proposals than listed. ``--strict`` ignores this table. Measured 2026-12-12 and,
+# after #203, 2026-12-23: the ADR-0012 S2 hypothesis does not hold for this scenario - the one IP posts technical text to
+# 11 routes that carry alerts of other rules (web.path_traversal, web.ssrf, web.xss, sigma, ...), so "attack alerts on two
+# routes" is true and does not separate this visitor from an attacker. #203 only took away the second reason (the incident
+# is no longer attributed to an AI agent). Remove the entry when the criterion is revisited (HANDOFF 要判断); do not add
+# entries to make a run pass.
 KNOWN_BLOCK_GAPS: dict[str, tuple[int, str]] = {
-    "text_user": (
-        1,
-        "27 inputs on ~12 routes (11 without #203's rule) and rule attribution ai_agent (#203)",
-    ),
+    "text_user": (1, "27 technical texts on 11 routes: the route criterion does not separate this visitor"),
 }
 
 # Total proposals (all types) the corpus may raise. Measured 2026-12-12 with the allowlist declared and S2
@@ -84,6 +81,8 @@ class BenignRun:
     scenarios: dict[str, str] = field(default_factory=dict)  # source ip -> scenario
     scan_ip: str = ""
     allowlist_hits: int = 0
+    # scenarios with an incident attributed to an AI agent
+    ai_incidents: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
 
@@ -150,6 +149,12 @@ async def run_benign(work_dir: Path) -> BenignRun:
         scenarios=scenarios,
         scan_ip=scan_ip,
         allowlist_hits=_allowlist_hits(db_path),
+        ai_incidents=[
+            _scenario(scenarios, ip)
+            for inc in res.incidents
+            if str(inc.get("actor_type")) == ActorType.AI_AGENT.value
+            for ip in inc.get("source_ips") or ["?"]
+        ],
         notes=list(res.notes),
     )
 
@@ -177,6 +182,10 @@ def check(run: BenignRun, *, max_proposals: int = BASELINE_MAX_PROPOSALS, strict
     if len(run.proposals) > max_proposals:
         listing = ", ".join(f"{p.action_type}:{p.scenario}" for p in run.proposals)
         problems.append(f"{len(run.proposals)} proposals exceed the baseline of {max_proposals} ({listing})")
+    if run.ai_incidents:
+        problems.append(
+            f"incident(s) of benign traffic attributed to an AI agent: {', '.join(run.ai_incidents)}"
+        )
     loud = [a for a in run.alerts if a.get("source_ip") == run.scan_ip and str(a.get("severity")) != "info"]
     if loud:
         problems.append(
