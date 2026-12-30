@@ -166,16 +166,16 @@ _IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 # Japanese phone numbers (#36). TODO(verify): the formats below are written from memory of the number plan (総務省
 # 電気通信番号計画), not checked against the primary source: fixed lines are 10 digits starting 0 + area code
-# (``03-1234-5678``, ``06-``, ``011-``, ``0123-45-6789``), mobile 070 / 080 / 090 and "IP phone" 050 are 11 digits; the
-# international form is ``+81`` followed by the number without its leading 0 (``+81 90-1234-5678``, ``+81-3-1234-5678``,
-# ``+81 (0)90 ...``). Toll-free / navi-dial numbers (0120, 0800, 0570) are business lines and are not masked.
+# (``03-1234-5678``, ``06-``, ``011-``, ``0123-45-6789``), mobile 070 / 080 / 090 and "IP phone" 050 are 11 digits.
+# Toll-free / navi-dial numbers (0120, 0800, 0570) are business lines and are not masked. The ``+81`` form, which has the
+# same digits without the leading 0, has a rule of its own below.
 # The neighbours matter for the honeytokens and for IDs: a number must not touch a word character ("dbg_0312345678abc"),
 # nor ``-`` / ``+`` / ``.`` / ``/`` in front (``/users/0312345678`` is an object id, not a phone), and without any
 # separator it must start with ``0`` + a non-zero digit (a ``00`` run is a zero-padded id).
 _SEP = r"[-‐‑−－ ]"
 _PHONE_L = r"(?<![\w+\-./])"
 _PHONE_R = r"(?!\w)(?!-\d)"
-_PHONE_DOMESTIC = (
+_PHONE = re.compile(
     _PHONE_L
     + r"(?:0[1-9]\d{0,3}"
     + _SEP
@@ -190,18 +190,40 @@ _PHONE_DOMESTIC = (
     + r"|0[1-9]\d{8,9})"  # 0312345678 / 09012345678
     + _PHONE_R
 )
-_PHONE_INTL = (
-    r"(?<![\w+])\+\s?81"
-    + _SEP
-    + r"?(?:\(0\)"
-    + _SEP
-    + r"?)?[1-9]\d{0,3}(?:"
-    + _SEP
-    + r"?\d{1,4}){1,3}"
-    + _PHONE_R
-)
-_PHONE = re.compile(_PHONE_DOMESTIC + "|" + _PHONE_INTL)
 _MOBILE_PREFIXES = frozenset({"050", "070", "080", "090"})
+
+
+# The ``+81`` form. It is seldom recorded as it was typed: a form or a query holds ``%2B81+90-1234-5678`` or
+# ``%2B81%2090-...``, a URL inside a parameter ``%252B81...``, some JSON writers write ``\u002B81...``, and web server
+# logs write non-ASCII characters as ``\xE3\x81...``. So every character around the digits is looked for in all of its
+# spellings. As for e-mail, the text itself is matched, not a decoded copy, so the replaced span is always the span in
+# the original.
+def _spelled(chars: str) -> str:
+    """One of ``chars``: as it is, percent-encoded (once or twice), or as a ``\\xHH`` or ``\\uHHHH`` escape."""
+    escaped = ("".join(rf"(?:%(?:25)?|\\x){b:02x}" for b in c.encode()) + rf"|\\u{ord(c):04x}" for c in chars)
+    return f"(?:[{re.escape(chars)}]|(?i:{'|'.join(escaped)}))"
+
+
+_GAP = _spelled(" \u00a0\u3000.+-‐‑‒–—―−－ー")  # "+" is what a form makes of a space
+_PAREN = _spelled("()")
+# An encoded plus is a plus sign wherever it stands. A plain "+" behind a letter or a digit is a space in a form
+# (``room+81+1234``) or a sum, so it counts only where it stands free, or behind an escape (``\n+81``, ``%22+81``,
+# ``\u306f+81``), whose last character only looks like a letter or a digit. The look-behinds come after the "+": a
+# pattern whose branches all start with a literal skips quickly to the next candidate.
+_PLUS = (
+    r"(?:\+(?:(?<![A-Za-z0-9_+]\+)|(?<=\\[nrt]\+)|(?<=%[0-9A-Fa-f]{2}\+)|(?<=\\x[0-9A-Fa-f]{2}\+)"
+    r"|(?<=[%\\]u[0-9A-Fa-f]{4}\+))|%(?:25)?2[Bb]|\\x2[Bb]|\\u002[Bb])"
+)
+# Between two digits stands one separator at most, with or without a parenthesis, so a list of signed readings
+# (``+81.5 +12.3 -45.6``) is no number.
+_BETWEEN = rf"(?:{_GAP}?{_PAREN}?|{_PAREN}{_GAP})"
+# ``+81``, perhaps a 0 that was not left out (``+81 (0)90``, ``+81090``), then ten digits for a mobile or IP phone number
+# (050 to 090), else nine, or ten where nine would end inside a run of digits. The regex counts them itself: the encoded
+# separators contain digits, and a digit behind the number ("... 2 people") must not spoil the count.
+_PHONE_81 = re.compile(
+    rf"{_PLUS}(?:[\s+]|%(?:25)?20)?81(?:{_GAP}|{_PAREN}){{0,3}}(?:0(?:{_GAP}|{_PAREN}){{0,2}})?"
+    rf"(?:[5-9]{_BETWEEN}0(?:{_BETWEEN}\d){{8}}|[1-9](?:{_BETWEEN}\d){{8,9}}?)(?!\d)"
+)
 
 # 個人番号 (My Number): 12 digits, the last one a check digit; written plain, with spaces or with hyphens. About 1 in 11
 # arbitrary 12-digit strings passes the check, so a 12-digit id (an AWS account id, an order number) is sometimes masked.
@@ -229,11 +251,6 @@ def my_number_ok(digits: str) -> bool:
 def phone_ok(text: str) -> bool:
     """A phone-shaped match counts when its digit count is right: 11 for 050 / 070 / 080 / 090, 10 for the rest."""
     digits = re.sub(r"\D", "", text)
-    if text.startswith("+"):
-        national = digits[2:]  # drop 81
-        if national.startswith("0"):  # "+81 (0)90 ..."
-            national = national[1:]
-        return len(national) == (10 if national[:2] in {"50", "70", "80", "90"} else 9)
     return len(digits) == (11 if digits[:3] in _MOBILE_PREFIXES else 10)
 
 
@@ -245,6 +262,7 @@ ALL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("card", _CARD),
     ("card_dot", _CARD_DOT),
     ("phone_jp", _PHONE),
+    ("phone_81", _PHONE_81),
     ("my_number", _MY_NUMBER),
     ("ipv4", _IPV4),
 ]
@@ -327,6 +345,8 @@ def redact_text(text: str | None, settings: RedactionSettings | None = None) -> 
         out = _EMAIL.sub("[REDACTED:email]", out)
     has_digit = _DIGIT.search(out) is not None  # phone / My Number need digits; most prose has none
     if cfg.mask_phones and has_digit:
+        if "81" in out:  # before the domestic form, which would leave the "+81" of ``+81 090-...`` behind
+            out = _PHONE_81.sub("[REDACTED:phone]", out)
         out = _PHONE.sub(lambda m: "[REDACTED:phone]" if phone_ok(m.group(0)) else m.group(0), out)
     if cfg.mask_my_number and has_digit:
         out = _MY_NUMBER.sub(

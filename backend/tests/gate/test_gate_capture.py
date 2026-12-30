@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from urllib.parse import urlencode
+
 import pytest
 
 from tokiwa.config import RedactionSettings, Settings
@@ -126,6 +128,30 @@ def test_event_builder_redacts_everything(settings: Settings) -> None:
     assert http.header_order[0] == "host"
     assert http.duration_ms is not None and http.duration_ms >= 0
     assert event.tags == ["gate:test"] and event.labels == {"gate.action": "proxy"}
+
+
+def test_plus_81_number_is_masked_wherever_the_event_holds_it(settings: Settings) -> None:
+    """A browser sends "+81 90-..." as ``%2B81+90-...``; body, query and Referer keep what was sent."""
+    builder = EventBuilder(sensor_id="gate-x", capture_body_bytes=4096, redaction=settings.llm.redaction)
+    form = urlencode({"name": "Hanako", "tel": "+81 90-1234-5678", "memo": "call +819012345678 now"})
+    ex = _exchange(
+        query=form,
+        raw_headers=[
+            (b"content-type", b"application/x-www-form-urlencoded"),
+            (b"referer", f"https://shop.example/?{form}".encode()),
+        ],
+    )
+    ex.body = BodyCapture(4096)
+    ex.body.feed(form.encode())
+    ex.body.complete = True
+    ex.status = 200
+    (event,) = builder.build(ex)
+    assert event.http is not None
+    masked = "name=Hanako&tel=[REDACTED:phone]&memo=call+[REDACTED:phone]+now"
+    assert event.http.request_body == masked
+    assert event.http.query == masked
+    assert event.http.referrer == f"https://shop.example/?{masked}"
+    assert "1234" not in event.model_dump_json(include={"http", "message", "labels", "raw"})
 
 
 def test_body_redaction_is_not_capped_by_generic_field_limit() -> None:

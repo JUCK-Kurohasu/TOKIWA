@@ -51,7 +51,7 @@ Los valores enmascarados se sustituyen por `[REDACTED:<tipo>]`.
 | Números de tarjeta que superan la comprobación de Luhn (también separados por puntos, como `4111.1111.1111.1111`) | Direcciones IPv6 (`mask_ips` solo cubre IPv4) |
 | Direcciones de correo electrónico (`mask_emails`, activado por defecto; también escritas con `%40`, una `＠` de ancho completo, letras de ancho completo o un dominio IDN) | Los campos de IP de origen / destino de los eventos (no se cubren ni con `mask_ips` activado) |
 | Direcciones IPv4 dentro de cadenas (`mask_ips`, desactivado por defecto) | |
-| Teléfonos japoneses (fijos, móviles 070/080/090, telefonía IP 050, con o sin guiones, formas `+81`; `mask_phones`, activado por defecto). No se cubren los números dentro de una ruta (`/users/0312345678`) ni los ID que empiezan por 0 | |
+| Teléfonos japoneses (fijos, móviles 070/080/090, telefonía IP 050, con o sin guiones, formas `+81`; `mask_phones`, activado por defecto). La forma `+81` también se detecta cuando un formulario o una URL la escribe como `%2B81…`. No se cubren los números dentro de una ruta (`/users/0312345678`) ni los ID que empiezan por 0 | |
 | My Number (12 dígitos cuyo dígito de control coincide; `mask_my_number`, activado por defecto; aproximadamente 1 de cada 11 ID de 12 dígitos distintos también se enmascara) | |
 | Una clave privada cuya línea `END` quedó cortada (se enmascara desde `BEGIN` hasta el final de la cadena) | |
 | En Gate, los valores de los campos indicados en `gate.capture_omit_fields` (ninguno por defecto; así se detienen los datos personales sin una forma fija, como nombres y direcciones) | Incluso en un campo indicado: valores con forma de ataque, valores dentro de una ruta, el texto de elementos XML, CSV |
