@@ -73,6 +73,9 @@ _SECRET_PARAM = re.compile(
 # and header-style lines are all still masked), and the value is a plain lower-case English function word from the
 # list below. ``for user bob password: hunter`` is masked: "hunter" is not on the list.
 _PROSE_WORD_BEFORE = re.compile(r"[A-Za-z]{2,}[ \t]+$")
+# Characters in front of the name that are read for that word. More blanks than this are not a sentence, and the value is
+# masked.
+_PROSE_LOOK_BACK = 64
 _PROSE_VALUES = frozenset(
     [
         "must",
@@ -263,7 +266,8 @@ def _is_prose(m: re.Match[str]) -> bool:
     """True for ``<word> password: <function word>`` inside a sentence (see the prose guard above)."""
     if m.group("raw") not in _PROSE_VALUES or _PROSE_KEY_TAIL.search(m.group("pre")) is None:
         return False
-    return _PROSE_WORD_BEFORE.search(m.string[: m.start("pre")]) is not None
+    end = m.start("pre")
+    return _PROSE_WORD_BEFORE.search(m.string, max(0, end - _PROSE_LOOK_BACK), end) is not None
 
 
 def _mask_secret_param(m: re.Match[str]) -> str:

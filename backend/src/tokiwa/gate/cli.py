@@ -500,6 +500,7 @@ def run(
     import uvicorn
 
     from tokiwa.gate.app import GateOptions, create_gate_app
+    from tokiwa.gate.httpserver import limited_protocol
 
     s = get_settings()
     level = (log_level or s.log_level).upper()
@@ -560,4 +561,5 @@ def run(
         date_header=False,
         lifespan="on",
         limit_concurrency=limit_concurrency,
+        http=limited_protocol(gate_settings.max_request_header_bytes, gate_settings.max_request_headers),
     )

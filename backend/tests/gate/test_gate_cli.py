@@ -95,6 +95,9 @@ def test_gate_run_starts_uvicorn(settings: Settings, monkeypatch: pytest.MonkeyP
     assert captured["limit_concurrency"] == 2000
     assert captured["proxy_headers"] is False
     assert captured["server_header"] is False and captured["date_header"] is False
+    assert (
+        captured["http"].__name__ == "LimitedHttpToolsProtocol"
+    )  # gate.max_request_header_bytes while reading
     gate = captured["app"].state.gate
     assert gate.settings.sensor_id == "gate-env"  # env-backed GateSettings still apply
     assert gate.settings.capture_body_bytes == 1024

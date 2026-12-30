@@ -62,3 +62,11 @@ def test_secret_params_stay_masked(settings: Settings, text: str) -> None:
 )
 def test_names_that_only_end_in_a_secret_word_and_prose_are_not_masked(settings: Settings, text: str) -> None:
     assert redact_text(text, settings.llm.redaction) == text
+
+
+@pytest.mark.parametrize(("blanks", "shown"), [(1, True), (20, True), (500, False)])
+def test_prose_guard_reads_a_bounded_piece_in_front_of_the_name(
+    settings: Settings, blanks: int, shown: bool
+) -> None:
+    out = redact_text("Your" + " " * blanks + "password: must be long", settings.llm.redaction) or ""
+    assert ("must" in out) is shown  # doubtful forms are masked

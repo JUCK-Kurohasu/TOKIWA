@@ -121,6 +121,9 @@ def test_resolve_forwarded_client() -> None:
     assert resolve_forwarded_client("10.0.0.2", "198.51.100.1, _hidden", trusted) == ("10.0.0.2", True)
     assert resolve_forwarded_client("10.0.0.2", "", trusted) == ("10.0.0.2", True)
     assert resolve_forwarded_client("10.0.0.2", "10.0.0.3, 10.0.0.4", trusted) == ("10.0.0.3", True)
+    # Only so many hops are read; what the client put in front of them is not taken for an address.
+    many = ", ".join(["198.51.100.9", *["10.0.0.3"] * 200])
+    assert resolve_forwarded_client("10.0.0.2", many, trusted) == ("10.0.0.3", True)
     # Legacy (no list): one hop, any peer.
     assert resolve_forwarded_client("203.0.113.5", "1.1.1.1, 198.51.100.1", None) == ("198.51.100.1", True)
     assert resolve_forwarded_client("203.0.113.5", "198.51.100.1, unknown", None) == ("203.0.113.5", True)

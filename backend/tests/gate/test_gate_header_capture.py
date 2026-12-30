@@ -143,7 +143,9 @@ def test_duplicate_singletons_are_marked_and_joined(settings: Settings) -> None:
 def test_repeated_header_is_bounded() -> None:
     raw = [(b"Host", b"x")] + [(b"X-Rep", b"A" * 100)] * 1000 + [(b"User-Agent", b"ua")]
     cap = capture_headers(raw)
-    assert len(cap.headers["x-rep"]) == MAX_JOINED_HEADER_CHARS
+    # whole lines only: the one that does not fit is left out, never cut
+    assert MAX_JOINED_HEADER_CHARS - 102 < len(cap.headers["x-rep"]) <= MAX_JOINED_HEADER_CHARS
+    assert set(cap.headers["x-rep"].split(", ")) == {"A" * 100}
     assert cap.order.count("x-rep") == MAX_ORDER_REPEATS
     assert cap.headers["user-agent"] == "ua" and cap.order[-1] == "user-agent"
     assert cap.clipped == 1 and cap.dropped == 0 and cap.truncated and cap.total == 1002

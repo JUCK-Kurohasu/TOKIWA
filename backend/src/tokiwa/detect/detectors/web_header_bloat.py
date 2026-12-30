@@ -13,7 +13,8 @@ Signals (any one is enough; all measured on what the event recorded):
 * ``header_bloat.names`` - all recorded names together longer than :data:`NAMES_TOTAL_CHARS`.
 * ``header_bloat.value`` - one header value longer than :data:`VALUE_CHARS`. Headers that legitimately carry a lot
   are exempt (:data:`LONG_VALUE_HEADERS`: Cookie, Authorization / JWT, Referer ...). The Gate clips a value at
-  ``gate.capture_field_chars`` (8192) + tail, so the value threshold has to stay below that to ever fire.
+  ``gate.capture_field_chars`` (8192) + tail, so the value threshold has to stay below that to ever fire. A value the
+  Gate left out of the event (``...[truncated N chars]`` and nothing else) counts with its N.
 
 Observation mode (:data:`OBSERVE_ONLY`, default ``True``, same approach as ``net.prefix_rotation``): the thresholds
 are reasoned, not measured on real traffic. Every alert is INFO (never opens an incident, never reaches triage
@@ -26,6 +27,7 @@ numbers are measured), or ``detection.disabled_detectors: [web.header_bloat]`` t
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from tokiwa.detect.base import Detector, register_detector
@@ -56,6 +58,12 @@ LONG_VALUE_HEADERS = frozenset(
     }
 )
 MAX_SAMPLE = 5
+_LEFT_OUT = re.compile(r"\.\.\.\[truncated (\d{1,12}) chars\]")
+
+
+def _value_chars(value: str) -> int:
+    left_out = _LEFT_OUT.fullmatch(value)
+    return int(left_out.group(1)) if left_out else len(value)
 
 
 @register_detector
@@ -89,7 +97,9 @@ class HeaderBloatDetector(Detector):
         if total > NAMES_TOTAL_CHARS:
             found.append(("header_bloat.names", f"header names total {total} characters"))
         long_values = [
-            k for k, v in http.headers.items() if k.lower() not in LONG_VALUE_HEADERS and len(v) > VALUE_CHARS
+            k
+            for k, v in http.headers.items()
+            if k.lower() not in LONG_VALUE_HEADERS and _value_chars(v) > VALUE_CHARS
         ]
         if long_values:
             found.append(

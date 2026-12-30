@@ -148,6 +148,10 @@ class IpTable(Generic[T]):
         return self._size > 0
 
 
+MAX_FORWARDED_HOPS = 64  # proxies in a row; real chains have a handful
+MAX_ADDRESS_CHARS = 128  # an IPv6 address with a zone, brackets and a port is shorter
+
+
 def resolve_forwarded_client(
     peer: str | None, xff: str, trusted: IpTable[bool] | None
 ) -> tuple[str | None, bool]:
@@ -168,8 +172,10 @@ def resolve_forwarded_client(
     if trusted is not None and (peer_ip is None or peer_ip not in trusted):
         return peer_text, False
     current = peer_text
-    for element in reversed([p.strip() for p in xff.split(",") if p.strip()]):
-        ip = parse_ip(element)
+    # Read from the right and only so far: what is left of that comes from the client and can be of any size. It stays one
+    # element, which is not an IP, so the walk ends in front of it.
+    for element in reversed([p.strip() for p in xff.rsplit(",", MAX_FORWARDED_HOPS) if p.strip()]):
+        ip = parse_ip(element) if len(element) <= MAX_ADDRESS_CHARS else None
         if ip is None:
             return current, True
         current = str(ip)

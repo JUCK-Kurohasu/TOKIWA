@@ -43,12 +43,24 @@ MAX_CAPTURED_HEADERS = 64
 # Repeats of one name recorded in ``header_order`` (enough to show "sent twice" without letting one repeated
 # header fill the list).
 MAX_ORDER_REPEATS = 2
-# Repeated header lines are joined into one value; the join stops growing here (one header sent 10,000 times).
+# Repeated header lines are joined into one value of at most this size (one header sent 10,000 times).
 MAX_JOINED_HEADER_CHARS = 8192
+# Header values kept for the event, all names together. Each of them is masked as a whole before it is cut (audit #185), and
+# that is by far the most expensive step of an event, so the text that goes into it needs a limit of its own: the capture
+# limits only bound what comes out. Far more than clients send; web servers commonly refuse such a request.
+MAX_RECORDED_HEADER_CHARS = 64 * 1024
+# A header name is chosen by the sender too, and it is in the event twice (``headers`` and ``header_order``). Real ones have
+# fewer than 40 characters.
+MAX_HEADER_NAME_CHARS = 1024
+# A longer Content-Type is stored as the event shows the header (masked and cut). The server reads its parameters (the
+# multipart boundary) from this many characters (``detect.web_common._MAX_CT_CHARS``), so up to here it stays as it was sent.
+MAX_CONTENT_TYPE_CHARS = 1024
 # Header text searched for hidden attack shapes, per request. One value is cut at ``payload_shapes.MAX_SCAN_CHARS``, but a
 # hundred lines of that size (``max_request_headers``) would still hold the Gate for a second. More than a web server takes
 # for all headers together by default (Apache 100 x 8190 bytes, Go 1 MiB), so what is skipped would hardly reach an upstream.
 MAX_HIDDEN_HEADER_CHARS = 1024 * 1024
+# Of a value longer than ``payload_shapes.MAX_SCAN_CHARS`` the start and this much of the end are searched.
+HIDDEN_TAIL_CHARS = 4096
 
 # Captured wherever they appear in the request (audit #140): before, only the first 64 header lines were kept,
 # so 64 dummy headers in front made User-Agent, Referer, Sec-Fetch-* ... vanish from the event while the
@@ -417,7 +429,8 @@ class HeaderCapture:
     order: list[str]  # arrival order of the kept names, each repeated at most MAX_ORDER_REPEATS times
     total: int  # header lines received
     dropped: int = 0  # header lines not kept (names beyond MAX_CAPTURED_HEADERS)
-    clipped: int = 0  # names whose joined repeats were cut at MAX_JOINED_HEADER_CHARS
+    clipped: int = 0  # names with repeats left out of the joined value (MAX_JOINED_HEADER_CHARS)
+    omitted: dict[str, int] = field(default_factory=dict)  # name -> characters (MAX_RECORDED_HEADER_CHARS)
     duplicated: list[str] = field(default_factory=list)  # SINGLETON_HEADERS that arrived more than once
 
     @property
@@ -425,43 +438,64 @@ class HeaderCapture:
         return self.dropped > 0 or self.clipped > 0
 
 
+def header_name(raw: bytes) -> str:
+    """The name of a header line as the event has it: lower case, cut at :data:`MAX_HEADER_NAME_CHARS`."""
+    return clip_value(raw.decode("latin-1").lower(), MAX_HEADER_NAME_CHARS, 0)[0]
+
+
+def omit_longest(headers: dict[str, str], budget: int) -> dict[str, int]:
+    """Replace the longest values by a truncation marker until the rest fits ``budget``; returns their lengths by name.
+
+    A value is kept whole or not at all. Cutting it here, before it is masked, could cut a secret in two, and the masking
+    does not recognise half a secret. The longest go first, so that a big header cannot push a small one (the User-Agent, a
+    payload in a header of its own) out of the event. What is left out is still searched for attack shapes.
+    """
+    omitted: dict[str, int] = {}
+    for name in sorted(headers, key=lambda n: len(headers[n])):
+        budget -= len(headers[name])
+        if budget < 0:
+            headers[name], omitted[name] = clip_value(headers[name], 0, 0)
+    return omitted
+
+
 def capture_headers(
     raw: list[tuple[bytes, bytes]],
     *,
     priority: frozenset[str] = PRIORITY_HEADERS,
     limit: int = MAX_CAPTURED_HEADERS,
+    total: int | None = None,
 ) -> HeaderCapture:
     """Lower-cased header map + arrival order for fingerprinting, bounded to ``limit`` distinct names.
 
     ``priority`` names present in the request are always kept, wherever they are; the remaining room goes to
     the other names in arrival order. Every line is still counted (``total`` / ``dropped``) so a truncated
-    capture is visible on the event instead of looking like a request without those headers.
+    capture is visible on the event instead of looking like a request without those headers. ``total``: lines the
+    client sent, when ``raw`` is only a part of them (:attr:`Exchange.header_lines`).
+
+    Every value in the result is either complete or replaced by a marker, never cut (:func:`omit_longest`).
     """
-    lines = [(k.decode("latin-1").lower(), v.decode("latin-1")) for k, v in raw]
+    lines = [(header_name(k), v) for k, v in raw]
+    total = len(lines) if total is None else total
     reserved = {name for name, _ in lines if name in priority}
     room = max(0, limit - len(reserved))
-    cap = HeaderCapture(headers={}, order=[], total=len(lines))
+    cap = HeaderCapture(headers={}, order=[], total=total, dropped=total - len(lines))
     headers = cap.headers
     seen: dict[str, int] = {}
     clipped: set[str] = set()
     others = 0
     for name, value in lines:
         if name in headers:
-            current = headers[name]
-            if len(current) >= MAX_JOINED_HEADER_CHARS:
-                clipped.add(name)
+            joiner = "; " if name == "cookie" else ", "
+            if len(headers[name]) + len(joiner) + len(value) > MAX_JOINED_HEADER_CHARS:
+                clipped.add(name)  # the whole line: the joined value is masked later (see omit_longest)
             else:
-                joined = current + ("; " if name == "cookie" else ", ") + value
-                if len(joined) > MAX_JOINED_HEADER_CHARS:
-                    clipped.add(name)
-                    joined = joined[:MAX_JOINED_HEADER_CHARS]
-                headers[name] = joined
+                headers[name] += joiner + value.decode("latin-1")
             if name in SINGLETON_HEADERS and name not in cap.duplicated:
                 cap.duplicated.append(name)
         elif name in reserved or others < room:
             if name not in reserved:
                 others += 1
-            headers[name] = value
+            headers[name] = value.decode("latin-1")
         else:
             cap.dropped += 1
             continue
@@ -469,6 +503,7 @@ def capture_headers(
         if seen[name] <= MAX_ORDER_REPEATS:
             cap.order.append(name)
     cap.clipped = len(clipped)
+    cap.omitted = omit_longest(headers, MAX_RECORDED_HEADER_CHARS)
     return cap
 
 
@@ -499,6 +534,9 @@ class Exchange:
     decoy: DecoyRoute | None = None
     # The TCP peer is a trusted proxy, so its X-Forwarded-* values were used (#22). Decides what goes upstream too.
     forwarded_trusted: bool = False
+    # Header lines the client sent, when raw_headers holds only some of them (a request that is not forwarded).
+    header_lines: int | None = None
+    header_bytes: int = 0  # size of all of them as sent
 
     def header(self, name: str) -> str | None:
         key = name.lower().encode("latin-1")
@@ -653,7 +691,7 @@ class EventBuilder:
 
     def capture(self, ex: Exchange) -> HeaderCapture:
         """Capture the headers and mark the exchange when the capture is incomplete or the block is malformed."""
-        cap = capture_headers(ex.raw_headers, priority=self.priority_headers)
+        cap = capture_headers(ex.raw_headers, priority=self.priority_headers, total=ex.header_lines)
         if cap.truncated:
             ex.tag("gate:headers_truncated")
             ex.labels["gate.header_count"] = str(cap.total)
@@ -733,7 +771,7 @@ class EventBuilder:
     def http_info(
         self, ex: Exchange, cap: HeaderCapture | None = None, body: DecodedBody | None = None
     ) -> HttpInfo:
-        cap = cap or capture_headers(ex.raw_headers, priority=self.priority_headers)
+        cap = cap or capture_headers(ex.raw_headers, priority=self.priority_headers, total=ex.header_lines)
         headers, order = cap.headers, cap.order
         content_type = headers.get("content-type")
         body_size = ex.body.size
@@ -768,6 +806,11 @@ class EventBuilder:
             k: self._clip_field(v, f"header:{k[:48]}", cuts)
             for k, v in redact_headers(kept_headers, self.field_redaction).items()
         }
+        for k, n in cap.omitted.items():
+            cuts[f"header:{k[:48]}"] = n
+        shown_type = kept_headers.get("content-type")
+        if shown_type is not None and len(shown_type) > MAX_CONTENT_TYPE_CHARS:
+            shown_type = shown_headers["content-type"]
         shown_body = redact_text(kept_text, self.field_redaction) if kept_text else None
         shown_tail = self._body_tail(ex, content_type, body, omitted, cuts) if text else None
         if shown_body is not None and shown_tail is not None:
@@ -797,7 +840,7 @@ class EventBuilder:
             header_order=order,
             user_agent=shown_headers.get("user-agent"),
             referrer=shown_headers.get("referer"),
-            content_type=kept_headers.get("content-type"),
+            content_type=shown_type,
             request_body_size=body_size,
             request_body=shown_body,
             status=ex.status,
@@ -858,24 +901,29 @@ class EventBuilder:
 
         note("path", payload_shapes.hidden_classes(ex.path, shown_path))
         note("query", payload_shapes.hidden_classes(ex.query or None, shown_query))
-        joined: dict[
-            str, list[str]
-        ] = {}  # repeated lines are joined in the capture: compare the joined value
+        # repeated lines are joined in the capture: compare the joined value
+        joined: dict[str, list[bytes]] = {}
         for k, v in ex.raw_headers:
-            joined.setdefault(k.decode("latin-1").lower(), []).append(v.decode("latin-1"))
+            joined.setdefault(header_name(k), []).append(v)
         budget = MAX_HIDDEN_HEADER_CHARS
+        unread = (ex.header_lines or 0) > len(ex.raw_headers)
         for name, values in joined.items():
-            raw_value = ", ".join(values)
+            raw_value = b", ".join(values).decode("latin-1")
             shown_value = shown_headers.get(name)
             if raw_value == shown_value:
                 continue
             if budget <= 0:
-                ex.tag(
-                    "gate:hidden_scan_limit"
-                )  # "nothing hidden" and "not looked at" must differ for the analyst
+                unread = True
                 break
-            budget -= min(len(raw_value), payload_shapes.MAX_SCAN_CHARS)
+            if len(raw_value) > payload_shapes.MAX_SCAN_CHARS:
+                # The end too: that is where a payload behind padding is, and the event shows nothing of such a value.
+                head = payload_shapes.MAX_SCAN_CHARS - HIDDEN_TAIL_CHARS - 1
+                raw_value = f"{raw_value[:head]}\x00{raw_value[-HIDDEN_TAIL_CHARS:]}"
+                unread = True
+            budget -= len(raw_value)
             note(f"header:{name[:48]}", payload_shapes.hidden_classes(raw_value, shown_value))
+        if unread:  # "nothing hidden" and "not looked at" must differ for the analyst
+            ex.tag("gate:hidden_scan_limit")
         note("body", payload_shapes.hidden_classes(body, shown_body))
         # The tail the server reads (audit #185) is no longer beyond the capture: only what it does not show is hidden.
         note("body_beyond", set(ex.body.beyond_classes) - payload_shapes.classify(shown_tail))

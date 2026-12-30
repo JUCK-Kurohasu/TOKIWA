@@ -43,8 +43,9 @@ SHAPES: dict[str, re.Pattern[str]] = {
         r"'\s*(?:(?:or|and)\s+[\w'\"(]|--|#|/\*)"
         r"|\b(?:union\b[\s/*]+(?:all[\s/*]+)?select\b|(?:sleep|benchmark|pg_sleep)\s*\(|waitfor\s+delay\b"
         # Without a quote (a number in the query): "1 AND 1=2", "1 AND (SELECT 1 FROM ...)=1". Words after "(select" are
-        # not enough: "(select an item from the list)" is English.
-        r"|(?:or|and)\s+\(?\s*\d{1,9}\s*=\s*\d{1,9}\b|information_schema\b)"
+        # not enough: "(select an item from the list)" is English. The blanks after "(" belong to it, so that there is
+        # one way to read a run of blanks.
+        r"|(?:or|and)\s+(?:\(\s*)?\d{1,9}\s*=\s*\d{1,9}\b|information_schema\b)"
         r"|;\s*(?:drop|insert|update|delete|select)\b"
         r"|\(\s*select\s+(?:\d|\*|@@|'|null\b|distinct\b|\w{1,40}\s*\(|[\w.,]{1,80}\s+from\s+[\w.]{1,80}\s*(?:\)|where\b|limit\b))",
         _I,
