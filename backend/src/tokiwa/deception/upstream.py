@@ -45,6 +45,7 @@ GATE_OWN_ANSWER_TAGS = frozenset(
         "gate:conn_limit",
         "gate:tarpit_overflow",
         "gate:too_many_headers",
+        "gate:headers_too_large",
         "gate:websocket_unsupported",
         "gate:slow_body",
         "gate:body_timeout",

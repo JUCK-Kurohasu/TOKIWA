@@ -3,12 +3,31 @@
 > 新しいセッション/アカウントはまずここを読む。作業の区切りごとに **必ず更新** する。
 > 秘密情報・社内情報は書かない。
 
-最終更新: 2026-12-29（方針 ADR の次の段 4 つを実装した。ADR-0011 S2（保存の最小化）・ADR-0009 S3（資格情報の参照とセッションの分離）・ADR-0012 S4 のうち #203（技術的な文章での誤検知）・ADR-0010 S3（発見型カナリアと応答ごとの値）。下の最初の節。ドラフト PR JUCK-Kurohasu/TOKIWA#264 のレビューとマージ待ち（マージ前に決める 2 点は済み）。その前の PR はすべて main にマージ済み（最新 `f207834` = PR JUCK-Kurohasu/TOKIWA#262））
+最終更新: 2026-12-30（Gate のヘッダの大きさの上限を実装した。下の最初の節。PR JUCK-Kurohasu/TOKIWA#264 の上に積んだブランチ。その前: 2026-12-29、方針 ADR の次の段 4 つを実装した。ADR-0011 S2（保存の最小化）・ADR-0009 S3（資格情報の参照とセッションの分離）・ADR-0012 S4 のうち #203（技術的な文章での誤検知）・ADR-0010 S3（発見型カナリアと応答ごとの値）。下の 2 番目の節。PR JUCK-Kurohasu/TOKIWA#264 のレビューとマージ待ち（マージ前に決める 2 点は済み）。その前の PR はすべて main にマージ済み（最新 `f207834` = PR JUCK-Kurohasu/TOKIWA#262））
 状態: **第 1 波はすべて main にマージ済み**。GitHub Actions の CI 全ジョブ緑（#242 の head で確認）。
 **第 2 波の仕様**（`docs/tasks/wave2-*.md`）は一部が古い（Alembic は #162 で導入済み、retention は #80、web_spray は #75、scoring-tuning は
 下の P7、live-llm-eval は実 LLM 群と重なる）。第 2 波を別の山として扱わず、**監査の残りを下の作業パッケージで進める**。§0 は経緯として残す。
 **利用者向け Wiki**（日本語既定 + 英・中・西）の正本は `docs/wiki/`。main へのマージで `.github/workflows/wiki.yml` が
 GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 4 言語。`GITHUB_TOKEN` で push できることを確認）。
+
+## Gate のヘッダの大きさの上限（2026-12-30、ブランチ `claude/adoring-cori-llcium`。PR JUCK-Kurohasu/TOKIWA#264 の上）
+
+- **ユーザーの指示**: Gate にヘッダの合計サイズの上限を付ける。記録する側の上限は必須、431 で断るかは確認してから。**公開リポジトリなので、直って main に入るまで、
+  再現の手順と測定値を Issue・PR・文書・コミットに書かない。**
+- **やったこと**:
+  - **記録する側**（`gate/capture.py`）: 1 イベントで伏字処理するヘッダの値を合計 64 K 文字までにした。超える分は長い値から**値ごと**省く。値を途中で切らないので、
+    切れ目をまたいだ秘密の一部は残らない（伏字の全パターン × 全部の切れ目でテスト）。省いた値も攻撃の形の分類には掛ける。
+  - **断る側**: 新しい設定 `gate.max_request_header_bytes`（既定 64 KiB、0 で無効）。超えたら 431、タグ `gate:headers_too_large`、`web.header_anomaly` が medium。
+  - **置き場所**: 遮断・レート制限の直後、WebSocket・tarpit・守るパス・デコイ・deceive の前。**行数の検査（`gate.max_request_headers`）も同じ場所へ移した**
+    （断るかどうかがパスによらないように）。
+  - **読み込む側**（`gate/httpserver.py`）: uvicorn の受信クラスを継承し、上限を超えた行は溜めずに数える。uvicorn の文書に無いメソッドに依存するので、本物の
+    uvicorn を起動するテスト（`tests/gate/test_gate_httpserver.py`）で、更新で効かなくなったら気付けるようにした。
+  - `llm/redact.py` と `payload_shapes.py` の処理も 1 か所ずつ軽くした（判定の結果は同じ）。**PR JUCK-Kurohasu/TOKIWA#264 を main に入れたら、このブランチも続けて入れる**。
+- **ユーザーの決定（2026-12-30）**: 既定 64 KiB / 置き場所は遮断・制限の直後 / 読み込む側の上限も付ける。
+- **引き換え**: 大きすぎるヘッダでデコイを開いた要求は、デコイのアラートでなく 431 として残る。Cookie が合計 64 KiB を超えるサイトでは設定を上げる必要がある。
+- **他モジュールへの依頼**: なし（`llm/redact.py`・`payload_shapes.py`・`credential_ref.py` は最小の修正だけ）。
+- **残っていること**: ヘッダを読む時間の上限は今も Gate に無い（既存の課題 #191。前段の nginx / LB で防ぐ）。1,024 文字以下の `Content-Type` は今までどおり伏字にせず残る。
+- **次の一手**: PR のレビューとマージ（#264 の後）。
 
 ## 方針 ADR の次の段（2026-12-23〜、ブランチ `claude/great-franklin-ob3d41`）
 
@@ -67,9 +86,8 @@ GitHub Wiki に同期する（2026-10-26 に初回公開済み: 13 ページ × 
   `block_ip` 提案が残ることを確かめた（ほかの検知器のアラートが 11 経路にある）。
 - **候補（未着手）**: Issue JUCK-Kurohasu/TOKIWA#263（2026-12-14 起票、Tracebit の実験にもとづく検知案 4 つ）。#156 の残りの「正常応答の本文を保存しないモード」。
   main の `frontend/package-lock.json` に Dependabot の警告が 2 件（`vite` critical → 7.3.8、`es-toolkit` high → 1.53.1。2026-12-29 時点で未対応）。自動更新は
-  所有者が意図的に止めている（設定は `deploy/ci/dependabot.yml.disabled` に残してある）ので、手で上げる。**Gate にヘッダの合計サイズの上限が無い**: 64 KB × 95 行（約 6 MB）の要求 1 つで、イベントの作成に 1.0〜1.4 秒かかる（行数の上限は
-  ある）。大半は、切り詰める前の値全体を伏字処理する時間。合計が上限を超えたら 431 を返す案。新しい設定と既定値の判断が要る。
-- **次の一手（候補。どれもまだ頼まれていない）**: 上のヘッダの上限、Issue #263 の検知案、ADR-0009 S4（アクターグループ。`canary_nonce` と `gate.canary_served` の突き合わせを
+  所有者が意図的に止めている（設定は `deploy/ci/dependabot.yml.disabled` に残してある）ので、手で上げる。
+- **次の一手（候補。どれもまだ頼まれていない）**: Issue #263 の検知案、ADR-0009 S4（アクターグループ。`canary_nonce` と `gate.canary_served` の突き合わせを
   画面と相関に入れるのもここ）、ADR-0010 S4（robots.txt・OpenAPI などへの面の拡張）。
 - **環境の注意**: `tokiwa eval run` は、遅い環境では `--drain-timeout 3600` を付ける。既定では処理待ちが打ち切られて結果が欠け、しかも一見成功に見える。
   `tests/deception/test_gate_honey_label.py::test_scan_is_bounded_on_big_input` が CPU を取り合うと落ちることがあったのは、環境ではなく Gate 側の不具合だった

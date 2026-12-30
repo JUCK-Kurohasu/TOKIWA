@@ -835,6 +835,10 @@ class GateSettings(BaseModel):
     # Requests with more header lines than this are answered 431 instead of being forwarded (events keep at most
     # 64 header names, so the rest would reach the upstream unseen). Apache's LimitRequestFields default. 0 = off.
     max_request_headers: int = Field(default=100, ge=0)
+    # The same for the size of all header lines together (names, values, 4 bytes per line; the request line has its own
+    # limit in the parser). The default is what an event has room for (gate.capture.MAX_RECORDED_HEADER_CHARS): of a
+    # request that is forwarded, no header is left out for its size. AWS ALB takes 64 KB as well, Go 1 MB. 0 = off.
+    max_request_header_bytes: int = Field(default=64 * 1024, ge=0)
     # Client-address / scheme / routing headers (Forwarded, X-Real-IP, CF-Connecting-IP, X-Original-URL, ...) are
     # removed before forwarding, so a client cannot claim another address to the upstream. List the ones a
     # trusted proxy in front of the Gate sets and the upstream reads (e.g. ["cf-connecting-ip"] behind Cloudflare)

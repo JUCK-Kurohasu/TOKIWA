@@ -119,3 +119,11 @@ async def test_plain_event_without_gate_capture_is_quiet(
     settings: Settings, make_http_event: Callable[..., Event]
 ) -> None:
     assert await run(settings, make_http_event("/")) == []
+
+
+async def test_a_value_the_gate_left_out_counts_with_its_length(settings: Settings) -> None:
+    """Too long for the event (``capture.MAX_RECORDED_HEADER_CHARS``): only a short marker is recorded."""
+    ev = gate_event([*browser_headers(), ("x-note", "A" * 100_000)])
+    assert ev.http is not None and len(ev.http.headers["x-note"]) < 100
+    (d,) = await run(settings, ev)
+    assert d.details["signatures"] == ["header_bloat.value"] and d.details["long_value_headers"] == ["x-note"]

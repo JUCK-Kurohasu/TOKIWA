@@ -137,6 +137,12 @@ async def test_rejected_header_flood_is_medium_without_a_count(settings: Setting
     assert d.severity == "medium" and d.details["signature"] == "header_anomaly.rejected"
 
 
+async def test_headers_refused_for_their_size_are_medium(settings: Settings) -> None:
+    ev = gate_event([("x-a", "1")], tags=("gate:headers_too_large",), status=431)
+    [d] = await run(settings, ev, "web.header_anomaly")
+    assert d.severity == "medium" and d.details["signature"] == "header_anomaly.too_large"
+
+
 async def test_duplicate_host_is_medium_other_duplicates_low(settings: Settings) -> None:
     ev = gate_event([("host", "app.lab"), ("host", "admin.internal"), ("user-agent", UA)])
     assert ev.labels["gate.duplicate_headers"] == "host"

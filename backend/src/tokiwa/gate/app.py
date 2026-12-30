@@ -48,6 +48,7 @@ from tokiwa.deception.honey_label import SERVED_LABEL
 from tokiwa.gate.capture import EventBuilder, Exchange, mime_type
 from tokiwa.gate.honey import honey_key_from
 from tokiwa.gate.honeyscan import HoneyScanner
+from tokiwa.gate.httpserver import HEADER_TOTALS, header_bytes, kept_lines
 from tokiwa.gate.inflight import InflightTracker, progress_event
 from tokiwa.gate.netmatch import IpTable, client_bucket_key, parse_ip, resolve_forwarded_client
 from tokiwa.gate.notfound import GENERIC_404 as GENERIC_404  # re-exported: tests and docs import it from here
@@ -109,6 +110,7 @@ CDN_NO_STORE_HEADERS: tuple[tuple[bytes, bytes], ...] = (
 _NO_INJECT_STATUS = frozenset({204, 206, 304})
 # Request body held in memory while a tarpitted request waits (watching for a disconnect reads the body too).
 TARPIT_BUFFER_BYTES = 64 * 1024
+MAX_OVERRIDE_CHARS = 64 * 1024  # X-Original-URL & co.: as long as a request target can be (httptools)
 _DECOY_HEADER_DENY = HOP_BY_HOP | {b"content-length", b"content-encoding", b"content-type", b"date"}
 
 
@@ -495,7 +497,17 @@ class Gate:
     def _exchange(self, scope: Scope) -> Exchange:
         client = scope.get("client") or (None, None)
         server = scope.get("server") or (None, None)
-        headers: Headers = [(bytes(k), bytes(v)) for k, v in scope.get("headers", [])]
+        lines = list(scope.get("headers", []))
+        # Set when lines were left out before they got here (gate.httpserver).
+        totals = (scope.get("extensions") or {}).get(HEADER_TOTALS) or {}
+        sent = max(len(lines), int(totals.get("lines", 0)))
+        limit = self.settings.max_request_headers
+        keep = kept_lines(limit)
+        if limit > 0 and len(lines) > keep:
+            # Not forwarded whatever the policy says, so the event is all it is needed for. Both ends are kept: a proxy in
+            # front of the Gate adds its lines before or after the client's.
+            lines = lines[: keep // 2] + lines[-(keep - keep // 2) :]
+        headers: Headers = [(bytes(k), bytes(v)) for k, v in lines]
         ex = Exchange(
             method=scope.get("method", "GET"),
             scheme=scope.get("scheme", "http"),
@@ -508,6 +520,8 @@ class Gate:
             server_ip=server[0],
             server_port=server[1],
             http_version=scope.get("http_version"),
+            header_lines=sent,
+            header_bytes=max(header_bytes(headers), int(totals.get("bytes", 0))),
         )
         ex.body = self.builder.body_capture(ex.header("content-type"))
         if self.settings.trust_forwarded_for:
@@ -565,6 +579,12 @@ class Gate:
                     [(b"retry-after", str(int(retry_after)).encode())],
                 )
                 return
+
+        # Too much for one event, so never forwarded: the SOC would not see what the upstream gets (#140). After blocked and
+        # rate_limited, which depend on the client alone, and in front of everything that depends on the path, so
+        # that the answer to the same headers is the same on every path.
+        if await self._refuse_headers(send, ex):
+            return
 
         if _is_websocket_upgrade(ex):
             log.info(
@@ -624,16 +644,25 @@ class Gate:
             await self._serve_decoy(receive, send, ex, decoy, deceived, policy.honey)
             return
 
-        max_headers = self.settings.max_request_headers
-        if max_headers > 0 and len(ex.raw_headers) > max_headers:
-            # The event keeps at most MAX_CAPTURED_HEADERS names: never forward more than the SOC can see (#140).
-            ex.tag("gate:too_many_headers")
-            ex.labels["gate.action"] = "too_many_headers"
-            await self._respond(send, ex, 431, TOO_MANY_HEADERS_BODY, b"text/plain; charset=utf-8")
-            return
-
         ex.labels["gate.action"] = "proxy"
         await self._proxy(scope, receive, send, ex, policy)
+
+    async def _refuse_headers(self, send: Send, ex: Exchange) -> bool:
+        """Answer 431 when the request has too many header lines or too much text in them."""
+        s = self.settings
+        too_many = 0 < s.max_request_headers < (ex.header_lines or 0)
+        too_large = 0 < s.max_request_header_bytes < ex.header_bytes
+        if too_large:
+            ex.tag("gate:headers_too_large")
+            ex.labels["gate.header_bytes"] = str(ex.header_bytes)
+            ex.labels["gate.action"] = "headers_too_large"
+        if too_many:
+            ex.tag("gate:too_many_headers")
+            ex.labels["gate.action"] = "too_many_headers"
+        if too_many or too_large:
+            await self._respond(send, ex, 431, TOO_MANY_HEADERS_BODY, b"text/plain; charset=utf-8")
+            return True
+        return False
 
     # ---------------------------------------------------------------------------------------- protected paths
     def _protected_match(self, scope: Scope, ex: Exchange) -> str | None:
@@ -1216,7 +1245,7 @@ def _route_override_path(ex: Exchange) -> str | None:
     for k, v in ex.raw_headers:
         if k.lower() not in ROUTE_OVERRIDE_HEADERS:
             continue
-        value = v.decode("latin-1").strip()
+        value = v[:MAX_OVERRIDE_CHARS].decode("latin-1").strip()
         if "://" in value:
             try:
                 value = urlsplit(value).path

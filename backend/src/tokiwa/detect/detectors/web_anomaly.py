@@ -45,6 +45,7 @@ _M, _L = Severity.MEDIUM, Severity.LOW
 # the raw header block, an access log or another sensor simply never sets them.
 TAG_HEADERS_TRUNCATED = "gate:headers_truncated"
 TAG_TOO_MANY_HEADERS = "gate:too_many_headers"
+TAG_HEADERS_TOO_LARGE = "gate:headers_too_large"
 TAG_DUPLICATE_HEADER = "gate:duplicate_header"
 LABEL_HEADER_COUNT = "gate.header_count"  # header lines received (set when the capture was truncated)
 LABEL_HEADERS_DROPPED = "gate.headers_dropped"  # lines whose names did not fit the 64 recorded names
@@ -128,7 +129,7 @@ class HeaderAnomalyDetector(Detector):
     name = "Abnormal request headers"
     description = (
         "Far more header lines than browsers and HTTP libraries send (padding that pushes headers out of the "
-        "sensor's capture: the Gate records 64 names and refuses more than gate.max_request_headers lines), or a "
+        "sensor's capture: the Gate records 64 names and refuses more than gate.max_request_headers lines), headers larger than gate.max_request_header_bytes, or a "
         "non-list header such as Host or Content-Length sent twice (front end and application may read "
         "different copies). Compare the recorded headers with the request the application logged."
     )
@@ -151,6 +152,8 @@ class HeaderAnomalyDetector(Detector):
 
         if TAG_TOO_MANY_HEADERS in tags:
             found.append((_M, "header_anomaly.rejected", "header lines over the Gate limit (431)"))
+        if TAG_HEADERS_TOO_LARGE in tags:
+            found.append((_M, "header_anomaly.too_large", "header size over the Gate limit (431)"))
         if dropped > 0:
             found.append(
                 (_M, "header_anomaly.capture_dropped", f"{count} header lines, {dropped} not recorded")

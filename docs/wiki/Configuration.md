@@ -219,6 +219,7 @@ deception:
 | `gate.credential_ref_cookies` | `[]` | 上で使うセッション Cookie の名前の追加（例 `["my_session"]`）。`PHPSESSID`・`JSESSIONID`・`sessionid`・`connect.sid` などは最初から入っている。応答のたびに値が変わる Cookie は書かない |
 | `gate.trust_forwarded_for` | false | `X-Forwarded-For` を信頼する |
 | `gate.max_request_headers` | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431 を返す（0 で無効） |
+| `gate.max_request_header_bytes` | 65536（64 KiB） | ヘッダの合計の大きさ（名前・値・1 行あたり 4 バイト）がこれを超える要求は上流へ転送せず 431 を返す（0 で無効）。大きな Cookie を使うサイトで正規の要求が断られるなら上げる |
 | `gate.forward_client_headers` | `[]` | 既定では除去する `X-Real-IP`・`Forwarded`・`CF-Connecting-IP`・`X-Original-URL` 等のうち、そのまま上流へ渡すもの（前段の信頼できるプロキシが付けるものだけ） |
 | `gate.protected_paths` | `[]` | 上流に実在するが配ってはいけないファイル（本物の `/.env`・`/.git/` など）。完全一致のパスか `*` で終わる接頭辞（`["/.env", "/.git/*"]`）。一致する要求とその表記ゆれに Gate 自身が 404 を返し（遮断・レート制限中の相手には他のパスと同じ 403 / 429）、上流へは転送しない。サーバーのポリシーとは無関係。全体に一致する `/`・`/*` は警告して無視（`TOKIWA_STRICT_CONFIG=1` なら起動拒否） |
 | `gate.not_found_status` / `not_found_body_file` / `not_found_content_type` / `not_found_headers` | `404` / 未設定 / 未設定 / `{}` | 守るパス（`protected_paths`）と deceive の汎用 404 に Gate が返す応答を運用者が決める（上流の 404 に合わせる用）。ステータスは 200 または 400〜499（3xx は不可）、本文ファイルは 64 KiB まで、ヘッダは `Set-Cookie`・hop-by-hop・`Content-Length`・`Content-Type`・`Content-Encoding`・`Date`・`Cache-Control` 系を除く。使えない値や無い／空／大きすぎるファイルは**起動拒否**。全部未設定なら従来の内蔵 404。Gate のローカル設定（サーバーのポリシーには載らない）。応答時間の差は残る（未測定） |

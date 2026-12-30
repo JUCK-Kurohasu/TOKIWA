@@ -71,6 +71,10 @@ _AUTH_HEADER = b"authorization"
 _API_KEY_HEADERS = tuple(n.encode() for n in API_KEY_HEADERS)
 _WANTED = frozenset({_COOKIE_HEADER, _AUTH_HEADER, *_API_KEY_HEADERS})
 
+# A credential header longer than this (all of its lines) gets no reference: no client sends one, and a part of it could name
+# another session.
+MAX_CREDENTIAL_CHARS = 64 * 1024
+
 _COOKIE_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9a-z-]{1,128}")  # RFC 6265 / 9110 token, lower case
 
 
@@ -129,6 +133,7 @@ class CredentialRefs:
             name = k.lower()
             if name in _WANTED:
                 found.setdefault(name, []).append(v.decode("latin-1"))
+        found = {n: lines for n, lines in found.items() if sum(map(len, lines)) <= MAX_CREDENTIAL_CHARS}
         if not found:
             return None
         if (value := self._session_cookie(found.get(_COOKIE_HEADER, []))) is not None:
