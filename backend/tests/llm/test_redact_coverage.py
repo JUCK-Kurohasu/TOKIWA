@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
-import json
-import re
 import time
-from collections.abc import Callable
-from urllib.parse import quote, quote_plus
 
 import pytest
+from redact_helpers import RECORDED_AS
 
 from tokiwa.config import RedactionSettings
 from tokiwa.llm.redact import my_number_ok, redact_obj, redact_text
 from tokiwa.payload_shapes import classify
 
 CFG = RedactionSettings()
+# What the rules find in the text as it stands does not depend on the decoded text being looked at, too.
+BOTH = [
+    pytest.param(RedactionSettings(match_encoded=True), id="decoded too"),
+    pytest.param(RedactionSettings(match_encoded=False), id="as it stands"),
+]
 SECRET = "[REDACTED:secret]"
 
 
@@ -214,32 +216,6 @@ def test_phone_off_switch() -> None:
     assert _r("tel=%2B819012345678", off) == "tel=%2B819012345678"
 
 
-def _dotnet_json(text: str) -> str:
-    """Some JSON writers escape the plus sign, too."""
-    return json.dumps(text)[1:-1].replace("+", r"\u002B")
-
-
-def _log_escaped(text: str) -> str:
-    """nginx (``escape=default``) and Apache write quotes, control characters and non-ASCII bytes as ``\\xHH``."""
-    return re.sub(r"[^ !#-\[\]-~]", lambda m: "".join(f"\\x{b:02X}" for b in m.group(0).encode()), text)
-
-
-# What becomes of a value on its way into an event. In a form and a query the plus sign is never a "+", unless the
-# client used ``encodeURI``, which leaves it alone.
-RECORDED_AS: dict[str, Callable[[str], str]] = {
-    "as typed": lambda t: t,
-    "form": quote_plus,
-    "query": lambda t: quote(t, safe="!*'()"),
-    "encodeURI": lambda t: quote(t, safe=";,/?:@&=+$!*'()#"),
-    "lower-case hex": lambda t: re.sub(r"%..", lambda m: m.group(0).lower(), quote_plus(t)),
-    "form in a parameter": lambda t: quote_plus(quote_plus(t)),
-    "query in a parameter": lambda t: quote(quote(t)),
-    "JSON, ASCII only": lambda t: json.dumps(t)[1:-1],
-    "JSON, plus escaped": _dotnet_json,
-    "web server log": _log_escaped,
-}
-
-
 @pytest.mark.parametrize("how", RECORDED_AS)
 @pytest.mark.parametrize(
     "number",
@@ -266,8 +242,11 @@ RECORDED_AS: dict[str, Callable[[str], str]] = {
         "+81ー90ー1234ー5678",  # the dash key of a Japanese keyboard
     ],
 )
-def test_plus_81_numbers_are_masked_however_they_are_recorded(number: str, how: str) -> None:
-    assert _r(f"id=7&tel={RECORDED_AS[how](number)}&next=1") == "id=7&tel=[REDACTED:phone]&next=1"
+@pytest.mark.parametrize("cfg", BOTH)
+def test_plus_81_numbers_are_masked_however_they_are_recorded(
+    number: str, how: str, cfg: RedactionSettings
+) -> None:
+    assert _r(f"id=7&tel={RECORDED_AS[how](number)}&next=1", cfg) == "id=7&tel=[REDACTED:phone]&next=1"
 
 
 @pytest.mark.parametrize("how", RECORDED_AS)
@@ -288,10 +267,13 @@ def test_plus_81_numbers_are_masked_however_they_are_recorded(number: str, how: 
         ("", "x101"),
     ],
 )
-def test_text_around_a_plus_81_number_stays(before: str, after: str, how: str) -> None:
+@pytest.mark.parametrize("cfg", BOTH)
+def test_text_around_a_plus_81_number_stays(
+    before: str, after: str, how: str, cfg: RedactionSettings
+) -> None:
     rec = RECORDED_AS[how]
     for number in ("+819012345678", "+81 90-1234-5678", "+81-3-1234-5678"):
-        assert _r(rec(before + number + after)) == f"{rec(before)}[REDACTED:phone]{rec(after)}", number
+        assert _r(rec(before + number + after), cfg) == f"{rec(before)}[REDACTED:phone]{rec(after)}", number
 
 
 def test_a_space_may_follow_the_plus_sign() -> None:
@@ -331,8 +313,78 @@ def test_each_of_several_plus_81_numbers_is_masked(how: str) -> None:
         "%2B81%2B",
     ],
 )
-def test_plus_81_lookalikes_are_left(text: str) -> None:
-    assert _r(text) == text
+@pytest.mark.parametrize("cfg", BOTH)
+def test_plus_81_lookalikes_are_left(text: str, cfg: RedactionSettings) -> None:
+    assert _r(text, cfg) == text
+
+
+@pytest.mark.parametrize("cfg", BOTH)
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        # digits next to a number, separated from it like its own groups
+        ("05:16:06 090 1234 5678", "05:16:06 [REDACTED:phone]"),
+        ("10:30 4111 1111 1111 1111 2 people", "10:30 [REDACTED:card] 2 people"),
+        ("2026-12-30 4111-1111-1111-1111", "2026-12-30 [REDACTED:card]"),
+        ("2026-12-30 3782 822463 10005 12", "2026-12-30 [REDACTED:card] 12"),
+        ("4111 1111 1111 1111 090-1234-5678", "[REDACTED:card] [REDACTED:phone]"),
+        ("090-1234-5678 4111 1111 1111 1111", "[REDACTED:phone] [REDACTED:card]"),
+        # one run of digits in ten passes the check of a card number; what it holds of a phone number goes with it
+        ("id 1000000003 090-1234-5678 x", "id [REDACTED:card] x"),
+        # text without blanks
+        ("電話は090-1234-5678です", "電話は[REDACTED:phone]です"),
+        ("番号4111 1111 1111 1111を登録", "番号[REDACTED:card]を登録"),
+        ("個人番号は1234 5678 9018です", "個人番号は[REDACTED:my_number]です"),
+        ("鍵は" + "AKIA" + "PLANTED0" * 2 + "です", "鍵は[REDACTED:aws_access_key]です"),
+        ("接続先はhttps://admin:hunter2x@db.example/です", "接続先はhttps://[REDACTED:cred]@db.example/です"),
+        # more ways to write a number
+        ("060-1234-5678", "[REDACTED:phone]"),
+        ("06-0123-4567", "[REDACTED:phone]"),
+        ("090.1234.5678", "[REDACTED:phone]"),
+        ("03.1234.5678.", "[REDACTED:phone]."),
+        ("4111\u20111111\u20111111\u20111111", "[REDACTED:card]"),
+        ("06012345678", "[REDACTED:phone]"),
+    ],
+)  # fmt: skip
+def test_numbers_among_other_text(text: str, shown: str, cfg: RedactionSettings) -> None:
+    assert _r(text, cfg) == shown
+
+
+@pytest.mark.parametrize("cfg", BOTH)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "01.02.2026",
+        "08.11.2026 10:30",
+        "v1.02.2026",
+        "02.10.1234.5678",
+        "10.0.0.1",
+        "2019 2020 2021 2022 2023 2024",
+    ],
+)
+def test_dates_versions_and_addresses_are_no_numbers(text: str, cfg: RedactionSettings) -> None:
+    assert _r(text, cfg) == text
+
+
+@pytest.mark.parametrize("cfg", BOTH)
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        # a URL ends with its string or field; the "@" belongs to the address in the next one
+        ('{"url":"http://localhost:80","to":"a@b.co"}', '{"url":"http://localhost:80","to":"[REDACTED:email]"}'),
+        ("url=http://localhost:80&to=a@b.co", "url=http://localhost:80&to=[REDACTED:email]"),
+        ("https://admin:a\"b&c@db.example/", "https://[REDACTED:cred]@db.example/"),
+        # an escape in front of a value, and the one of the quote behind it, stay whole
+        ('{"t":"To:\\ntaro@example.com\\n"}', '{"t":"To:\\n[REDACTED:email]\\n"}'),
+        ('{"t":"\\u5b9b\\u5148taro@example.com"}', '{"t":"\\u5b9b\\u5148[REDACTED:email]"}'),
+        ("GET /\\x22taro@example.com\\x22", "GET /\\x22[REDACTED:email]\\x22"),
+        ("C:\\\\Users\\\\taro@example.com", "C:\\\\Users\\\\[REDACTED:email]"),
+        ('{"c":"curl -d \\"password=hunter22x\\" x"}', f'{{"c":"curl -d \\"password={SECRET}\\" x"}}'),
+        ('{"password":"ends with \\\\"}', f'{{"password":"{SECRET}"}}'),
+    ],
+)  # fmt: skip
+def test_the_text_around_a_value_stays_whole(text: str, shown: str, cfg: RedactionSettings) -> None:
+    assert _r(text, cfg) == shown
 
 
 def test_my_number_check_digit() -> None:
