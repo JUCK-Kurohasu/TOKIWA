@@ -91,6 +91,7 @@ uv run tokiwa gate run --upstream http://127.0.0.1:3000 --listen 0.0.0.0:8080 --
 | policy_refresh_seconds | `--policy-refresh` | 5.0 | ポリシーを取りに行く間隔（±10% のゆらぎ。下限 0.5）。**承認した遮断が効くまでの遅延の上限は約「この値 × 1.1」**。短くするとサーバーの負荷が増える。サーバーも同じ `TOKIWA_GATE__POLICY_REFRESH_SECONDS` を読み、Gate が途絶えたかの判定（この値の 12 倍、最短 120 秒）に使うので、長くするときはサーバーにも同じ値を設定する。[対処](Response)参照 |
 | trust_forwarded_for | `--trust-forwarded-for` | false | `X-Forwarded-For` から送信元 IP を決める（`trusted_proxies` の接続元からだけ。右から読み、信頼プロキシを飛ばす） |
 | max_request_headers | —（`TOKIWA_GATE__MAX_REQUEST_HEADERS`） | 100 | ヘッダ行がこれを超える要求は上流へ転送せず 431（0 で無効） |
+| max_request_header_bytes | —（`TOKIWA_GATE__MAX_REQUEST_HEADER_BYTES`） | 65536（64 KiB） | ヘッダの合計の大きさ（名前・値・1 行あたり 4 バイト）がこれを超える要求は上流へ転送せず 431 を返す（0 で無効）。大きな Cookie を使うサイトで正規の要求が断られるなら上げる |
 | forward_client_headers | —（`TOKIWA_GATE__FORWARD_CLIENT_HEADERS`） | `[]` | 既定では除去するヘッダ（下記）のうち、そのまま上流へ渡すもの |
 | protected_paths | —（`TOKIWA_GATE__PROTECTED_PATHS`） | `[]` | 上流に**実在する**が配ってはいけないファイル（本物の `/.env`・`/.git/` など）。完全一致のパスか `*` で終わる接頭辞（`["/.env", "/.git/*"]`）。一致する要求とその表記ゆれに Gate 自身が **404** を返し、上流へは転送しない。サーバーのポリシーとは無関係（サーバーに繋がらなくても効く）。`/` や `/*` のような全体に一致する項目は警告して無視（`TOKIWA_STRICT_CONFIG=1` なら起動拒否） |
 | not_found_status / not_found_body_file / not_found_content_type / not_found_headers | —（`TOKIWA_GATE__NOT_FOUND_STATUS` / `_BODY_FILE` / `_CONTENT_TYPE` / `_HEADERS`） | `404` / 未設定 / 未設定 / `{}` | 守るパスと deceive の汎用 404 に返す応答を運用者が決める（上流の 404 に合わせる用）。ステータスは **200 または 400〜499**（200 は SPA 風の上流向け。3xx は出さない）、本文は **64 KiB まで**のファイル、ヘッダは `Set-Cookie`・hop-by-hop・`Content-Length`・`Content-Type`・`Content-Encoding`・`Date`・`Cache-Control` 系を除く。**使えない値・無い／空／大きすぎるファイルは起動拒否**（黙って内蔵ページに戻さない）。全部未設定なら従来の内蔵 404 |
@@ -174,7 +175,7 @@ CLI だけにある運用ノブ: `--upstream-timeout`（30 秒）、`--max-queue
   `content_template` の HTML が拒否されることがあります（`<style>`、スクリプト、`id` / `class` 属性など）。
 - **隠された攻撃の形**: Gate がマスクや長さの上限で隠した値（Cookie・`X-Api-Key` の中身、上限を超えた部分、取り込み範囲より後ろの本文、`capture_omit_fields` の項目に入ったプロンプトインジェクション）に
   SQLi・XSS・コマンド注入などの形（Authorization や `token=` の JWT は、ヘッダ部だけを読んだ alg none・kid のパス・jku 等の形）があれば、値は送らずに種類だけをラベル `gate.hidden_signals`（例 `sqli@header:cookie`、`jwt_alg_none@header:authorization`）とタグ
-  `gate:hidden_signals` で伝え、検知 `web.masked_payload`（medium）が出ます。ヘッダが多すぎて一部を調べられなかったときは、タグ `gate:hidden_scan_limit` が付きます。`gate` スコープの無いトークンから来たラベルは無視します。
+  `gate:hidden_signals` で伝え、検知 `web.masked_payload`（medium）が出ます。ヘッダが多すぎる・長すぎるために一部を調べられなかったときは、タグ `gate:hidden_scan_limit` が付きます。`gate` スコープの無いトークンから来たラベルは無視します。
 - `token=` や `password:` などの後ろの値は、攻撃の形をしている場合だけ伏字にしません（検知器がそのまま検査できるように。ヘッダ名で伏字にする
   Cookie・Authorization などは対象外）。
 - **レート制限の単位**: 範囲（`/24` など）の rate_limit は範囲全体で 1 つの予算です（範囲内でアドレスを回しても増えない）。単一アドレスの

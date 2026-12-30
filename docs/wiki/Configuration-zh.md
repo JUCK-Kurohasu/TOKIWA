@@ -217,6 +217,7 @@ deception:
 | `gate.credential_ref_cookies` | `[]` | 追加用于此功能的会话 Cookie 名称（例如 `["my_session"]`）。`PHPSESSID`、`JSESSIONID`、`sessionid`、`connect.sid` 等已内置。不要填写值会随每次响应变化的 Cookie |
 | `gate.trust_forwarded_for` | false | 信任 `X-Forwarded-For` |
 | `gate.max_request_headers` | 100 | 请求头行数超过此值的请求不转发给上游，返回 431（0 表示不限制） |
+| `gate.max_request_header_bytes` | 65536（64 KiB） | 请求头总大小（名称、值，每行另计 4 字节）超过此值的请求不转发给上游，返回 431（0 表示不限制）。如果使用大型 Cookie 的正常请求被拒绝，请调高 |
 | `gate.forward_client_headers` | `[]` | 默认会移除的 `X-Real-IP`、`Forwarded`、`CF-Connecting-IP`、`X-Original-URL` 等请求头中，要原样转发给上游的那些（仅限前置的可信代理所添加的） |
 | `gate.protected_paths` | `[]` | 上游上真实存在但绝不能被提供的文件（真实的 `/.env`、`/.git/` 等）。精确路径，或以 `*` 结尾的前缀（`["/.env", "/.git/*"]`）。对匹配的请求及其写法变体，Gate 自己返回 404（被封禁或限速的客户端得到与其他路径相同的 403 / 429），并且不会转发到上游。与服务器策略无关。`/`、`/*` 这类会匹配整个站点的条目会给出警告并被忽略（设置 `TOKIWA_STRICT_CONFIG=1` 时拒绝启动） |
 | `gate.not_found_status` / `not_found_body_file` / `not_found_content_type` / `not_found_headers` | `404` / 未设置 / 未设置 / `{}` | 由运维者决定受保护路径（`protected_paths`）和 deceive 通用 404 的响应（用来贴近上游自己的 404）。状态码为 200 或 400–499（不提供 3xx）；正文文件不超过 64 KiB；响应头不能是 `Set-Cookie`、逐跳头、`Content-Length`、`Content-Type`、`Content-Encoding`、`Date` 及 `Cache-Control` 系列。不可用的值或缺失／为空／过大的文件会**拒绝启动**。全部未设置则与以前一样使用内置 404。仅限 Gate 本地（不在服务器策略中）。响应时间的差异仍然存在（未测量） |
