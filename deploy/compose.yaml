@@ -573,7 +573,10 @@ services:
       TOKIWA_LLM__REDACTION__ENABLED: # the gate masks captured headers / bodies with these
       TOKIWA_LLM__REDACTION__SENSITIVE_HEADERS:
       TOKIWA_LLM__REDACTION__MASK_EMAILS:
+      TOKIWA_LLM__REDACTION__MASK_PHONES:
+      TOKIWA_LLM__REDACTION__MASK_MY_NUMBER:
       TOKIWA_LLM__REDACTION__MASK_IPS:
+      TOKIWA_LLM__REDACTION__MATCH_ENCODED:
       TOKIWA_LLM__REDACTION__MAX_FIELD_CHARS:
       TOKIWA_DECEPTION__CANARY_HEADER:
       # Audit #233: the key the Gate derives honeytoken / AI-canary values with. Must equal the server's (the policy does

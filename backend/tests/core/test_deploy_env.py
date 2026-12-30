@@ -6,7 +6,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from tokiwa.config import Settings
+from tokiwa.config import RedactionSettings, Settings
 from tokiwa.deploy_env import (
     COMPOSE_FILE,
     EXCLUDED,
@@ -47,6 +47,14 @@ def test_server_service_has_no_env_file_with_the_whole_dotenv() -> None:
     server = text[text.index("\n  tokiwa:\n") : text.index("\n  postgres:\n")]
     assert "../.env" not in server
     assert "../server.env" in server  # the explicit escape hatch
+
+
+def test_every_masking_setting_reaches_the_gate() -> None:
+    """The Gate masks what it records before the server sees it, so a setting that stops at the server does nothing."""
+    text = COMPOSE_FILE.read_text(encoding="utf-8")
+    gate = text[text.index("\n  gate:\n") :]
+    settings = [f"TOKIWA_LLM__REDACTION__{name.upper()}" for name in RedactionSettings.model_fields]
+    assert [name for name in settings if f"\n      {name}:" not in gate] == []
 
 
 def test_parse_dotenv() -> None:
