@@ -149,7 +149,10 @@ LLM に渡すログは、攻撃者が中身を自由に書けるデータです�
 | `enabled` | true | マスキング全体 |
 | `sensitive_headers` | `authorization`, `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`, `x-csrf-token` | 値を丸ごと伏せるヘッダ |
 | `mask_emails` | true | メールアドレス |
+| `mask_phones` | true | 日本の電話番号 |
+| `mask_my_number` | true | マイナンバー（12 桁でチェックディジットが合うもの） |
 | `mask_ips` | false | IP アドレス（分析に必要なので既定は伏せない） |
+| `match_encoded` | true | フォームや URL の符号化・JSON やログのエスケープ・全角文字をほどいた文字列でも、同じものを探す。攻撃の形をした部分は残す。false にすると、記録された文字列のままでだけ探す（1 リクエストあたりの処理は短くなる） |
 | `max_field_chars` | 2,048 | 1 フィールドの最大文字数（LLM に渡すプロンプトの大きさ＝費用を決める）。Gate が保存するパス・クエリ・ヘッダの長さは `gate.capture_field_chars` / `gate.capture_tail_chars` で別に決まる |
 
 この設定は、Gate と Agent が送信前にかけるマスキングにも使われます。

@@ -147,7 +147,10 @@ ULA（`fc00::/7`）、站点本地（`fec0::/10`）地址，无论是数字写�
 | `enabled` | true | 整个脱敏功能 |
 | `sensitive_headers` | `authorization`, `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`, `x-csrf-token` | 值会被整体遮盖的请求头 |
 | `mask_emails` | true | 电子邮件地址 |
+| `mask_phones` | true | 日本的电话号码 |
+| `mask_my_number` | true | My Number（12 位且校验位匹配） |
 | `mask_ips` | false | IP 地址（分析需要，因此默认不遮盖） |
+| `match_encoded` | true | 解开转义（表单和 URL 编码、JSON 和日志的转义、全角字符）之后，也查找同样的内容。呈攻击形式的部分会保留。设为 false 时只在记录的原始字符串中查找（每个请求的处理时间更短） |
 | `max_field_chars` | 2,048 | 单个字段的最大字符数（决定传给 LLM 的提示的大小，也就是费用）。Gate 保存的路径、查询、请求头的长度由 `gate.capture_field_chars` / `gate.capture_tail_chars` 另行决定 |
 
 该设置也用于 Gate 和 Agent 在发送前进行的脱敏。

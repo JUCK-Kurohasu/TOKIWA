@@ -150,7 +150,10 @@ Logs passed to the LLM are data whose content an attacker can write freely. TOKI
 | `enabled` | true | Redaction as a whole |
 | `sensitive_headers` | `authorization`, `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`, `x-csrf-token` | Headers whose values are redacted entirely |
 | `mask_emails` | true | Email addresses |
+| `mask_phones` | true | Japanese phone numbers |
+| `mask_my_number` | true | My Number (12 digits whose check digit matches) |
 | `mask_ips` | false | IP addresses (not redacted by default because they are needed for analysis) |
+| `match_encoded` | true | Also looks for the same things once the escaping is undone (form and URL encoding, JSON and log escapes, full-width characters). Parts shaped like an attack stay. With false, only the text as it was recorded is searched (less processing per request) |
 | `max_field_chars` | 2,048 | Maximum characters per field (sets the size, and so the cost, of the prompt passed to the LLM). The length of the paths, queries and headers the Gate stores is decided separately by `gate.capture_field_chars` / `gate.capture_tail_chars` |
 
 These settings are also used for the redaction that the Gate and the Agent apply before sending.
