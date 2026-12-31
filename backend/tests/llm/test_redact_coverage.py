@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import re
 import time
+from collections.abc import Callable
+from urllib.parse import quote, quote_plus
 
 import pytest
 
@@ -174,6 +178,7 @@ def test_email_off_switch() -> None:
         "+819012345678",
         "+81-3-1234-5678",
         "+81 (0)90 1234 5678",
+        "+ 81 90 1234 5678",
         "phone=090-1234-5678&x=1",
         '{"tel":"0312345678"}',
     ],
@@ -204,7 +209,130 @@ def test_phone_shaped_non_numbers_are_left(text: str) -> None:
 
 
 def test_phone_off_switch() -> None:
-    assert "090-1234-5678" in _r("090-1234-5678", RedactionSettings(mask_phones=False))
+    off = RedactionSettings(mask_phones=False)
+    assert "090-1234-5678" in _r("090-1234-5678", off)
+    assert _r("tel=%2B819012345678", off) == "tel=%2B819012345678"
+
+
+def _dotnet_json(text: str) -> str:
+    """Some JSON writers escape the plus sign, too."""
+    return json.dumps(text)[1:-1].replace("+", r"\u002B")
+
+
+def _log_escaped(text: str) -> str:
+    """nginx (``escape=default``) and Apache write quotes, control characters and non-ASCII bytes as ``\\xHH``."""
+    return re.sub(r"[^ !#-\[\]-~]", lambda m: "".join(f"\\x{b:02X}" for b in m.group(0).encode()), text)
+
+
+# What becomes of a value on its way into an event. In a form and a query the plus sign is never a "+", unless the
+# client used ``encodeURI``, which leaves it alone.
+RECORDED_AS: dict[str, Callable[[str], str]] = {
+    "as typed": lambda t: t,
+    "form": quote_plus,
+    "query": lambda t: quote(t, safe="!*'()"),
+    "encodeURI": lambda t: quote(t, safe=";,/?:@&=+$!*'()#"),
+    "lower-case hex": lambda t: re.sub(r"%..", lambda m: m.group(0).lower(), quote_plus(t)),
+    "form in a parameter": lambda t: quote_plus(quote_plus(t)),
+    "query in a parameter": lambda t: quote(quote(t)),
+    "JSON, ASCII only": lambda t: json.dumps(t)[1:-1],
+    "JSON, plus escaped": _dotnet_json,
+    "web server log": _log_escaped,
+}
+
+
+@pytest.mark.parametrize("how", RECORDED_AS)
+@pytest.mark.parametrize(
+    "number",
+    [
+        "+819012345678",
+        "+81 90 1234 5678",
+        "+81-90-1234-5678",
+        "+81 90-1234-5678",
+        "+81-3-1234-5678",
+        "+81 11 123 4567",
+        "+81 123-45-6789",
+        "+81 60-2345-6789",
+        "+81 90-1234-567-8",  # ten digits, wherever the separators stand
+        "+81 (0)90 1234 5678",
+        "+81(0)3-1234-5678",
+        "+8109012345678",  # the country code from a list, the number typed with its 0
+        "+81-090-1234-5678",
+        "+81(3)1234-5678",
+        "+81 (3) 1234-5678",
+        "+81.3.1234.5678",
+        "+81\u00a090\u20111234\u20115678",  # no-break space and hyphens
+        "+81−90−1234−5678",
+        "+81－3－1234－5678",
+        "+81ー90ー1234ー5678",  # the dash key of a Japanese keyboard
+    ],
+)
+def test_plus_81_numbers_are_masked_however_they_are_recorded(number: str, how: str) -> None:
+    assert _r(f"id=7&tel={RECORDED_AS[how](number)}&next=1") == "id=7&tel=[REDACTED:phone]&next=1"
+
+
+@pytest.mark.parametrize("how", RECORDED_AS)
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("call ", " now"),
+        ("TEL:", ""),
+        ("(", ")"),
+        ('{"tel":"', '"}'),
+        ("電話は", "です"),
+        ("Hanako\n", "\nTokyo"),
+        ("", " 2 people"),  # a digit behind the number is no part of it
+        ("", " 10:00"),
+        ("", " 101 / 102"),
+        ("", "-101"),
+        ("", " ext. 101"),
+        ("", "x101"),
+    ],
+)
+def test_text_around_a_plus_81_number_stays(before: str, after: str, how: str) -> None:
+    rec = RECORDED_AS[how]
+    for number in ("+819012345678", "+81 90-1234-5678", "+81-3-1234-5678"):
+        assert _r(rec(before + number + after)) == f"{rec(before)}[REDACTED:phone]{rec(after)}", number
+
+
+def test_a_space_may_follow_the_plus_sign() -> None:
+    for number in ("+ 81 90-1234-5678", "%2B+81+90-1234-5678", "%2B%2081%2090-1234-5678"):
+        assert _r(f"tel={number}&next=1") == "tel=[REDACTED:phone]&next=1", number
+
+
+def test_plus_81_number_is_masked_in_what_the_model_gets() -> None:
+    evidence = {"query": "tel=%2B819012345678", "headers": [{"value": "/f?tel=%2B81%2090-1234-5678"}]}
+    masked = {"query": "tel=[REDACTED:phone]", "headers": [{"value": "/f?tel=[REDACTED:phone]"}]}
+    assert redact_obj({"http": evidence}, CFG) == {"http": masked}
+
+
+@pytest.mark.parametrize("how", RECORDED_AS)
+def test_each_of_several_plus_81_numbers_is_masked(how: str) -> None:
+    rec = RECORDED_AS[how]
+    out = _r(rec("+81 90-1234-5678 +81 3-1234-5678,+819012345678/+81-6-6123-4567"))
+    assert out == rec("@ @,@/@").replace(rec("@"), "[REDACTED:phone]")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "+8112345678",  # 8 digits
+        "+8190123456789",  # 11 digits
+        "%2B8190123456789",
+        "+14155550123",  # other countries are not covered
+        "%2B14155550123",
+        "+821012345678",
+        "@@ -81,10 +81,12 @@",
+        "q=room+81+1234+56789",  # "room 81 1234 56789" in a form: this plus is a space
+        "q=box12+81234567890",  # not the escape \x12
+        "q=menu00e9+81234567890",
+        "1+81234567890",
+        "+81.5 +12.3 -45.6 +78.9",
+        "+81",
+        "%2B81%2B",
+    ],
+)
+def test_plus_81_lookalikes_are_left(text: str) -> None:
+    assert _r(text) == text
 
 
 def test_my_number_check_digit() -> None:
@@ -273,6 +401,12 @@ def test_dict_keys_of_our_own_records_are_untouched() -> None:
         "0" * 200_000,
         "1234 " * 50_000,
         "pin=" * 50_000,
+        "+81 " * 50_000,
+        "%2B81" * 40_000,
+        "%2B81" + "1+" * 100_000,
+        "+81" + "(" * 200_000,
+        "%25" * 60_000,
+        "\\u002B81" * 20_000,
     ],
     ids=lambda t: t[:14],
 )
