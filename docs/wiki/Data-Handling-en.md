@@ -51,9 +51,10 @@ Redacted values are replaced with `[REDACTED:<type>]`.
 | Card numbers that pass the Luhn check (dot-separated such as `4111.1111.1111.1111` too) | IPv6 addresses (`mask_ips` only covers IPv4) |
 | Email addresses (`mask_emails`, default ON; also when written with `%40`, a full-width `＠`, full-width letters or an IDN domain) | The source / destination IP fields of events (not covered even with `mask_ips` ON) |
 | IPv4 addresses inside strings (`mask_ips`, default OFF) | |
-| Japanese phone numbers (fixed, mobile 070/080/090, IP phone 050, with or without hyphens, `+81` forms; `mask_phones`, default ON). The `+81` form is also found where a form or a URL writes it as `%2B81…`. Numbers inside a path (`/users/0312345678`) and ids with a leading 0 are not covered | |
+| Japanese phone numbers (fixed, mobile 060/070/080/090, IP phone 050, with or without hyphens, `+81` forms; `mask_phones`, default ON). The `+81` form is also found where a form or a URL writes it as `%2B81…`. Numbers inside a path (`/users/0312345678`) and ids with a leading 0 are not covered | |
 | My Number (12 digits whose check digit matches; `mask_my_number`, default ON; about 1 in 11 other 12-digit ids is caught too) | |
 | A private key whose `END` line was cut off (masked from `BEGIN` to the end of the string) | |
+| Any of the above written with the escaping of a form or a URL (`%XX`, `+` for a space), of a JSON string or of an access log (`\xHH`), or in full-width characters, up to four layers deep (for example a password in JSON inside a form field); `match_encoded`, default ON | Values inside other encodings (Base64, for example). Of a value that only shows once the escaping is undone, the part that overlaps an attack payload (kept for detection) |
 | At the Gate, values of the fields named in `gate.capture_omit_fields` (none by default; this is how to stop personal data without a fixed form, such as names and addresses) | Even in a named field: values in the shape of an attack, values inside a path, the text of XML elements, CSV |
 
 ### Where data is copied inside the server

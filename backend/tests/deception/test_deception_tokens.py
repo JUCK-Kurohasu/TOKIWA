@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterator
+from urllib.parse import quote_plus
 
 import pytest
 
@@ -23,7 +25,7 @@ from tokiwa.deception.tokens import (
 from tokiwa.llm.redact import ALL_PATTERNS, redact_headers, redact_text
 from tokiwa.schemas.response import DeceptionKind
 
-STRICT = RedactionSettings(mask_emails=True, mask_ips=True)
+STRICT = RedactionSettings(mask_emails=True, mask_ips=True, match_encoded=True)
 
 # Real formats the fakes may *resemble* but must never be (exact, full match).
 REAL_FORMATS = {
@@ -60,6 +62,14 @@ def test_generated_values_survive_redaction_in_observable_positions() -> None:
             f"https://app.lab/api/internal/{v}/",
         ):
             assert v in (redact_text(text, STRICT) or ""), (v, text)
+        # and where an attacker passes it on in a form, in a URL or in JSON
+        for text in (
+            f"next={quote_plus(f'https://app.lab/api/{v}?a=1&ref={v}')}",
+            f"d={quote_plus(json.dumps({'key': v, 'note': 'ok'}))}&n=1",
+            json.dumps({"body": json.dumps({"ref": v}), "path": f"C:\\{v}\\x"}),
+        ):
+            shown = redact_text(text, STRICT) or ""
+            assert text.count(quote_plus(v)) == shown.count(quote_plus(v)) > 0, (v, text)
         headers = redact_headers({"X-Debug-Auth": v, "Referer": f"https://app.lab/api/internal/{v}/"}, STRICT)
         assert headers["x-debug-auth"] == v
         assert v in headers["referer"]
@@ -147,11 +157,14 @@ def test_flavor_for_other_kinds() -> None:
         "eyJhbGciOiJIUzI1.eyJzdWIiOiIxMjM0.SflKxwRJSMeKKF2QT4",
         "someone@example.com",
         "10.20.30.40.canary",
+        "ghp%5Fabcdefghijklmnopqrstuvwx",  # masked by a Gate that looks at the decoded text, too
         "x" * 200,
     ],
 )
 def test_validate_token_rejects_unusable_values(bad: str) -> None:
     assert validate_token(bad, STRICT) is not None
+    # The settings of the server say nothing about those of a Gate.
+    assert validate_token(bad, RedactionSettings(enabled=False, match_encoded=False)) is not None
 
 
 def test_validate_token_accepts_custom_values() -> None:

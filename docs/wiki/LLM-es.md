@@ -152,7 +152,10 @@ Los logs que se pasan al LLM son datos cuyo contenido puede escribir libremente 
 | `enabled` | true | Todo el enmascaramiento |
 | `sensitive_headers` | `authorization`, `cookie`, `set-cookie`, `proxy-authorization`, `x-api-key`, `x-auth-token`, `x-csrf-token` | Encabezados cuyo valor se oculta por completo |
 | `mask_emails` | true | Direcciones de correo electrónico |
+| `mask_phones` | true | Números de teléfono japoneses |
+| `mask_my_number` | true | My Number (12 dígitos cuyo dígito de control coincide) |
 | `mask_ips` | false | Direcciones IP (por defecto no se ocultan, porque son necesarias para el análisis) |
+| `match_encoded` | true | Busca lo mismo también después de deshacer los escapes (codificación de formularios y URL, escapes de JSON y de registros, caracteres de ancho completo). Las partes con forma de ataque se conservan. Con false solo se busca en el texto tal como se registró (menos proceso por solicitud) |
 | `max_field_chars` | 2048 | Número máximo de caracteres por campo (determina el tamaño, y por tanto el coste, del prompt que se pasa al LLM). La longitud de las rutas, consultas y encabezados que guarda Gate se decide aparte con `gate.capture_field_chars` / `gate.capture_tail_chars` |
 
 Estos ajustes también se aplican al enmascaramiento que Gate y Agent realizan antes del envío.

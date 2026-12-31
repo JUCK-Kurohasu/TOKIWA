@@ -10,11 +10,12 @@ from typing import Any
 import httpx
 import pytest
 
-from tokiwa.config import Settings
+from tokiwa.config import RedactionSettings, Settings
 from tokiwa.detect.base import Detector
 from tokiwa.detect.context import DetectionContext
 from tokiwa.detect.engine import DetectionEngine
-from tokiwa.schemas.events import Event
+from tokiwa.llm.redact import redact_obj
+from tokiwa.schemas.events import Event, HttpInfo
 
 FIXTURES = Path(__file__).parent / "fixtures"
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
@@ -120,6 +121,27 @@ async def test_attack_case_detected(
     assert draft.entities.get("host") == "app.lab"
     matched = draft.details.get("matched")
     assert isinstance(matched, str) and 0 < len(matched) <= 200
+
+
+@pytest.mark.parametrize("match_encoded", [True, False])
+async def test_attacks_are_detected_in_what_is_stored(
+    match_encoded: bool,
+    detectors: dict[str, Detector],
+    settings: Settings,
+    make_http_event: Callable[..., Event],
+) -> None:
+    """The masking comes before the detectors and must leave them every attack (ADR-0007 B)."""
+    cfg = RedactionSettings(max_field_chars=0, match_encoded=match_encoded)
+    for case in ATTACKS:
+        if "cookie" in case.get("headers", {}):
+            continue  # masked by the name of the header, and reported by the Gate (gate.hidden_signals)
+        ev = build_event(make_http_event, case)
+        assert ev.http is not None
+        stored = HttpInfo.model_validate(redact_obj(ev.http.model_dump(), cfg))
+        out = await detectors[case["detector"]].process(
+            ev.model_copy(update={"http": stored}), DetectionContext(settings)
+        )
+        assert len(out) == 1, f"not detected any more: {case}"
 
 
 @pytest.mark.parametrize("case", BENIGN, ids=[c["name"] for c in BENIGN])

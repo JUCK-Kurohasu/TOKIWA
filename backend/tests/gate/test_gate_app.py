@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
@@ -684,6 +685,47 @@ async def test_websocket_scope_rejected(
     (event,) = await events_of(gate, fake_server)
     assert "gate:websocket_unsupported" in event["tags"]
     assert event["http"]["status"] == (501 if with_extension else 403)
+
+
+class _BrokenOff(httpx.AsyncByteStream):
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b"half"
+        raise httpx.ReadError("gone")
+
+
+@pytest.mark.parametrize(
+    ("answer", "extra"),
+    [
+        (httpx.ConnectError("refused"), {}),
+        (_BrokenOff(), {}),
+        (None, {"headers": [(b"upgrade", b"websocket")]}),
+        (None, {"type": "websocket", "scheme": "ws", "subprotocols": []}),
+    ],
+    ids=["no answer", "half an answer", "WebSocket over HTTP", "WebSocket"],
+)
+async def test_the_log_shows_the_path_as_the_event_does(
+    make_gate: GateFactory,
+    fake_server: FakeServer,
+    caplog: pytest.LogCaptureFixture,
+    answer: httpx.ConnectError | _BrokenOff | None,
+    extra: dict[str, Any],
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if isinstance(answer, _BrokenOff):
+            return httpx.Response(200, stream=answer)
+        assert answer is not None, "never forwarded"
+        raise answer
+
+    app, gate = await make_gate(upstream_transport=httpx.MockTransport(handler))
+    scope = http_scope(
+        "/invite/taro@example.com\r12:00 fine", b"/invite/taro%40example.com%0D12:00%20fine", **extra
+    )
+    with caplog.at_level("INFO"):
+        await asgi_call(app, scope)
+    (line,) = [r.getMessage() for r in caplog.records if r.name == "tokiwa.gate.app"]
+    assert r"'/invite/[REDACTED:email]\r12:00 fine'" in line
+    (event,) = await events_of(gate, fake_server)
+    assert event["http"]["path"] == "/invite/[REDACTED:email]\r12:00 fine"
 
 
 async def test_health_endpoint(make_gate: GateFactory, fake_server: FakeServer, upstream: Upstream) -> None:

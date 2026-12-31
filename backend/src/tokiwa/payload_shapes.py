@@ -179,6 +179,18 @@ def classify(text: str | None) -> set[str]:
     return found
 
 
+def places(view: str) -> list[tuple[int, int]]:
+    """Where the attack shapes stand in ``view``, which is read as it is, with the character on either side: the detectors look
+    at it, too (``;id`` counts before a blank, not before a letter, and ``admin'--`` for more than ``'--``). For ``llm.redact``,
+    which undoes the encoding itself."""
+    view = view[:MAX_SCAN_CHARS]
+    return [
+        (max(m.start() - 1, 0), min(m.end() + 1, len(view)))
+        for pattern in SHAPES.values()
+        for m in pattern.finditer(view)
+    ]
+
+
 def classify_all(text: str | None) -> set[str]:
     """:func:`classify` plus the JWT header classes. For labels and detectors, never for a masking decision."""
     if not text:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from urllib.parse import urlencode
+import json
+from urllib.parse import quote, urlencode
 
 import pytest
 
@@ -13,7 +14,8 @@ from tokiwa.gate.capture import (
     classify_content_type,
     looks_textual,
 )
-from tokiwa.schemas.events import EventKind
+from tokiwa.payload_shapes import classify
+from tokiwa.schemas.events import Event, EventKind
 from tokiwa.schemas.response import DecoyRoute
 
 JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMTIzNDUifQ.c2lnbmF0dXJlMTIzNDU2Nzg"
@@ -152,6 +154,58 @@ def test_plus_81_number_is_masked_wherever_the_event_holds_it(settings: Settings
     assert event.http.query == masked
     assert event.http.referrer == f"https://shop.example/?{masked}"
     assert "1234" not in event.model_dump_json(include={"http", "message", "labels", "raw"})
+
+
+def _event_with(form: str, *, path: str, match_encoded: bool) -> Event:
+    """``form`` as body, query and Referer of one request."""
+    redaction = RedactionSettings(match_encoded=match_encoded)
+    builder = EventBuilder(sensor_id="gate-x", capture_body_bytes=4096, redaction=redaction)
+    headers = [
+        (b"content-type", b"application/x-www-form-urlencoded"),
+        (b"referer", f"https://shop.example/?{form}".encode()),
+    ]
+    ex = _exchange(path=path, query=form, raw_headers=headers)
+    ex.body = BodyCapture(4096)
+    ex.body.feed(form.encode())
+    ex.body.complete = True
+    ex.status = 200
+    (event,) = builder.build(ex)
+    return event
+
+
+def test_values_in_encoded_text_are_masked_wherever_the_event_holds_them() -> None:
+    """JSON in a form field, a number a browser sent, a URL in a parameter: ``llm.redaction.match_encoded``."""
+    payload = json.dumps({"password": "hunter2 xyz", "note": "hi"})
+    form = urlencode(
+        {"payload": payload, "tel": "090 1234 5678", "next": "https://admin:hunter2x@db.example/"}
+    )
+    path = "/users/" + quote("担当:taro@example.com", safe="") + "/edit"
+    event = _event_with(form, path=path, match_encoded=True)
+    assert event.http is not None
+    masked = form.replace("hunter2+xyz", "[REDACTED:secret]").replace("090+1234+5678", "[REDACTED:phone]")
+    masked = masked.replace("admin%3Ahunter2x", "[REDACTED:cred]")
+    assert event.http.request_body == masked
+    assert event.http.query == masked
+    assert event.http.referrer == f"https://shop.example/?{masked}"
+    assert event.http.path == "/users/" + quote("担当:", safe="") + "[REDACTED:email]/edit"
+    assert "gate.hidden_signals" not in event.labels
+    kept = _event_with(form, path=path, match_encoded=False)
+    assert kept.http is not None and "tel=090+1234+5678" in (kept.http.query or "")
+
+
+@pytest.mark.parametrize("match_encoded", [True, False])
+def test_an_attack_in_encoded_text_stays_or_is_reported(match_encoded: bool) -> None:
+    """ADR-0007: what the masking takes away of an attack has to show in the label."""
+    for attack in ("' OR 1=1 -- ", "8.8.8.8;id", "<script>alert(1)</script>"):
+        for form in (
+            urlencode({"payload": json.dumps({"token": attack}), "tel": "090 1234 5678"}),
+            urlencode({"q": f"090 1234 5678 {attack}", "mail": f"{attack}taro@example.com"}),
+        ):
+            event = _event_with(form, path="/", match_encoded=match_encoded)
+            assert event.http is not None
+            seen = classify(event.http.query)
+            reported = event.labels.get("gate.hidden_signals", "")
+            assert all(shape in seen or f"{shape}@query" in reported for shape in classify(form)), form
 
 
 def test_body_redaction_is_not_capped_by_generic_field_limit() -> None:

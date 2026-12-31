@@ -93,6 +93,8 @@ OpenAI 互換（ローカル LLM）は Web 検索不可 → エラーとして�
 - ヘッダ秘匿リスト（authorization / cookie / set-cookie / x-api-key ...）は値ごと `[REDACTED:<name>]`。
 - パターン: 秘密鍵 PEM・JWT・Anthropic/OpenAI/AWS/GitHub/Slack/Google のキー・Bearer/Basic・
   `password=` 等のパラメータ・URL 内資格情報・Luhn 検証付きカード番号・メール（`mask_emails`）・IPv4（`mask_ips`、既定 OFF）。
+- 同じパターンを、エスケープ（`%XX`・`+`・JSON とログの `\`・全角）をほどいた文字列にも掛ける（`match_encoded`、既定 ON、4 段まで。
+  `tokiwa.llm.unescape`）。置き換えるのは元の文字列の該当部分だけで、ほどいて見つけた範囲のうち攻撃の形に重なる部分は残す（ADR-0007・ADR-0011）。
 - 型タグを残す（`[REDACTED:jwt]`）ので、資格情報攻撃のトリアージに必要な「何があったか」は LLM に伝わる。
 - フィールドごとに `max_field_chars`（既定 2048）で切り詰め（入力上限 §7 と併用）。
 - Gate でも送信前に適用される（二重化）。マスキングは「漏れたら困るものを LLM と DB に出さない」ための最後の砦で、

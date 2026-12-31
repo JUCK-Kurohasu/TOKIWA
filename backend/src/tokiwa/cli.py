@@ -33,6 +33,7 @@ import typer
 
 from tokiwa import __version__
 from tokiwa.config import get_settings
+from tokiwa.util import keep_addresses_out_of_the_log
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -69,6 +70,7 @@ def _setup_logging() -> None:
     logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     settings = get_settings()
     logging.getLogger().setLevel(settings.log_level.upper())
+    keep_addresses_out_of_the_log()
     from tokiwa.config_diagnostics import startup_summary
 
     logging.getLogger("tokiwa.config").info("%s", startup_summary(settings))

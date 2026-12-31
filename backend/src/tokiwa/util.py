@@ -1,8 +1,9 @@
-"""Small shared helpers: time-sortable IDs, UTC time, hashing."""
+"""Small shared helpers: time-sortable IDs, UTC time, hashing, a quieter HTTP client."""
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import time
 import uuid
@@ -40,3 +41,8 @@ def sha256_hex(data: str | bytes) -> str:
 
 def short_hash(data: str | bytes, length: int = 16) -> str:
     return sha256_hex(data)[:length]
+
+
+def keep_addresses_out_of_the_log() -> None:
+    """The HTTP client logs its warnings only: an address may hold a secret, and request lines are for ``--access-log``."""
+    logging.getLogger("httpx").setLevel(logging.WARNING)

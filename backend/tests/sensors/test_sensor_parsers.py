@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from tokiwa.config import Settings
 from tokiwa.schemas.events import Event, EventKind, HostInfo
 from tokiwa.sensors.caddy import CaddyJsonParser
 from tokiwa.sensors.logtail import FileTailer, LineParser, LogSource
@@ -215,6 +216,30 @@ def test_truncate_raw_caps_size_and_redacts() -> None:
     big = truncate_raw(rec)
     assert big["_truncated"] is True and len(big["text"].encode()) <= 4096
     assert "hunter2" not in big["text"]
+
+
+def test_values_in_an_encoded_query_are_masked(settings: Settings) -> None:
+    """A browser sends the number as ``090+1234+5678``, a page may put JSON into a parameter."""
+    line = json.dumps(
+        {
+            "time_iso8601": "2026-10-22T10:00:00+00:00",
+            "remote_addr": "203.0.113.9",
+            "request_method": "GET",
+            "request_uri": "/s?tel=090+1234+5678&d=%7B%22password%22%3A%22hunter22x%22%7D&q=red+shoes",
+            "status": "200",
+        }
+    )
+    settings.llm.redaction.match_encoded = True
+    (event,) = NginxJsonParser(CTX).parse(line)
+    assert event.http is not None
+    assert (
+        event.http.query
+        == "tel=[REDACTED:phone]&d=%7B%22password%22%3A%22[REDACTED:secret]%22%7D&q=red+shoes"
+    )
+    assert "hunter22x" not in _dump([event]) and "5678" not in _dump([event])
+    settings.llm.redaction.match_encoded = False
+    (event,) = NginxJsonParser(CTX).parse(line)
+    assert event.http is not None and "tel=090+1234+5678" in (event.http.query or "")
 
 
 def test_normalize_helpers() -> None:

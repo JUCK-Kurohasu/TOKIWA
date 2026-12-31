@@ -8,6 +8,10 @@ captured body tail (an arbitrary byte) is trimmed so a half secret cannot slip t
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
+from urllib.parse import quote_plus
+
 import pytest
 
 from tokiwa.config import GateSettings, RedactionSettings, Settings, WebDetectionSettings
@@ -55,10 +59,9 @@ def _exchange(
     return ex
 
 
-def _build(ex: Exchange, **kwargs: object) -> Event:
-    builder = EventBuilder(
-        sensor_id="g", capture_body_bytes=ex.body.limit, redaction=RedactionSettings(), **kwargs
-    )  # type: ignore[arg-type]
+def _build(ex: Exchange, *, match_encoded: bool = True) -> Event:
+    redaction = RedactionSettings(match_encoded=match_encoded)
+    builder = EventBuilder(sensor_id="g", capture_body_bytes=ex.body.limit, redaction=redaction)
     (event,) = builder.build(ex)
     return event
 
@@ -216,24 +219,37 @@ FORMS = {
     "bearer": f" Authorization: Bearer {VALUE} ",
     "basic": f" Authorization: Basic {VALUE} ",
 }
+_JSON = json.dumps({"a": 1, "user": "taro", "password": VALUE, "b": 2})
+# Only with ``llm.redaction.match_encoded``: the name in front of the value cannot be told in the text as it stands.
+ENCODED_FORMS = {
+    "json in a form": f"&d={quote_plus(_JSON)}&x=1",
+    "json in json": json.dumps({"id": 7, "body": _JSON, "x": 1}),
+    "json in json in a form": f"&d={quote_plus(json.dumps({'body': _JSON}))}&x=1",
+    "query in a form": f"&next={quote_plus(f'/login?user=taro&password={VALUE}&b=2')}&x=1",
+}
+TAIL_CASES = [(FORMS, name, on) for name in FORMS for on in (True, False)] + [
+    (ENCODED_FORMS, name, True) for name in ENCODED_FORMS
+]
 
 
 def _window_fragments(value: str) -> list[str]:
     return [value[i : i + 5] for i in range(len(value) - 4)]
 
 
-@pytest.mark.parametrize("name", sorted(FORMS))
-def test_a_secret_is_masked_in_the_tail_wherever_the_capture_starts(name: str) -> None:
+@pytest.mark.parametrize(("forms", "name", "match_encoded"), TAIL_CASES)
+def test_a_secret_is_masked_in_the_tail_wherever_the_capture_starts(
+    forms: dict[str, str], name: str, match_encoded: bool
+) -> None:
     """The tail starts at an arbitrary byte of a secret's key or value: no part of the value is stored."""
-    form = FORMS[name]
-    tail_limit = 120
+    form = forms[name]
+    tail_limit = 200
     leaked: list[tuple[int, str]] = []
     for k in range(len(form) + 1):  # the tail starts k characters into the form
         post = "z" * (tail_limit - (len(form) - k))
         body = "H" * 16 + "G" * 300 + form + post
         ex = _exchange(body=body.encode(), body_limit=16, tail_limit=tail_limit)
         assert ex.body.tail == body.encode()[-tail_limit:]
-        shown = _build(ex).http.request_body or ""  # type: ignore[union-attr]
+        shown = _build(ex, match_encoded=match_encoded).http.request_body or ""  # type: ignore[union-attr]
         assert "...[truncated " in shown
         marker_end = shown.index("]...") + 4
         tail_text = shown[marker_end:]
@@ -241,24 +257,39 @@ def test_a_secret_is_masked_in_the_tail_wherever_the_capture_starts(name: str) -
     assert not leaked, leaked[:5]
 
 
-@pytest.mark.parametrize("name", sorted(FORMS))
-def test_a_secret_inside_the_tail_gets_the_usual_masking(name: str) -> None:
+@pytest.mark.parametrize(("forms", "name", "match_encoded"), TAIL_CASES)
+def test_a_secret_inside_the_tail_gets_the_usual_masking(
+    forms: dict[str, str], name: str, match_encoded: bool
+) -> None:
     """Not at the start of the tail: the same masking as for the head applies."""
-    form = FORMS[name]
+    form = forms[name]
     body = "H" * 16 + "G" * 300 + "lead lead lead lead " + form + "z" * 50
     ex = _exchange(body=body.encode(), body_limit=16, tail_limit=len(form) + 70)
-    shown = _build(ex).http.request_body or ""  # type: ignore[union-attr]
+    shown = _build(ex, match_encoded=match_encoded).http.request_body or ""  # type: ignore[union-attr]
     assert "...[truncated " in shown
     assert VALUE not in shown and "[REDACTED:" in shown.split("]...", 1)[1]
-    head_only = _build(_exchange(body=(form + "z" * 50).encode(), body_limit=4096)).http.request_body or ""  # type: ignore[union-attr]
+    whole = _exchange(body=(form + "z" * 50).encode(), body_limit=4096)
+    head_only = _build(whole, match_encoded=match_encoded).http.request_body or ""  # type: ignore[union-attr]
     assert VALUE not in head_only  # the same text in the head is masked by the same rules
 
 
-def test_a_private_key_whose_begin_line_is_in_the_omitted_part_is_masked() -> None:
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        lambda t: t,
+        lambda t: json.dumps({"key": t, "next": "tail text after the key"}),
+        lambda t: f"key={quote_plus(t)}&next=tail text after the key",
+        lambda t: quote_plus(json.dumps({"key": t})) + "&next=tail text after the key",
+    ],
+    ids=["as typed", "JSON", "form", "JSON in a form"],
+)
+def test_a_private_key_whose_begin_line_is_in_the_omitted_part_is_masked(
+    recorded: Callable[[str], str],
+) -> None:
     lines = [("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC" + f"{i:04d}")[:64] for i in range(40)]
     pem = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(lines) + "\n-----END PRIVATE KEY-----\n"
     tail_limit = 900
-    body = "H" * 16 + "G" * 100 + pem + "tail text after the key"
+    body = "H" * 16 + "G" * 100 + recorded(pem) + "tail text after the key"
     ex = _exchange(body=body.encode(), body_limit=16, tail_limit=tail_limit, content_type=b"text/plain")
     assert "BEGIN" not in ex.body.tail.decode()  # the BEGIN line is in the omitted part
     shown = _build(ex).http.request_body or ""  # type: ignore[union-attr]
@@ -275,3 +306,13 @@ def test_trim_tail_start_unit() -> None:
     assert rest == "words here" and dropped == "plain "
     rest, _ = trim_tail_start("A" * 1000)  # a token with no end: cut after the lead limit
     assert len(rest) == 1000 - 256
+
+
+def test_trim_tail_start_of_encoded_text() -> None:
+    """The value goes with the name in front of it, although the text as it stands does not show that they belong together."""
+    in_json = 'ord\\":\\"hunter2\\",\\"b\\":2}"'
+    assert trim_tail_start(in_json, encoded=True) == (',\\"b\\":2}"', 'ord\\":\\"hunter2\\"')
+    in_form = "ord%22%3A%22two+words%22%2C%22b%22%3A2%7D&x=1"
+    assert trim_tail_start(in_form, encoded=True) == ("x=1", in_form[:-3])
+    for text in ("ord=hunter2&x=1", 'ord":"hunter2","b":2}', "word: hunter2\nnext: 1", "plain words here"):
+        assert trim_tail_start(text, encoded=True) == trim_tail_start(text)  # nothing is encoded
